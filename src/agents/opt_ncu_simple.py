@@ -633,8 +633,15 @@ class SimpleOptimizationAgent:
         )
         optimized_code = extract_code_from_response(response.generations[0])
         if optimized_code is None:
-            raise FeedbackError(
-                "Error: The code should be contained within ```cuda / ```cu / ```cpp tags."
+            # The LLM forgot the code fence: repair it like any other failure
+            # (one explicit retry) instead of abandoning the technique.
+            self.agent_logger.warning(
+                "Generation response had no code block; retrying with a repair prompt"
+            )
+            optimized_code = await self._generate_repair(
+                code,
+                "The previous response did not contain a ```cuda``` code block.",
+                strategy=f"{technique_name}: {technique_desc}",
             )
         self.agent_logger.info(
             f"LLM generated code: {len(optimized_code)} chars"
