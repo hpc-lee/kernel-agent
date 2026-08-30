@@ -1,0 +1,74 @@
+# memory_compute_overlap_pipeline
+
+## Composition
+- Members (in application order): memory_compute_overlap, cp_async_pipelining, multi_stage_software_pipeline
+- Target architectures: sm_80
+- Confidence: high
+
+## How They Fit Together
+
+`memory_compute_overlap` is the goal-level strategy for the hybrid-bound state: neither memory throughput nor compute throughput is saturated, so the win comes from running them concurrently instead of serially. `cp_async_pipelining` is the hardware mechanism that makes the overlap cheap: `cp.async` copies global-to-shared bypass the register file and run on a dedicated engine, so issuing a load costs no thread instruction slots, and `commit_group` / `wait_group` give precise control over how many copies are in flight. `multi_stage_software_pipeline` sets the depth and the structure: a prologue preloads the first STAGES tiles, the main loop commits one new group per iteration and waits with `__pipeline_wait_prior(STAGES - 1)`, so the wait blocks exactly until the current tile's copies are done while stages k+1 .. k+STAGES-1 keep loading. The handoff discipline is the group count: always committing — even an empty group in the drain phase — keeps exactly STAGES groups in flight so the wait semantics stay uniform. A single `__syncthreads()` per tile then makes the shared-memory buffers visible to the whole block before compute.
+
+## Skeleton Code
+
+```cuda
+// Tiled GEMM, hybrid-bound: overlap tile loads with tile math (sm_80+).
+#include <cuda_pipeline.h>
+
+#define TILE_M 128
+#define TILE_N 128
+#define TILE_K 32
+#define STAGES 4          // multi_stage_software_pipeline: depth (3-5 typical)
+
+__global__ void gemm_pipelined(float* C, const float* A, const float* B,
+                               int M, int N, int K) {
+    // One shared-memory buffer per pipeline stage
+    __shared__ float sA[STAGES][TILE_M][TILE_K];
+    __shared__ float sB[STAGES][TILE_K][TILE_N];
+
+    // === Prologue: cp_async_pipelining preloads the first STAGES-1 tiles ===
+    #pragma unroll
+    for (int s = 0; s < STAGES - 1; s++) {
+        __pipeline_memcpy_async(&sA[s][0][0],
+            &A[(blockIdx.x * TILE_M) * K + s * TILE_K],
+            sizeof(float) * TILE_M * TILE_K);   // cp.async: no register round trip
+        __pipeline_memcpy_async(&sB[s][0][0],
+            &B[s * TILE_K * N + blockIdx.y * TILE_N],
+            sizeof(float) * TILE_K * TILE_N);
+        __pipeline_commit();                    // commit_group: boundary of a group
+    }
+
+    float acc[TILE_M / 32][TILE_N / 32] = {0};
+
+    for (int k = 0; k < K / TILE_K; k++) {
+        // Issue the async load of tile k+STAGES-1 (overlaps with compute of tile k)
+        if (k + STAGES - 1 < K / TILE_K) {
+            int s_next = (k + STAGES - 1) % STAGES;
+            int k_next = k + STAGES - 1;
+            __pipeline_memcpy_async(&sA[s_next][0][0],
+                &A[(blockIdx.x * TILE_M) * K + k_next * TILE_K],
+                sizeof(float) * TILE_M * TILE_K);
+            __pipeline_memcpy_async(&sB[s_next][0][0],
+                &B[k_next * TILE_K * N + blockIdx.y * TILE_N],
+                sizeof(float) * TILE_K * TILE_N);
+        }
+        __pipeline_commit();  // always commit: keeps exactly STAGES groups in flight,
+                              // including during the drain (empty groups complete immediately)
+
+        // === memory_compute_overlap: wait only for the current tile, then compute ===
+        __pipeline_wait_prior(STAGES - 1);  // wait_group: current tile's copies done
+        __syncthreads();                    // make the tile visible to the whole block
+
+        int s_cur = k % STAGES;
+        mma_compute(acc, sA[s_cur], sB[s_cur]);   // compute overlaps the next loads
+
+        __syncthreads();   // safe to overwrite this stage in the next iteration
+    }
+
+    // epilogue: write acc to C ...
+}
+```
+
+## Source
+- Combination defined in optimization_database.json (hybrid_bound, "memory_compute_overlap_pipeline"), source: strategies/memory_compute_overlap.md Implementation Notes
+- Member strategy documents: strategies/memory_compute_overlap.md, strategies/cp_async_pipelining.md, strategies/multi_stage_software_pipeline.md

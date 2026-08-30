@@ -1,0 +1,66 @@
+# tiled_double_buffered_cpasync
+
+## Composition
+- Members (in application order): shared_memory_tiling, double_buffering, cp_async_pipelining
+- Target architectures: sm_80
+- Confidence: medium
+
+## How They Fit Together
+
+`shared_memory_tiling` is the base layer: it cuts global traffic by loading each reusable tile into shared memory once, and its Implementation Notes explicitly hand off to the other two members ("Double buffering / multi-stage pipelining: overlap load and compute (see cp_async_pipelining / double_buffering) to further hide latency"). `double_buffering` then duplicates the shared tile into two ping-pong buffers so the next tile's load overlaps the current tile's compute; its handoff is the alternating `buf = 1 - buf` with a mandatory `__syncthreads()` on both sides of the compute phase. `cp_async_pipelining` is the sm_80 upgrade that removes the software copy from the critical path: the buffer swap becomes a stage index modulo STAGES, the `__syncthreads()`-guarded load becomes `cp.async` + `commit_group`, and the "is the current tile ready" check becomes `wait_group STAGES-1`. The tile sizes must match across all three members — the shared tile dimensions (TILE_M x TILE_K, TILE_K x TILE_N) define the smem buffer per stage, so adding stages consumes smem linearly (one full tile copy per stage) and the stage count is bounded by the 48KB/164KB shared memory budget, exactly the occupancy trade-off both double_buffering and cp_async_pipelining warn about.
+
+## Skeleton Code
+
+```cuda
+// Tiled GEMM: shared-memory tiling + double buffering + cp.async multi-stage (sm_80+).
+#include <cuda_pipeline.h>
+
+#define TILE_M 128          // shared_memory_tiling: tile shapes chosen for reuse
+#define TILE_N 128
+#define TILE_K 32
+#define STAGES 3            // double_buffering is STAGES=2; 3-5 stages hide deeper latency
+
+__global__ void gemm_tiled_double_cpasync(float* C, const float* A, const float* B,
+                                          int M, int N, int K) {
+    // shared_memory_tiling: tiles resident in smem, reused K/TILE_K times
+    __shared__ float sA[STAGES][TILE_M][TILE_K];
+    __shared__ float sB[STAGES][TILE_K][TILE_N];
+
+    // Prologue: preload the first STAGES tiles (cp.async, no register round trip)
+    #pragma unroll
+    for (int s = 0; s < STAGES; s++) {
+        __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + s * TILE_K],
+                                sizeof(float) * TILE_M * TILE_K);
+        __pipeline_memcpy_async(&sB[s][0][0], &B[s * TILE_K * N + blockIdx.x * TILE_N],
+                                sizeof(float) * TILE_K * TILE_N);
+        __pipeline_commit();
+    }
+
+    float acc[TILE_M / 32][TILE_N / 32] = {0};
+
+    for (int k = 0; k < K / TILE_K; k++) {
+        if (k + STAGES < K / TILE_K) {          // double_buffering: load next tile now
+            int s = (k + STAGES) % STAGES;
+            __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + (k + STAGES) * TILE_K],
+                                    sizeof(float) * TILE_M * TILE_K);
+            __pipeline_memcpy_async(&sB[s][0][0], &B[(k + STAGES) * TILE_K * N + blockIdx.x * TILE_N],
+                                    sizeof(float) * TILE_K * TILE_N);
+        }
+        __pipeline_commit();
+
+        // cp_async_pipelining handoff: wait for the current tile, not the whole pipeline
+        __pipeline_wait_prior(STAGES - 1);
+        __syncthreads();
+
+        // Compute from the current stage; the stage index replaces the buffer toggle
+        mma_compute(acc, sA[k % STAGES], sB[k % STAGES]);
+
+        __syncthreads();   // current stage is safe to overwrite by the load above
+    }
+    // epilogue: write acc to C ...
+}
+```
+
+## Source
+- Combination defined in optimization_database.json (memory_latency_bound, "tiled_double_buffered_cpasync"), source: shared_memory_tiling.md Implementation Notes
+- Member strategy documents: strategies/shared_memory_tiling.md, strategies/double_buffering.md, strategies/cp_async_pipelining.md

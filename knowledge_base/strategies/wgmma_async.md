@@ -1,0 +1,167 @@
+# wgmma_async
+
+## Overview
+- Target architecture: sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)
+- Bottleneck type: compute throughput (warp-level MMA cannot saturate the Tensor Cores, or MMA latency blocks instruction issue)
+- Expected gain: high (1.5x-3x on H100 GEMM vs. sm_80 warp-level MMA)
+
+## Principle
+
+`wgmma.mma_async` is the **warpgroup-level asynchronous matrix multiply-accumulate instruction**
+introduced with sm_90a (Hopper). It raises Tensor Core operations from warp level (32 threads)
+to warpgroup level (4 consecutive warps = 128 threads) and executes asynchronously:
+
+1. **Warpgroup level**: 4 consecutive warps (128 threads total) cooperate on one MMA; the output
+   tile grows from 16x16 (warp level) to 64xN (warpgroup level, N up to 256), so a single
+   instruction does an order of magnitude more work
+2. **Asynchronous execution**: the MMA runs in the **async proxy** and does not block the
+   general instruction stream. The warpgroup can keep issuing loads, address computations, etc.
+   while the MMA completes
+3. **Grouped submission**: `wgmma.commit_group` commits a batch of wgmma operations as a group,
+   and `wgmma.wait_group` waits for a specified group to complete, natively supporting ILP and
+   pipelining
+
+For `wgmma.mma_async`, matrix A can live in registers or shared memory; matrix B must be in
+shared memory. The output D (accumulator) is in registers. Both dense and sparse (Sparse Tensor
+Core) modes are supported, with precisions covering FP16, BF16, TF32, FP8 (e4m3/e5m2), INT8, etc.
+
+## Applicable Scenarios
+
+- High-performance GEMM / convolution on H100/H200 (sm_90a) and later
+- Currently using warp-level `mma.sync` or `wmma.mma.sync` and want higher Tensor Core throughput
+- Need large output tiles for better operand reuse
+- Want to hide MMA latency by overlapping loads / address computation with asynchronous MMA
+- CUTLASS 3.x Hopper GEMM kernels (the Gmma kernel types)
+
+## Implementation Notes
+
+1. **The warpgroup concept**:
+   - One warpgroup = 4 consecutive warps = 128 threads
+   - warp-rank = (tid.x + tid.y * ntid.x + tid.z * ntid.x * ntid.y) / 32
+   - warps whose warp-rank starts at a multiple of 4 form a warpgroup
+2. **Choose the MMA shape**:
+   - M is fixed at 64 (the warpgroup's output rows)
+   - N: 8 ~ 256 in steps of 8 (FP16/BF16/TF32 dense, k=16/8)
+   - K: 16 (FP16/BF16 dense), 8 (TF32 dense), 32 (FP8/INT8 dense),
+     64 (FP8/INT8 sparse), etc.
+3. **Asynchronous execution flow**:
+   1. Load the A/B matrices into registers / shared memory
+   2. `wgmma.fence` ensures shared memory writes are visible to the async proxy
+   3. Issue multiple `wgmma.mma_async` instructions (several can be in flight)
+   4. `wgmma.commit_group` commits the preceding wgmma operations as a group
+   5. Continue with other work (e.g., loading the next tile)
+   6. `wgmma.wait_group N` waits until all groups except the most recent N complete
+4. **A matrix source**:
+   - A in registers: low latency, high throughput, but many registers
+   - A in shared memory: few registers, good for large K
+   - Choose per register pressure and tile size
+5. **Fence operations**:
+   - `wgmma.fence`: generic -> async proxy memory visibility
+   - `fence.proxy.async`: cross-proxy fence
+   - There is an implicit generic-async proxy fence when the instruction completes
+
+## Code Example
+
+```cuda
+// wgmma.mma_async inline-PTX example (sm_90a+, FP16, m64n128k16)
+// one warpgroup (4 warps) completes a 64x128 D += A * B
+
+// Note: conceptual example; a real implementation must fill registers per the
+// fragment layouts in the PTX ISA
+__device__ void wgmma_example(
+    const half* __restrict__ smem_A,   // A in shared memory: 64x16
+    const half* __restrict__ smem_B,   // B in shared memory: 16x128
+    float* accumulator_regs            // D accumulator in registers
+) {
+    int warp_rank = (threadIdx.x + threadIdx.y * blockDim.x) / 32;
+    int warp_in_group = warp_rank % 4;  // 0, 1, 2, 3
+    int lane = threadIdx.x % 32;
+
+    // === Issue the wgmma.mma_async instruction ===
+    // Instruction format (simplified):
+    // wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 d, a-desc, b-desc,
+    //     scale-d, imm-scale-a, imm-scale-b, imm-trans-a, imm-trans-b;
+    //
+    // a-desc / b-desc are shared memory descriptors (address + stride + layout)
+    // d is the accumulator fragment in registers
+    // imm-trans-a / imm-trans-b encode whether A/B are transposed
+
+    // A's shared memory descriptor (sketch)
+    uint64_t a_desc = reinterpret_cast<uint64_t>(smem_A);
+    // B's shared memory descriptor (sketch)
+    uint64_t b_desc = reinterpret_cast<uint64_t>(smem_B);
+
+    // Issue wgmma.mma_async (asynchronous; returns immediately)
+    // A real instruction needs the correct descriptor format and register layout
+    asm volatile(
+        "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 "
+        "%%d0, %%d2, %%d4, %%d6, 1.0, 1.0, 0, 0;"
+        // d (accumulator), a-desc, b-desc, scale-d, imm-scale-a,
+        // imm-scale-b, imm-trans-a, imm-trans-b
+        : /* outputs */
+        : /* inputs: d registers, a/b descriptors */
+        : "memory"
+    );
+
+    // === Commit the group ===
+    asm volatile("wgmma.commit_group.sync.aligned;");
+
+    // === While waiting, do other work (e.g., load the next tile) ===
+    // ... load next tile ...
+
+    // === Wait for the group to complete ===
+    // wait_group 0 = wait for all committed groups
+    asm volatile("wgmma.wait_group.sync.aligned 0;");
+}
+
+// multi-stage in-flight wgmma pipeline sketch
+__device__ void wgmma_pipeline() {
+    // Issue group 1
+    // wgmma.mma_async ...  (tile k=0)
+    // wgmma.commit_group   (group 0)
+
+    // Issue group 2
+    // wgmma.mma_async ...  (tile k=1)
+    // wgmma.commit_group   (group 1)
+
+    // Issue group 3
+    // wgmma.mma_async ...  (tile k=2)
+    // wgmma.commit_group   (group 2)
+
+    // Wait for group 0 to finish (i.e., everything except the most recent 2 groups)
+    // wgmma.wait_group 2;
+
+    // group 0's accumulator / buffers can now be reused
+}
+```
+
+## Caveats
+
+- **Architecture requirement**: `wgmma.mma_async` needs sm_90a+ (H100/H200); compile with
+  `-arch=sm_90a`
+- **Warpgroup alignment**: the 4 participating warps must be consecutive and the warp-rank must
+  start at a multiple of 4; the CTA size must keep warpgroups intact (usually 128 or 256 threads)
+- **Complex A/B layouts**: wgmma's shared memory matrix layouts (swizzle patterns) differ from
+  warp-level MMA; organize data strictly per the layout figures in the PTX ISA
+- **Async proxy fence**: shared memory writes must be visible to the async proxy before issuing
+  wgmma, otherwise stale data may be read. `wgmma.fence` and `fence.proxy.async` are key
+- **Completion order**: wgmma instructions within a group complete in an unspecified order;
+  `wait_group` only guarantees group-granularity completion
+- **Register pressure**: warpgroup-level accumulators consume many registers (e.g.,
+  m64n256k16.f32 holds N/2 = 128 FP32 registers per thread, counting 128 threads per warpgroup),
+  which can hurt occupancy
+- Use CUTLASS 3.x's Gmma kernels as a reference instead of hand-writing wgmma
+
+## References
+
+- PTX ISA §9.7.15.5 "Asynchronous Warpgroup Level Matrix Multiply-Accumulate Operation using
+  wgmma.mma_async instruction"
+  (wgmma.mma_async details, shape matrix, fragment layouts)
+- PTX ISA §9.7.15.4 "Async Proxy"
+  (the async proxy model and fence semantics)
+- PTX ISA §9.7.15.1 "Warpgroup"
+  (warpgroup definition and warp-rank computation)
+- CUTLASS: `include/cute/arch/mma_sm90_gmma.hpp`
+  (CuTe wrappers for sm_90 GMMA (wgmma))
+- CUTLASS: `include/cutlass/gemm/collective/builders/sm90_common.inl`
+  (sm_90 GEMM collective builders, including wgmma shape configuration)

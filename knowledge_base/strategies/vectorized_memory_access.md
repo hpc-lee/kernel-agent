@@ -1,0 +1,108 @@
+# vectorized_memory_access
+
+## Overview
+- Target architecture: all
+- Bottleneck type: memory bandwidth / instruction throughput (too many address computations and load instructions)
+- Expected gain: medium-high (usually 1.2x-2x for bandwidth-bound kernels)
+
+## Principle
+
+GPU global memory is accessed in units of 32-byte sectors (L2/DRAM) or 128-byte cache lines
+(L1). When each thread loads only 4 bytes (float) at a time, the 32 four-byte requests of a warp
+still merge into one 128-byte transaction -- which looks efficient -- but each `ld.global`
+instruction moves only 4 bytes, so the instruction count per byte is high, address computation
+overhead is high, and the scheduler must issue many more instructions.
+
+With vectorized loads (`float4` / `int4` / `half2` / `double2`), a single instruction moves
+8/16 bytes:
+- The number of load instructions drops 2-4x, with a proportional reduction in address arithmetic
+- Memory controller request queues are better filled, improving bandwidth utilization
+- The compiler more easily recognizes adjacent accesses as vector operations, reducing register
+  pressure
+- Combined with aligned sequential access, coalescing efficiency improves further
+
+For bandwidth-bound kernels with regular access patterns, vectorization is nearly a zero-cost
+optimization.
+
+## Applicable Scenarios
+
+- Memory-bandwidth-bound with low arithmetic intensity (element-wise, reduction, copy)
+- Accesses are sequential and aligned (each thread accesses consecutive 4/8/16 bytes)
+- The code currently loads scalar float/int element by element
+- Array sizes and offsets satisfy vectorization alignment requirements (16-byte aligned float4)
+
+## Implementation Notes
+
+1. Cast scalar pointers to vector types (`float4*`, `int4*`, `half2*`, etc.)
+2. Ensure the base address is aligned to the vector size (`float4` needs 16-byte alignment)
+3. Each thread processes a vector width of elements (float4 = 4 elements)
+4. Use `reinterpret_cast` or the CUDA built-in vector types for access
+5. Boundary handling: the tail elements that do not fill a vector are handled with scalar loads
+   or masked writes
+6. For structs, prefer whole-struct vectorization (e.g., one `float4` instead of four separate
+   floats)
+7. Compile with `-O3` and `__restrict__` pointers so the compiler emits vectorized loads
+   (`--use_fast_math` affects math functions, not vectorization)
+
+## Code Example
+
+```cuda
+// Scalar version (1 float per thread)
+__global__ void scale_kernel(float* __restrict__ out,
+                             const float* __restrict__ in,
+                             float alpha, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = alpha * in[i];
+}
+
+// Vectorized version (1 float4 = 4 floats per thread)
+__global__ void scale_vectorized(float* __restrict__ out,
+                                 const float* __restrict__ in,
+                                 float alpha, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int vi = i * 4;  // each thread handles 4 elements
+
+    if (vi + 3 < n) {
+        float4 vin = reinterpret_cast<const float4*>(in)[i];
+        float4 vout;
+        vout.x = alpha * vin.x;
+        vout.y = alpha * vin.y;
+        vout.z = alpha * vin.z;
+        vout.w = alpha * vin.w;
+        reinterpret_cast<float4*>(out)[i] = vout;
+    } else {
+        // scalar tail handling
+        for (int j = vi; j < n; j++) {
+            out[j] = alpha * in[j];
+        }
+    }
+}
+
+// A more concise form: float4 arithmetic via an operator overload
+__device__ inline float4 operator*(float s, float4 v) {
+    return make_float4(s * v.x, s * v.y, s * v.z, s * v.w);
+}
+```
+
+## Caveats
+
+- **Alignment requirement**: the base address of a vector load must be aligned to the vector
+  size (float4 -> 16 bytes). Misaligned accesses may still work on some architectures but run
+  slower, or may even fault
+- **Boundary elements**: tail elements that do not fill one vector must be handled separately;
+  never access out of bounds
+- **Struct layout**: in AoS layout, vectorization gains are limited; usually combine with an
+  SoA conversion
+- **Register allocation**: vector types use more registers (float4 = four 32-bit registers);
+  in extreme cases this can hurt occupancy
+- **Store side**: stores should be vectorized too, otherwise non-vectorized stores cancel the
+  load-side gains
+- **Combining with ld.global.nc**: for read-only data, vector loads can also use the read-only
+  cache path
+
+## References
+
+- CUDA C++ Programming Guide §10.3 "Built-in Vector Types"
+- CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces" (memory coalescing)
+- PTX ISA: `ld.global.v4.f32` / `st.global.v4.f32` vector instructions
+- NVIDIA Developer Blog: "CUDA Pro Tip: Increase Memory Throughput with Vectorized Loads"

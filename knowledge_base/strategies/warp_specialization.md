@@ -1,0 +1,192 @@
+# warp_specialization
+
+## Overview
+- Target architecture: sm_90+ (Hopper, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
+- Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
+- Expected gain: high (1.2x-1.8x on H100/H200 GEMM vs. non-warp-specialized implementations)
+
+## Principle
+
+In a traditional GEMM pipeline, every warp both loads data from global memory (TMA / cp.async)
+and performs Tensor Core computation. These two kinds of operations compete for the same warp's
+instruction issue slots, and load latency slows down the compute rhythm.
+
+**Warp specialization** splits the warps of a CTA into two groups:
+- **Producer warps**: dedicated to moving data from global memory to shared memory via TMA
+  (`cp.async.bulk.tensor`) or `cp.async`
+- **Consumer warps**: dedicated to Tensor Core MMA computation (`mma.sync` or
+  `wgmma.mma_async`)
+
+The two groups synchronize through **mbarrier (memory barrier)**:
+- When a producer finishes loading a tile, it performs `arrive` on the mbarrier
+- A consumer waits until the mbarrier's arrive count reaches the threshold, then starts computing
+- After finishing, the consumer notifies the producer to release the buffer (via another barrier
+  set or tokens)
+
+The core benefit of warp specialization is **complete overlap of compute and loads**: while the
+consumers compute, the producers are already loading the next tile; the producers' load latency is
+fully hidden behind the consumers' compute. At the same time, each group's code path is simpler
+and shorter, which helps the compiler and the scheduler.
+
+## Applicable Scenarios
+
+- High-performance GEMM / convolution / attention on sm_90+ (H100/H200/B100/B200)
+- Already using a multi-stage pipeline but still not fully hiding memory latency
+- Instruction mix of loads and compute in the same warp leads to poor scheduling
+- Works best with TMA (Tensor Memory Accelerator)
+- CUTLASS 3.x Hopper/Blackwell GEMM kernels use this pattern by default
+
+## Implementation Notes
+
+1. Partition producer / consumer warps:
+   - Producers: usually 1-2 warps (TMA has little software overhead; a few warps can saturate
+     the bandwidth)
+   - Consumers: all remaining warps do the compute
+   - Total warps = producer_warps + consumer_warps
+2. Synchronize with mbarrier (sm_80+):
+   - `__mbarrier_init()` initializes the barrier with the expected arrival count
+   - Producer: `__mbarrier_arrive()` to arrive
+   - Consumer: `__mbarrier_test_wait()` or `mbarrier.try_wait()` to wait
+   - Combine with the mbarrier completion notification of `cp.async.bulk.tensor`
+3. Multi-stage buffers + ping-pong:
+   - Allocate N buffer stages in shared memory (usually 3-5)
+   - Producers fill in order; consumers consume in order
+   - Each stage has its own mbarrier (or a phase bit)
+4. Producer warp's job:
+   - Issue asynchronous copies via TMA (`cp.async.bulk.tensor`)
+   - Track each stage's state (filling / ready / consumed)
+   - Manage the TMA descriptor (tensor map)
+5. Consumer warp's job:
+   - Wait on the mbarrier -> data ready -> run the MMA -> release the buffer
+   - Internally, further warp tiling + register tiling can be applied
+6. Early exit:
+   - Once all data is loaded, the producer warps must leave barrier participation
+     (`mbarrier.arrive_and_drop()`) so consumers can make progress
+   - Consumers exit after processing all buffers
+
+## Code Example
+
+```cuda
+// Warp-specialized GEMM skeleton (sm_90+, mbarrier + TMA sketch)
+#include <cuda_pipeline_primitives.h>
+#include <cuda_barrier.h>
+
+#define NUM_STAGES 4
+#define BLOCK_M 128
+#define BLOCK_N 128
+#define BLOCK_K 64
+#define PRODUCER_WARPS 1
+#define CONSUMER_WARPS 7
+
+__global__ void warp_specialized_gemm(
+    const half* __restrict__ A,
+    const half* __restrict__ B,
+    float* __restrict__ C,
+    int M, int N, int K
+) {
+    __shared__ half sA[NUM_STAGES][BLOCK_K][BLOCK_M];
+    __shared__ half sB[NUM_STAGES][BLOCK_K][BLOCK_N];
+
+    // one mbarrier per stage tracking data readiness
+    __shared__ __mbarrier_t ready_bar[NUM_STAGES];
+
+    int warp_id = threadIdx.x / 32;
+    bool is_producer = (warp_id < PRODUCER_WARPS);
+    bool is_consumer = !is_producer;
+
+    // initialize the mbarriers
+    if (threadIdx.x == 0) {
+        #pragma unroll
+        for (int s = 0; s < NUM_STAGES; s++) {
+            __mbarrier_init(&ready_bar[s], PRODUCER_WARPS * 32);
+        }
+    }
+    __syncthreads();
+
+    int k_tiles = (K + BLOCK_K - 1) / BLOCK_K;
+
+    if (is_producer) {
+        // === Producer warps: issue TMA loads ===
+        int stage = 0;
+        for (int k = 0; k < k_tiles; k++) {
+            // Wait for the consumer to release this stage
+            // (sketch: in practice another barrier set is needed)
+            // wait_for_empty(stage);
+
+            // Asynchronously load the A tile into sA[stage] via TMA
+            // cp.async.bulk.tensor with mbarrier completion
+            // asm volatile("cp.async.bulk.tensor...");
+            // ... a real TMA operation needs a tensor map descriptor
+
+            // The TMA hardware arrives on the ready barrier when done
+            // (TMA can write the mbarrier directly; no software arrive needed)
+            // __mbarrier_arrive(&ready_bar[stage]);
+
+            stage = (stage + 1) % NUM_STAGES;
+        }
+        // leave barrier participation early
+        if (threadIdx.x == 0) {
+            #pragma unroll
+            for (int s = 0; s < NUM_STAGES; s++) {
+                // notify consumers that no more data is coming
+            }
+        }
+    }
+
+    if (is_consumer) {
+        // === Consumer warps: dedicated Tensor Core computation ===
+        int stage = 0;
+        for (int k = 0; k < k_tiles; k++) {
+            // wait for the current stage's data to be ready
+            __mbarrier_token_t token = __mbarrier_arrive(&ready_bar[stage]);
+            while (!__mbarrier_test_wait(&ready_bar[stage], token)) {
+                // busy-wait or do other useful work
+            }
+            // __syncthreads() or block-level synchronization
+
+            // run the MMA on sA[stage] / sB[stage]
+            compute_mma(sA[stage], sB[stage], ...);
+
+            // notify the producer that this stage is consumed (sketch)
+            // signal_empty(stage);
+
+            stage = (stage + 1) % NUM_STAGES;
+        }
+    }
+}
+```
+
+## Caveats
+
+- **Architecture requirements**: the PTX mbarrier instructions require sm_80+; on sm_80 a
+  `cuda::barrier`-based producer/consumer pattern can be simulated, but without the TMA-accelerated
+  producer the gains are limited. TMA itself requires sm_90+.
+- **Warp count ratio**: too many producer warps waste compute resources; too few starve the
+  consumers; 1-2 producer warps are usually enough (TMA is a hardware engine with little
+  software overhead)
+- **Correct barrier counts**: the mbarrier's expected arrival count must exactly match the
+  number of arriving threads, otherwise the wait hangs forever
+- **Early exit handling**: after loading everything, producers must `arrive_and_drop`, otherwise
+  consumers wait forever for an arrive that never comes
+- **Shared memory management**: multi-stage buffers plus the producer/consumer shared memory
+  layout is complex; plan carefully to avoid overflows and conflicts
+- **TMA pairing**: warp specialization plus TMA (`cp.async.bulk.tensor`) is the "golden pair"
+  for Hopper GEMM; the combination gives the best results
+- Debugging is hard: the producer/consumer async interaction is complex; build on mature
+  frameworks such as CUTLASS instead of writing from scratch
+
+## References
+
+- CUDA C++ Programming Guide §10.26 "Asynchronous Barrier"
+  (`cuda::barrier` API, producer/consumer pattern examples)
+- CUDA C++ Programming Guide §10.26.5 "Spatial Partitioning (also known as Warp Specialization)"
+  (warp-specialized producer/consumer pattern)
+- CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies"
+  (`memcpy_async` combined with asynchronous barriers)
+- PTX ISA: the `mbarrier` instruction family (`mbarrier.init`, `mbarrier.arrive`,
+  `mbarrier.test_wait`)
+- PTX ISA: `cp.async.bulk.tensor` instructions (TMA tensor copies; can write the mbarrier directly)
+- CUTLASS: `examples/48_hopper_warp_specialized_gemm/`
+  (Hopper warp-specialized GEMM example)
+- CUTLASS: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp`
+  (sm_90 TMA warp-specialized GEMM kernel)

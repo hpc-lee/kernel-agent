@@ -1,0 +1,191 @@
+# tma_async_copy
+
+## Overview
+- Target architecture: sm_90+ (Hopper's Tensor Memory Accelerator)
+- Bottleneck type: memory bandwidth / instruction throughput (global<->shared copies consume thread instructions)
+- Expected gain: medium-high (another 10%-30% over cp.async; more for complex data movement)
+
+## Principle
+
+`cp.async`, introduced on sm_80, enables asynchronous global->shared copies and frees up the
+compute pipeline, but every thread still has to generate addresses and issue copy instructions.
+For large tile copies, each thread does address arithmetic and issues multiple `cp.async`
+instructions; address generation itself occupies instruction slots and registers.
+
+The **Tensor Memory Accelerator (TMA)** introduced on sm_90 (Hopper) takes this further:
+- TMA is an independent hardware engine dedicated to multi-dimensional tensor copies between
+  global and shared memory
+- **One instruction copies an entire tile**: a warp or CTA needs only a single
+  `cp.async.bulk.tensor` instruction to trigger a whole multi-dimensional tile transfer, without
+  per-thread instruction emission
+- The hardware preloads a tensor descriptor (Tensor Map) containing dimensions, strides, data
+  type, and swizzle mode; at runtime you only specify the coordinates
+- Supports 1D-5D tensors, automatic padding, and automatic bank-conflict-free swizzle
+- Supports both directions: global->shared and shared->global asynchronous copies
+- Synchronizes with `mbarrier`, no `__syncthreads()` needed
+
+Advantages of TMA over `cp.async`:
+- Fewer address-generation instructions (threads no longer compute addresses)
+- Fewer registers used (no intermediate pointers to keep)
+- Supports more complex tile shapes (multi-dimensional, strided)
+- Built-in swizzle modes eliminate shared memory bank conflicts
+
+For bandwidth-bound kernels that already use `cp.async`, TMA can squeeze further efficiency out
+of the copy path.
+
+## Applicable Scenarios
+
+- Target architecture is sm_90+ (Hopper / H100 and later)
+- Shared memory tiling algorithms: GEMM, convolution, attention
+- Currently using `cp.async` but address generation / instruction issue still costs
+- Tile shapes are regular and expressible with multi-dimensional tensor descriptors
+- Need complex strided/padded tile copies (tedious to do address math by hand)
+- Pairs well with warp specialization: producer warps only issue TMA instructions, consumers compute
+
+## Implementation Notes
+
+1. **Confirm sm_90+**: compile with `-arch=sm_90` or higher
+2. **Create the Tensor Map (host side)**:
+   - Describe the tensor's dimensions, strides, and data type with a `CUtensorMap` /
+     `cudaTensorMap_t`
+   - Set the swizzle mode (32B / 64B / 128B) for a bank-conflict-free smem layout
+   - Encode the descriptor with `cuTensorMapEncodeTiled` (driver API) or
+     `cudaTensorMapEncodeTiled` (runtime API); the result is an opaque handle passed to the kernel
+3. **TMA copy instruction**:
+   - `cp.async.bulk.tensor` triggers the copy (e.g.,
+     `cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes`)
+   - Only the target coordinates are specified (e.g., `[m_coord, k_coord]`); the hardware
+     computes the addresses itself
+   - One instruction moves the entire tile (up to thousands of bytes)
+4. **Synchronization**:
+   - Pairs with `mbarrier`; the TMA copy automatically arrives on the barrier when it completes
+   - Use the `.mbarrier::complete_tx::bytes` completion mechanism instead of tracking each
+     instruction manually
+   - Consumers wait with `mbarrier.try_wait`
+5. **Warp specialization**:
+   - Split the CTA into producer warps (issue TMA loads) and consumer warps (compute)
+   - Producers need very few instructions to start a large copy
+   - This is the standard pattern for high-performance GEMM/attention on Hopper
+6. **Multi-stage pipelining**: like `cp.async`, use a multi-stage pipeline to overlap loads and
+   compute
+7. **shared->global copies**: TMA also supports the store direction, useful for output tiles
+
+## Code Example
+
+```cuda
+// ========== TMA tensor descriptor (created on the host) ==========
+/*
+#include <cuda.h>
+// Driver API: encode a 2D tiled tensor map
+CUtensorMap tma_map_A;
+cuuint64_t dims[2]    = {M, K};                        // tensor dimensions
+cuuint64_t strides[2] = {K * sizeof(float), sizeof(float)};
+cuuint32_t boxDim[2]  = {TILE_M, TILE_K};              // TMA tile (box) dimensions
+cuTensorMapEncodeTiled(
+    &tma_map_A, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2,
+    dA, dims, strides, boxDim,
+    CU_TENSOR_MAP_TILE_INTERLEAVE_NONE,
+    CU_TENSOR_MAP_SWIZZLE_NONE,
+    CU_TENSOR_MAP_L2_PROMOTION_NONE,
+    CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+// The same encoding is available as cudaTensorMapEncodeTiled in the runtime API (CUDA 12+)
+*/
+
+// ========== device-side TMA load (inline PTX) ==========
+// cp.async.bulk.tensor triggers a multi-dimensional tile copy
+// Synchronization is done through an mbarrier
+
+#define TILE_M 128
+#define TILE_K 32
+#define STAGES 3
+
+struct mbarrier_t { unsigned int b; };
+__device__ __forceinline__ void mbarrier_init(mbarrier_t* bar, int count) {
+    uint64_t state = (uint64_t)count;
+    asm volatile("st.u64 [%0], %1;" :: "l"(bar), "l"(state) : "memory");
+}
+
+__device__ __forceinline__ void cp_async_bulk_tensor_2d(
+    void* smem_ptr,
+    const void* tensor_map,
+    uint32_t coord0, uint32_t coord1,
+    mbarrier_t* bar)
+{
+    // sm_90+ TMA 2D bulk tensor copy; the completion mechanism is
+    // .mbarrier::complete_tx::bytes (the copy arrives on the barrier automatically)
+    asm volatile(
+        "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes "
+        "[%0], [%1, {%2, %3}], [%4];"
+        :: "l"(smem_ptr), "l"(tensor_map),
+           "r"(coord0), "r"(coord1),
+           "l"(bar)
+        : "memory"
+    );
+}
+
+// ========== tiled kernel skeleton using TMA + mbarrier ==========
+__global__ void tma_gemm_kernel(float* C, const void* tma_A, const void* tma_B,
+                                int M, int N, int K) {
+    __shared__ float sA[STAGES][TILE_M][TILE_K];  // actual size depends on the TMA tile
+    __shared__ float sB[STAGES][TILE_K][TILE_N];
+    __shared__ mbarrier_t bar[STAGES];
+
+    int warp_id = threadIdx.x / 32;
+    bool is_producer = (warp_id == 0);  // warp 0 issues the TMA loads
+
+    if (is_producer) {
+        // Producer warp: issue TMA instructions
+        if (threadIdx.x == 0) {
+            // Initialize one mbarrier per stage
+            #pragma unroll
+            for (int s = 0; s < STAGES; s++) {
+                mbarrier_init(&bar[s], 1);  // 1 TMA transaction
+            }
+            // Prefetch
+            #pragma unroll
+            for (int s = 0; s < STAGES; s++) {
+                cp_async_bulk_tensor_2d(
+                    &sA[s][0][0], tma_A,
+                    blockIdx.y * TILE_M, s * TILE_K,
+                    &bar[s]
+                );
+                // ... same for sB
+            }
+        }
+    }
+
+    // Main loop: consumers wait for the mbarrier and compute,
+    // the producer loads the next stage
+    // ... (a full implementation is complex; this shows the concept)
+}
+```
+
+## Caveats
+
+- **Architecture dependency**: TMA requires sm_90+; the code needs an architecture check and a
+  fallback path
+- **Tensor Map creation**: the descriptor is encoded on the host and passed to the device as an
+  opaque object; it cannot be created dynamically on the device
+- **Tile size limits**: TMA imposes per-dimension tile (box) size limits (e.g., 1D copies are
+  capped at 256 bytes; 2D/3D have their own constraints); see the CUDA documentation
+- **Swizzle mode**: TMA swizzle applies on the shared memory side only; the global side keeps
+  the original layout. Loads and stores must use the same swizzle mode
+- **mbarrier synchronization**: TMA is deeply tied to mbarrier; understand the mbarrier state
+  machine. The `cuda::barrier` (libcu++) wrapper is recommended
+- **Warp-specialization design complexity**: a full warp-specialized TMA kernel is complex
+  (producer/consumer communication, mbarrier management, pipeline management).
+  Study mature implementations in CUTLASS/CuTe
+- **Compilation requirements**: needs PTX ISA 8.0+ (CUDA 12+)
+- **Performance ceiling**: if DRAM bandwidth itself is the bottleneck, TMA does not increase the
+  total bandwidth; it only removes instruction overhead from the copy path. Real bandwidth gains
+  require reducing the data volume (compression, etc.)
+
+## References
+
+- CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using the Tensor Memory
+  Accelerator (TMA)"
+- Hopper Tuning Guide: "Leveraging the Tensor Memory Accelerator"
+- PTX ISA: `cp.async.bulk.tensor` instructions
+- CUTLASS CuTe: `include/cute/arch/copy_sm90_tma.hpp`
+- NVIDIA Developer Blog: "Hopper Architecture Whitepaper"
+- `cuda::pipeline` and `cuda::barrier` (libcu++)

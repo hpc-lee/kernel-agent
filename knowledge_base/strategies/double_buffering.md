@@ -1,0 +1,145 @@
+# double_buffering
+
+## Overview
+- Target architecture: all
+- Bottleneck type: memory latency (latency exposed by serialized load-then-compute)
+- Expected gain: medium (usually 1.2x-1.7x; more pronounced for latency-sensitive kernels)
+
+## Principle
+
+In tiled algorithms, the standard flow is: **load tile → compute tile → load next tile → compute next
+tile**. Loading and computing are serialized; the compute units are idle during the load, and memory
+latency is fully exposed.
+
+**Double buffering (ping-pong buffering)** uses two independent buffers (usually two copies of the tile
+in shared memory) to overlap loading and computing in time:
+- While the compute units work on buffer A, the load units read the next tile into buffer B
+- After buffer A is consumed, switch to buffer B for compute, while the tile after that is loaded
+  into buffer A
+- The two buffers alternate, creating a "ping-pong" effect; load latency is hidden by compute
+
+Double buffering is a concrete form of prefetching (see prefetching_strategies); it differs in that it
+specifically targets tile loading at the shared memory level and needs space for two buffers.
+
+## Applicable Scenarios
+
+- Tiled kernels: GEMM, convolution, stencil, FFT, and other per-tile workloads
+- The current implementation serializes tile loading and computing (load first, then compute within
+  each iteration)
+- NCU shows high `long_scoreboard` stalls and there is still spare shared memory
+- Memory latency is the dominant bottleneck, and the compute-to-load ratio is suitable (compute volume
+  is enough to cover the load time)
+
+## Implementation Notes
+
+1. **Allocate two shared memory buffers**: turn the single tile buffer into two, i.e.,
+   `__shared__ float sTile[2][TILE_M][TILE_K];`
+2. **Load the first tile into buffer 0 initially**
+3. **Enter the main loop, alternating reads/writes on the two buffers**:
+   ```
+   load(buffer[1-buf])     // asynchronously load the next tile into the other buffer
+   __syncthreads()
+   compute(buffer[buf])    // compute the current buffer (the other one is loading meanwhile)
+   __syncthreads()
+   buf = 1 - buf           // switch buffers
+   ```
+4. **Handle the tail**: the last tile has no "next" tile to load; compute it directly
+5. **Make sure load and compute truly overlap**: the load instructions must be issued before the
+   compute, and the compute volume must be large enough. If compute finishes quickly but the load has
+   not arrived, double buffering gains little.
+
+## Code Example
+
+```cuda
+// Double-buffered GEMM: shared memory double buffering + load/compute overlap
+#define TILE_M 32
+#define TILE_N 32
+#define TILE_K 32
+#define STAGES 2  // double buffering = 2-stage pipeline
+
+__global__ void gemm_double_buffer(float* C, const float* A, const float* B,
+                                   int M, int N, int K) {
+    int row = blockIdx.y * TILE_M + threadIdx.y;
+    int col = blockIdx.x * TILE_N + threadIdx.x;
+
+    // Double buffering: two shared tiles
+    __shared__ float sA[2][TILE_M][TILE_K];
+    __shared__ float sB[2][TILE_N][TILE_K];  // note: B's storage direction may differ
+                                             // depending on the access pattern
+
+    float sum = 0.0f;
+    int buf = 0;  // index of the buffer currently being computed
+
+    // Preload tile 0 into buffer 0
+    if (row < M && threadIdx.x < K)
+        sA[0][threadIdx.y][threadIdx.x] = A[row * K + threadIdx.x];
+    if (col < N && threadIdx.y < K)
+        sB[0][threadIdx.x][threadIdx.y] = B[threadIdx.y * N + col];
+    __syncthreads();
+
+    int num_tiles = (K + TILE_K - 1) / TILE_K;
+
+    for (int t = 0; t < num_tiles; t++) {
+        int next_t = t + 1;
+        int next_buf = 1 - buf;
+
+        // --- Load the next tile into next_buf (overlaps with the current compute) ---
+        if (next_t < num_tiles) {
+            int k_next = next_t * TILE_K;
+            if (row < M && k_next + threadIdx.x < K)
+                sA[next_buf][threadIdx.y][threadIdx.x] =
+                    A[row * K + k_next + threadIdx.x];
+            else
+                sA[next_buf][threadIdx.y][threadIdx.x] = 0.0f;
+
+            if (col < N && k_next + threadIdx.y < K)
+                sB[next_buf][threadIdx.x][threadIdx.y] =
+                    B[(k_next + threadIdx.y) * N + col];
+            else
+                sB[next_buf][threadIdx.x][threadIdx.y] = 0.0f;
+        }
+
+        // --- Compute the current tile (using buf) ---
+        // Note: the load instructions were issued above; the GPU executes the memory
+        // transactions while computing
+        #pragma unroll
+        for (int i = 0; i < TILE_K; i++) {
+            sum += sA[buf][threadIdx.y][i] * sB[buf][threadIdx.x][i];
+        }
+
+        __syncthreads();  // make sure all threads finished reading the current buffer
+        buf = next_buf;   // switch buffers
+    }
+
+    if (row < M && col < N)
+        C[row * N + col] = sum;
+}
+```
+
+## Caveats
+
+- **Shared memory usage doubles**: double buffering needs twice the shared memory space. If the original
+  implementation is already close to the shared memory limit, double buffering may lower occupancy and
+  end up counterproductive. Use NCU to confirm how Achieved Occupancy changes.
+- **Load/compute balance**: the effect of double buffering depends on whether the compute can fully cover
+  the load time.
+  - If compute time > load time: fully hidden; the gain approaches 2x (load time eliminated)
+  - If compute time < load time: partially hidden; the gain equals the compute/load time ratio
+- **Relation to cp.async**: on sm_80+, `cp.async` is a stronger technique than pure software double
+  buffering — the copy is performed by a dedicated hardware engine and does not occupy warp instruction
+  slots. Double buffering works on all architectures; cp.async is the architecture-specific enhancement.
+- **Multi-stage pipelines**: double buffering is a 2-stage pipeline. If shared memory and the
+  compute/load ratio allow, extend to 3, 4, or more stages (see the multi-stage pipeline example in
+  cp_async_pipelining) to hide latency even deeper.
+- **Synchronization points are mandatory**: `__syncthreads()` is required before switching buffers;
+  otherwise some threads may still be reading old data while others start writing new data, causing a
+  race condition.
+- **Bank conflicts still matter**: each of the two buffers can have bank conflicts on its own; consider
+  both when designing the access pattern.
+
+## References
+
+- CUDA C++ Best Practices Guide §10.2.3 "Shared Memory" (double buffering optimization)
+- "Programming Massively Parallel Processors", Chapter 6 "Performance Considerations"
+- CUTLASS: pipelined threadblock tile iterator (multi-stage double/multi-buffer implementation)
+- CUDA C++ Programming Guide §6.2.4 "Shared Memory"

@@ -1,0 +1,78 @@
+# shared_memory_optimization
+
+## Overview
+- Target architecture: all
+- Bottleneck type: occupancy (limited by shared memory)
+- Expected gain: medium (one occupancy step: 2->3 blocks/SM, commonly 15%-35% throughput gain)
+
+## Principle
+
+Each SM has a fixed shared memory capacity (up to 164KB on A100/sm_80, 228KB on H100/sm_90,
+and also 228KB on B100/B200/sm_100a). The shared memory used per block determines how many
+blocks can reside on an SM at the same time (i.e., occupancy). When shared memory is the
+occupancy limiter (NCU shows `launch__occupancy_limit_shared_mem` as the bottleneck), reducing
+the smem usage per block directly increases the number of resident blocks, improving warp
+scheduling and latency hiding.
+
+Common ways to reduce smem usage: shrink the tile size (smaller data blocks mean smaller smem
+buffers), use narrower data types (float->half/int8), trim unnecessary scratch buffers (remove
+debug/redundant intermediate caches), and redesign the algorithm so multiple stages share the
+same smem block (see shared_memory_reuse).
+
+## Applicable Scenarios
+
+- NCU shows `launch__occupancy_limit_shared_mem` as the primary occupancy limiter
+- The current per-block smem lets only 1-2 blocks reside per SM
+- The kernel has large shared memory tiles that can be shrunk without significantly hurting
+  the algorithm's efficiency
+- Bandwidth-bound or latency-bound kernels (higher occupancy hides latency better)
+
+## Implementation Notes
+
+1. Use NCU or the occupancy calculator to confirm shared memory is the occupancy bottleneck
+2. Shrink the tile size: e.g., GEMM tile 128x128 -> 64x64 cuts smem to 1/4
+3. Use narrower data types: float->half (halves), int32->int8 (quarter)
+4. Trim scratch buffers: remove intermediate shared arrays used only for debugging or
+   replaceable by registers
+5. Reorganize the data layout: remove padding or replace padding with a more compact swizzle
+   pattern (also avoiding bank conflicts)
+6. Verify after the change: resident block count increases, and the algorithm's compute/memory
+   efficiency has not degraded significantly
+7. Coordinate with bank conflict optimization: after shrinking the tile, re-evaluate bank conflicts
+
+## Code Example
+
+```cuda
+// Original: 128x128 tile, ~128KB smem per block, A100 can only host 1 block
+__shared__ float sA[128][BK];    // 128 * BK * 4B
+__shared__ float sB[BK][128];    // BK * 128 * 4B
+// Total smem ~= 128KB (with BK=128)
+
+// Optimized: 64x64 tile + half type, ~16KB per block, A100 can host 8+ blocks
+__shared__ half sA[64][BK_SMALL];    // 64 * 32 * 2B = 4KB
+__shared__ half sB[BK_SMALL][64];    // 32 * 64 * 2B = 4KB
+// Total smem ~= 8KB (with BK=32), occupancy greatly improved
+
+// More aggressive: trim an intermediate buffer used only once
+// Original: __shared__ float scratch[BLOCK];  // debug/intermediate results
+// After: accumulate directly in registers and reduce before writing to global
+```
+
+## Caveats
+
+- Shrinking the tile can reduce the data reuse factor (e.g., smaller GEMM tiles -> more global
+  memory accesses); weigh the occupancy gain against the bandwidth increase
+- Narrowing types (float->half) affects precision; verify numerical stability
+- After reducing shared memory, occupancy may become limited by registers or warps instead;
+  re-check whether the bottleneck moved
+- Total smem per SM and the allocation granularity differ across architectures: A100 (164KB),
+  H100 (228KB), B100/B200 (also 228KB); tune against the deployment architecture
+- After cutting padding, check whether bank conflicts get worse
+
+## References
+
+- CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" (occupancy calculation)
+- CUDA C++ Programming Guide §20.7.3 "Shared Memory" (Compute Capability 8.x)
+- CUDA C++ Programming Guide §20.8.3 "Shared Memory" (Compute Capability 9.0)
+- CUDA C++ Best Practices Guide §11.1 "Occupancy"
+- Nsight Compute Profiling Guide: `launch__occupancy_limit_shared_mem` metric
