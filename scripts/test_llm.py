@@ -1,7 +1,8 @@
-"""Minimal LLM connectivity test for the optimization pipeline.
+"""LLM connectivity test using the same streaming path as the agent.
 
-Sends one trivial prompt straight to the LLM service and exits non-zero on
-any failure, so the runner script can abort before starting servers.
+One trivial prompt goes through llm_request (streaming + thinking), so a
+failure here means the optimization loop would fail too. Exits non-zero on
+any failure, letting the runner abort before starting any work.
 """
 import sys
 import asyncio
@@ -9,23 +10,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.agents.utils.query import oai_client
+from src.agents.utils.query import llm_request
 from src.config import config
 
 
 async def main() -> int:
-    if oai_client is None:
-        print("ERROR: no LLM client (check OPENAI_API_KEY / OPENAI_BASE_URL in .env)")
+    if not config.MODEL:
+        print("ERROR: MODEL is not set (check the runner script and .env)")
         return 1
     try:
         response = await asyncio.wait_for(
-            oai_client.chat.completions.create(
+            llm_request(
+                [{"role": "user", "content": "Reply with exactly: OK"}],
                 model=config.MODEL,
-                messages=[{"role": "user", "content": "Reply with exactly: OK"}],
             ),
             timeout=60,
         )
-        text = response.choices[0].message.content or ""
+        text = response.generations[0] if response.generations else ""
     except Exception as e:
         print(f"ERROR: LLM service check failed: {e}")
         return 1

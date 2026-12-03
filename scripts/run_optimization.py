@@ -11,7 +11,8 @@ ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from src.agents import SimpleOptimizationAgent
-from src.config import config, GPUType
+from src.config import config
+from src.resources import TCPClient
 from src.servers.management import test_server_connection
 
 
@@ -45,17 +46,18 @@ async def process_problem(entry, folder, semaphore):
     problem_id = entry["id"]
     job_logger = logger.bind(problem_id=problem_id)
     async with semaphore:
-        if not config.RESUME and folder.exists():
+        if folder.exists():
             # Fresh start: drop all previous artifacts of this operator.
             shutil.rmtree(folder)
-            job_logger.info(f"RESUME=false: cleared {folder}")
+            job_logger.info(f"Cleared previous artifacts: {folder}")
 
         agent = SimpleOptimizationAgent(
             agent_name="ncu_optimization",
             base_folder=folder,
             logger=job_logger,
             model=config.MODEL,
-            gpu=GPUType.current(),
+            gpu_model=config.GPU_MODEL,
+            gpu_sm=config.GPU_SM,
             test_code_path=entry["driver_cpp_path"],
             init_code_path=entry["init_cu_path"],
         )
@@ -70,18 +72,12 @@ async def process_problem(entry, folder, semaphore):
             diagnose=True,
             format=config.CUSTOM_LOGGER_FORMAT,
             filter=lambda record: record["extra"].get("problem_id") == problem_id,
-            # Fresh start overwrites the previous run.log; resume appends.
-            mode="w" if not config.RESUME else "a",
+            mode="w",
         )
 
-        # Resume an interrupted run from its last committed version, or
-        # start fresh (compile + numerics validation + NCU profiling).
-        # Both raise if the code cannot be made correct - report and move on.
+        # Start fresh: compile + validate the seed, repair if needed, commit V0.
         try:
-            if agent.can_resume():
-                await agent.resume()
-            else:
-                await agent.initialize()
+            await agent.initialize()
         except Exception as e:
             job_logger.error(f"❌ Initialization failed for {problem_id}: {e}")
             job_logger.remove(job_logger_id)
@@ -124,8 +120,8 @@ async def async_main():
 
     entries = build_entries_from_operator_paths(args.operator_paths)
 
-    # set output directory: output/<model>/<experiment>
-    model_name = config.MODEL.replace("/", "-").lower()
+    # set output directory: output/<output-model-name>/<experiment>
+    model_name = config.OUTPUT_MODEL_NAME
     OUT_DIR = ROOT_DIR / "output" / model_name / args.experiment_name
 
     # configure loggers
@@ -160,26 +156,27 @@ async def async_main():
     gpu_url = config.GPU_SERVER_URL
 
     if not compile_url:
-        logger.error(
-            "COMPILE_SERVER_URL is not set. Start the compile server via "
-            "scripts/run_kernel_agent.sh."
-        )
+        logger.error("COMPILE_SERVER_URL is not set.")
         return
     if not gpu_url:
-        logger.error(
-            "GPU_SERVER_URL is not set. Start the GPU server via "
-            "scripts/run_kernel_agent.sh."
-        )
+        logger.error("GPU_SERVER_URL is not set.")
         return
 
     if not test_server_connection(None, compile_url, 10):
-        logger.error(f"Compile server at {compile_url} is not reachable.")
+        logger.error(f"Shared compile service at {compile_url} is not reachable.")
         return
     if not test_server_connection(None, gpu_url, 10):
-        logger.error(f"GPU server at {gpu_url} is not reachable.")
+        logger.error(f"Shared GPU service at {gpu_url} is not reachable.")
         return
 
     config.print_config(logger)
+
+    if not config.GPU_MODEL or not config.GPU_SM:
+        logger.error(
+            "GPU_MODEL and GPU_SM must be set in scripts/run_kernel_agent.sh "
+            "(e.g. export GPU_MODEL=a40; export GPU_SM=sm_86)."
+        )
+        return
 
     # Create a semaphore to limit concurrency
     semaphore = asyncio.Semaphore(args.concurrency)
@@ -206,6 +203,8 @@ async def async_main():
         await asyncio.gather(*tasks)
     else:
         logger.info("No problems to process")
+
+    await TCPClient.close_session()
 
 
 def main():

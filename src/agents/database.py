@@ -31,20 +31,32 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..config import config
-from .utils import generate_code_retry
+from .utils import llm_request_retry
 
 
 class OptimizationDatabase:
     """Read-only optimization knowledge base with two-stage LLM selection."""
 
+    IMPLEMENTATION_SECTION_TITLES = {
+        "implementation",
+        "implementation notes",
+        "implementation guide",
+        "code example",
+        "code template",
+        "skeleton code",
+        "how they fit together",
+    }
+
     def __init__(
         self,
         database_path: Optional[Path] = None,
         history_path: Optional[Path] = None,
+        proposal_dir: Optional[Path] = None,
         logger=None,
     ):
         repo_root = Path(__file__).resolve().parents[2]
@@ -57,6 +69,12 @@ class OptimizationDatabase:
         # Directory with combined-strategy markdown documents
         # (knowledge_base/combinations/<name>.md).
         self.combinations_dir = self.database_path.parent / "combinations"
+        # LLM-proposed bottlenecks/strategies for this operator.
+        # Saved under the operator output directory, e.g.
+        # output/<model>/<experiment>/<operator>/proposals/.
+        self.proposal_dir = Path(proposal_dir) if proposal_dir else None
+        # Definitions for custom bottlenecks proposed during this run.
+        self._custom_bottleneck_defs: Dict[str, str] = {}
         # On-disk selection history (folder/selection_history.txt).
         self.history_path = history_path
         self.logger = logger
@@ -105,6 +123,123 @@ class OptimizationDatabase:
             )
 
     # ------------------------------------------------------------------
+    # Strategy document format / LLM proposals
+    # ------------------------------------------------------------------
+    @classmethod
+    def split_strategy_document(cls, doc: str) -> Tuple[str, str]:
+        """Split a strategy document into (selection excerpt, generation excerpt).
+
+        Canonical format::
+
+            # <name>
+            ## Overview
+            ## Principle                (optional)
+            ## Applicable Scenarios
+            ## Implementation Notes
+            ## Code Example
+            ## Caveats
+            ## References               (optional)
+
+        Selection gets everything before the implementation section; generation
+        gets the implementation section and everything after it.
+        """
+        if not doc.strip():
+            return "", ""
+        lines = doc.splitlines()
+        for i, line in enumerate(lines):
+            match = re.match(r"^##\s+(.+?)\s*$", line)
+            if (
+                match
+                and match.group(1).strip().lower()
+                in cls.IMPLEMENTATION_SECTION_TITLES
+            ):
+                return (
+                    "\n".join(lines[:i]).strip(),
+                    "\n".join(lines[i:]).strip(),
+                )
+        # Unformatted document: give the whole text to both consumers.
+        return doc.strip(), doc.strip()
+
+    @staticmethod
+    def _clean_name(name: Optional[str]) -> Optional[str]:
+        """Normalize an LLM-provided name; treat 'none'-like values as absent."""
+        if not name:
+            return None
+        value = name.strip().strip("`\"'")
+        if not value or value.lower() in ("none", "n/a", "unknown", "null"):
+            return None
+        return value
+
+    @staticmethod
+    def _parse_block(text: str, field: str) -> Optional[str]:
+        """Parse a possibly multi-line ``<FIELD>: value`` block."""
+        lines = (text or "").splitlines()
+        marker = field + ":"
+        for i, line in enumerate(lines):
+            if line.strip().startswith(marker):
+                first = line.split(":", 1)[1].strip()
+                body = [first] if first else []
+                for nxt in lines[i + 1:]:
+                    if re.match(r"^[A-Z][A-Z0-9_]*\s*:", nxt.strip()):
+                        break
+                    body.append(nxt)
+                value = "\n".join(body).strip()
+                return value or None
+        return None
+
+    def _save_proposal(self, kind: str, payload: dict):
+        """Append an LLM proposal under the operator's proposals/ directory."""
+        if self.proposal_dir is None:
+            if self.logger:
+                self.logger.warning(
+                    f"No proposal_dir configured; dropping {kind} proposal"
+                )
+            return
+        target_dir = self.proposal_dir / "proposals"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / f"{kind}.jsonl"
+        record = {
+            "time": datetime.now().isoformat(),
+            "kind": kind,
+            "model": self._model_name(),
+            **payload,
+        }
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            if self.logger:
+                self.logger.info(f"Saved {kind} proposal to {path}")
+        except Exception as exc:
+            if self.logger:
+                self.logger.warning(f"Failed to save {kind} proposal: {exc}")
+
+    def _render_strategy_menu(self, opts) -> str:
+        """Render strategies with the selection excerpt of each document."""
+        lines = []
+        for opt in opts:
+            name = opt["technique"]
+            lines.append(f"  - {name}: {opt['description']}")
+            doc = self.get_strategy_document(name)
+            if not doc:
+                continue
+            selection_part, _ = self.split_strategy_document(doc)
+            if selection_part:
+                lines.append("    Selection excerpt:")
+                lines.extend("      " + line for line in selection_part.splitlines())
+        return "\n".join(lines)
+
+    def _render_combinations_for_selection(self) -> str:
+        """Render combined strategies with their selection excerpts."""
+        lines = []
+        for name, doc in self.combinations.items():
+            lines.append(f"  - {name}: {self._combination_summary(name)}")
+            selection_part, _ = self.split_strategy_document(doc)
+            if selection_part:
+                lines.append("    Selection excerpt:")
+                lines.extend("      " + line for line in selection_part.splitlines())
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------
     # Strategy selection (two-stage: bottleneck -> technique)
     # ------------------------------------------------------------------
     async def select_optimization(
@@ -114,6 +249,10 @@ class OptimizationDatabase:
         driver_code: str,
         selection_history: Optional[List[str]] = None,
         gpu_info: str = "",
+        bottleneck_candidates: Optional[List[str]] = None,
+        diagnosis_hint: str = "",
+        route: str = "",
+        include_combinations: bool = True,
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Pick ONE optimization strategy.
 
@@ -139,11 +278,26 @@ class OptimizationDatabase:
         )
 
         bottleneck = await self._select_bottleneck(
-            ncu_log, code, driver_code, history_text, gpu_section
+            ncu_log,
+            code,
+            driver_code,
+            history_text,
+            gpu_section,
+            bottleneck_candidates,
+            diagnosis_hint,
+            route,
         )
 
         technique, desc = await self._select_technique(
-            ncu_log, code, driver_code, bottleneck, history_text, gpu_section
+            ncu_log,
+            code,
+            driver_code,
+            bottleneck,
+            history_text,
+            gpu_section,
+            include_combinations,
+            diagnosis_hint,
+            route,
         )
         if technique is None:
             return None, None, None
@@ -156,24 +310,56 @@ class OptimizationDatabase:
         driver_code: str,
         history_text: str,
         gpu_section: str,
+        bottleneck_candidates: Optional[List[str]] = None,
+        diagnosis_hint: str = "",
+        route: str = "",
     ) -> Optional[str]:
-        """LLM picks the bottleneck category matching the current profiling data."""
-        names = list(self.bottlenecks.keys())
+        """LLM picks the bottleneck category for the current route."""
+        all_names = list(self.bottlenecks.keys())
+        names = [n for n in (bottleneck_candidates or []) if n in self.bottlenecks]
+        if not names:
+            names = all_names
 
         history_section = self._history_section(history_text)
 
-        prompt = f"""
-You are a GPU performance analysis expert. Based on the NCU profiling summary
-and the kernel below, identify the ONE bottleneck category from AVAILABLE
-BOTTLENECK CATEGORIES that best matches this kernel's current performance
-problem. This is a performance classification task: focus on the profiling
-signals, not on code correctness.
-
-NCU PROFILING SUMMARY:
+        if route == "launcher":
+            role = (
+                "You are a GPU performance analyst diagnosing HOST-SIDE overhead. "
+                "The kernel accounts for a small share of end-to-end time, so the "
+                "optimization target is the launcher / host call path, not the kernel."
+            )
+            route_rules = (
+                "- The defect is in the host-side call path, not inside the kernel.\n"
+                "- Consider per-call setup, argument marshalling, allocations, "
+                "stream/event handling, synchronization, and redundant copies.\n"
+                "- Do not select a kernel-internal category."
+            )
+            ncu_section = ""
+        else:
+            role = (
+                "You are a GPU performance analyst diagnosing a KERNEL bottleneck. "
+                "The kernel dominates end-to-end time; the detailed NCU profile of "
+                "the most time-consuming kernel is provided."
+            )
+            route_rules = (
+                "- Ground the choice in the NCU metrics and the kernel code.\n"
+                "- Identify the dominant stall/saturation signal that explains the "
+                "measured kernel time.\n"
+                "- Do not select a host/launcher category."
+            )
+            ncu_section = f"""
+NCU PROFILE (top kernel):
 ```
 {ncu_log}
 ```
+"""
 
+        prompt = f"""
+{role}
+
+MEASURED EVIDENCE:
+{diagnosis_hint or "- (not provided)"}
+{ncu_section}
 CURRENT KERNEL CODE:
 ```cuda
 {code}
@@ -184,14 +370,22 @@ TEST HARNESS (driver.cpp):
 {driver_code}
 ```
 {history_section}{gpu_section}
+SELECTION RULES:
+- Choose exactly ONE category from AVAILABLE BOTTLENECK CATEGORIES.
+- Use the measured evidence first, then the kernel code.
+{route_rules}
+- If no category fits perfectly, choose the closest one; do not invent a name.
+
 AVAILABLE BOTTLENECK CATEGORIES:
 {self._render_bottlenecks(names)}
 
-If none of the AVAILABLE BOTTLENECK CATEGORIES fits your analysis, propose
-your own concise bottleneck name in SELECTED_BOTTLENECK.
+If none of the categories fits the evidence, propose a new bottleneck instead
+of forcing an existing one:
+PROPOSED_BOTTLENECK: <short snake_case name>
+PROPOSAL_REASON: <2-4 sentences: measured signals, why existing categories
+fail, and what should be optimized>
 
 Respond STRICTLY in this format (no other text):
-
 SELECTED_BOTTLENECK: <bottleneck name>
 """
 
@@ -199,26 +393,55 @@ SELECTED_BOTTLENECK: <bottleneck name>
             if self.logger:
                 self.logger.info("Stage 1: asking LLM to classify the bottleneck...")
             try:
-                response = await generate_code_retry(
+                response = await llm_request_retry(
                     messages=[{"role": "user", "content": prompt}],
                     model=self._model_name(),
                     logger=self.logger,
                     max_retries=3,
                 )
-                name = self._parse_field(response.generations[0], "SELECTED_BOTTLENECK")
+                text = response.generations[0] if response.generations else ""
+                name = self._parse_field(text, "SELECTED_BOTTLENECK")
                 matched = self._match_name(names, name)
                 if matched:
                     if self.logger:
                         self.logger.info(f"Stage 1 done: bottleneck = {matched}")
                     return matched
-                # No predefined category matched: accept the LLM's own
-                # bottleneck diagnosis (it has no predefined strategies; the
-                # technique stage will offer the full strategy list instead).
-                if name:
+
+                # The LLM may propose a category that is not in the KB.
+                proposed = self._clean_name(
+                    self._parse_field(text, "PROPOSED_BOTTLENECK")
+                )
+                if proposed:
+                    matched_proposal = self._match_name(all_names, proposed)
+                    if matched_proposal:
+                        return matched_proposal
+                    reason = self._parse_block(text, "PROPOSAL_REASON") or ""
+                    self._custom_bottleneck_defs[proposed] = reason
+                    self._save_proposal(
+                        "bottlenecks",
+                        {
+                            "name": proposed,
+                            "reason": reason,
+                            "route": route,
+                            "evidence": diagnosis_hint,
+                            "code_head": code[:4000],
+                        },
+                    )
+                    if self.logger:
+                        self.logger.info(
+                            f"Stage 1 proposal: new bottleneck = {proposed}"
+                        )
+                    return proposed
+
+                # No predefined category matched. Custom diagnoses are only
+                # accepted when no routed menu was supplied; otherwise the
+                # route's menu is authoritative.
+                if name and not bottleneck_candidates:
                     return name
                 if self.logger:
                     self.logger.warning(
-                        "LLM returned no bottleneck; using deterministic fallback"
+                        f"LLM bottleneck '{name}' not in the routed menu; "
+                        f"using {names[0]}"
                     )
             except Exception as exc:
                 if self.logger:
@@ -235,6 +458,9 @@ SELECTED_BOTTLENECK: <bottleneck name>
         bottleneck: str,
         history_text: str,
         gpu_section: str,
+        include_combinations: bool = True,
+        diagnosis_hint: str = "",
+        route: str = "",
     ) -> Tuple[Optional[str], Optional[str]]:
         """LLM picks ONE strategy within the identified bottleneck."""
         if bottleneck in self.bottlenecks:
@@ -245,34 +471,40 @@ SELECTED_BOTTLENECK: <bottleneck name>
             all_opts = [
                 o for b in self.bottlenecks.values() for o in b.get("optimizations", [])
             ]
-            bottleneck_def = "Custom bottleneck identified by the analysis LLM."
+            bottleneck_def = self._custom_bottleneck_defs.get(
+                bottleneck, "Custom bottleneck identified by the analysis LLM."
+            )
         if not all_opts:
             return None, None
         history_section = self._history_section(history_text)
         # Combined strategies are equal candidates next to single techniques.
         combined_menu = (
             "\nCOMBINED OPTIMIZATION STRATEGIES (multi-technique recipes, equal "
-            "candidates):\n" + self._render_combinations()
-            if self.combinations
+            "candidates):\n" + self._render_combinations_for_selection()
+            if self.combinations and include_combinations
+            else ""
+        )
+
+        route_label = route or "kernel"
+        ncu_section = (
+            f"\nNCU PROFILE (top kernel):\n```\n{ncu_log}\n```\n"
+            if ncu_log.strip()
             else ""
         )
 
         prompt = f"""
-You are a world-class GPU optimisation expert. The kernel below is diagnosed
-with this primary bottleneck:
+You are choosing ONE optimization strategy for a CUDA operator. The diagnosis
+has already been made; your job is to pick the single most promising entry
+from the strategy menu.
 
-BOTTLENECK: {bottleneck}
-{bottleneck_def}
+DIAGNOSIS:
+- Bottleneck: {bottleneck}
+- Definition: {bottleneck_def}
+- Route: {route_label}
 
-Based on the NCU profiling summary and the kernel implementation, pick the ONE
-optimization technique from AVAILABLE OPTIMIZATIONS that you judge will yield
-the largest performance gain for this kernel.
-
-NCU PROFILING SUMMARY:
-```
-{ncu_log}
-```
-
+MEASURED EVIDENCE:
+{diagnosis_hint or "- (not provided)"}
+{ncu_section}
 CURRENT KERNEL CODE:
 ```cuda
 {code}
@@ -283,11 +515,24 @@ TEST HARNESS (driver.cpp):
 {driver_code}
 ```
 {history_section}{gpu_section}
-AVAILABLE OPTIMIZATIONS:
-{self._render_techniques(all_opts)}
+AVAILABLE OPTIMIZATIONS (strategies that target this bottleneck):
+{self._render_strategy_menu(all_opts)}
 {combined_menu}
-Respond STRICTLY in this format (no other text):
+SELECTION RULES:
+- Pick exactly ONE entry from the menu above (a single technique or a combined recipe).
+- Match the entry's applicability conditions to the measured evidence and code.
+- Prefer a strategy not already tried on this kernel; if retrying, only do so
+  when the code has changed in a way that removes the previous failure cause.
+- On the launcher route, only host-side strategies are valid; on the kernel
+  route, do not pick host-only strategies.
+- Return the name exactly as listed.
 
+If none of the listed strategies is suitable, propose a new one:
+PROPOSED_STRATEGY: <short snake_case name>
+PROPOSED_STRATEGY_DESCRIPTION: <self-contained: principle, applicability,
+implementation steps, code sketch, pitfalls>
+
+Respond STRICTLY in this format (no other text):
 SELECTED_OPTIMIZATION: <technique name or combined strategy name>
 """
 
@@ -295,7 +540,7 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
             if self.logger:
                 self.logger.info("Stage 2: asking LLM to pick a technique...")
             try:
-                response = await generate_code_retry(
+                response = await llm_request_retry(
                     messages=[{"role": "user", "content": prompt}],
                     model=self._model_name(),
                     logger=self.logger,
@@ -314,7 +559,11 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
                     if self.logger:
                         self.logger.info(f"Stage 2 done: technique = {opt['technique']}")
                     strategy_md = self.get_strategy_document(opt["technique"])
-                    desc = strategy_md or opt["description"]
+                    if strategy_md:
+                        _, generation_part = self.split_strategy_document(strategy_md)
+                        desc = generation_part or strategy_md
+                    else:
+                        desc = opt["description"]
                     related = self._related_combinations(opt["technique"])
                     if related:
                         desc += (
@@ -325,12 +574,57 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
                             desc += f"- {cname}: {self._combination_summary(cname)}\n"
                     return opt["technique"], desc
 
-                # Combined strategy: its markdown document is the description.
+                # Combined strategy: give generation its implementation part.
                 cmatched = self._match_name(list(self.combinations.keys()), technique)
                 if cmatched:
                     if self.logger:
                         self.logger.info(f"Stage 2 done: combined strategy = {cmatched}")
-                    return cmatched, self.combinations[cmatched]
+                    doc = self.combinations[cmatched]
+                    _, generation_part = self.split_strategy_document(doc)
+                    return cmatched, generation_part or doc
+
+                # The LLM may propose a strategy that is not in the KB.
+                proposed = self._clean_name(
+                    self._parse_field(text, "PROPOSED_STRATEGY")
+                )
+                if proposed:
+                    known = self._match_name(
+                        [o["technique"] for o in all_opts], proposed
+                    )
+                    if known:
+                        opt = next(o for o in all_opts if o["technique"] == known)
+                        doc = self.get_strategy_document(known)
+                        _, generation_part = (
+                            self.split_strategy_document(doc)
+                            if doc
+                            else ("", "")
+                        )
+                        return known, generation_part or opt["description"]
+                    cknown = self._match_name(list(self.combinations.keys()), proposed)
+                    if cknown:
+                        doc = self.combinations[cknown]
+                        _, generation_part = self.split_strategy_document(doc)
+                        return cknown, generation_part or doc
+
+                    proposed_desc = self._parse_block(
+                        text, "PROPOSED_STRATEGY_DESCRIPTION"
+                    ) or f"Apply the proposed strategy '{proposed}'."
+                    self._save_proposal(
+                        "strategies",
+                        {
+                            "name": proposed,
+                            "description": proposed_desc,
+                            "bottleneck": bottleneck,
+                            "route": route,
+                            "evidence": diagnosis_hint,
+                            "code_head": code[:4000],
+                        },
+                    )
+                    if self.logger:
+                        self.logger.info(
+                            f"Stage 2 proposal: new strategy = {proposed}"
+                        )
+                    return proposed, proposed_desc
 
                 if self.logger:
                     self.logger.warning(
@@ -408,11 +702,6 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
                 lines.append(f"  profiler signals: {signals}")
         return "\n".join(lines)
 
-    def _render_techniques(self, opts) -> str:
-        return "\n".join(
-            f"  - {o['technique']}: {o['description']}" for o in opts
-        )
-
     def _combination_members(self, name: str) -> List[str]:
         """Member technique names of a combined strategy, in application order."""
         md = self.combinations.get(name, "")
@@ -437,12 +726,6 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
             for name in self.combinations
             if technique in self._combination_members(name)
         ]
-
-    def _render_combinations(self) -> str:
-        return "\n".join(
-            f"  - {name}: {self._combination_summary(name)}"
-            for name in self.combinations
-        )
 
     @staticmethod
     def _render_history(history: Optional[List[str]]) -> str:

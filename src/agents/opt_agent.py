@@ -1,16 +1,15 @@
 """
-Simple iterative CUDA optimization agent.
+Single-shape iterative CUDA optimization agent.
 
-Pipeline per problem:
-1. Compile + run + NCU-profile the baseline kernel (init.cu).
-2. Analyze the profiling data and select an optimization strategy from the
-   read-only knowledge base.
-3. Let the LLM generate an optimized kernel guided by the strategy.
-4. Compile + run + validate the candidate (with automatic LLM repair on
-   failures), keep the best candidate, and repeat.
+Per operator:
+1. Initialize: compile + validate the seed, repair via the LLM if needed and
+   write the corrected code back to init.cu, then commit V0 with the driver's
+   e2e measurement.
+2. Each iteration: lightweight NCU kernel durations -> launcher/kernel route ->
+   LLM picks the bottleneck and one strategy -> LLM generates a candidate ->
+   lint (nvcc) + compile + validate + e2e -> commit when speedup > 1.02.
 
-There is no reinforcement learning: no replay buffer, no reward, and no
-experience write-back into the knowledge base.
+There is no reinforcement learning and no experience write-back.
 """
 from __future__ import annotations
 
@@ -21,8 +20,29 @@ from typing import Tuple, Optional
 
 from ..config import config
 from .database import OptimizationDatabase
-from .utils import FeedbackError, extract_code_from_response, generate_code_retry
-from .profiling import KernelProfiler
+from .evaluator import KernelEvaluator
+from .ncu_profiler import KernelProfiler
+from .utils import (
+    CompileError,
+    ExecutionError,
+    FeedbackError,
+    LintError,
+    NumericsError,
+    ProtocolError,
+    compile_cu,
+    extract_code_from_response,
+    lint_cu,
+    llm_request_retry,
+)
+
+# Repair budget, hard-coded and shared by initialization and every iteration step.
+MAX_FIX_ATTEMPTS = 10
+# Commit only when previous_e2e / candidate_e2e > 1.02 (geometric speedup).
+COMMIT_SPEEDUP_THRESHOLD = 1.02
+# Non-kernel share above this routes the step to launcher-side optimization.
+LAUNCHER_ROUTE_SHARE = 0.20
+# Knowledge-base bottleneck categories that describe host/launch overhead.
+LAUNCHER_BOTTLENECKS = ("api_overhead_dominant", "transfer_bandwidth_limited")
 
 
 def build_optimization_prompt(
@@ -31,20 +51,42 @@ def build_optimization_prompt(
     code: str,
     driver_code: str = "",
     gpu_info: str = "",
+    bottleneck: str = "",
+    route: str = "",
+    evidence: str = "",
+    ncu_log: str = "",
 ) -> str:
     """Build the strategy-guided code generation prompt.
 
-    Carries only what the generation task needs: the selected strategy
-    document, the current kernel code, the driver (calling convention) and
-    the target GPU hardware. The knowledge base and NCU profiling data are
-    NOT injected here - they already served their purpose in the two
-    selection stages.
+    Carries the diagnosis (bottleneck + route), the measured evidence, the
+    strategy document, the current kernel, the top-kernel NCU profile, the
+    driver contract, and the target GPU hardware.
     """
+
+    diagnosis_section = ""
+    if bottleneck or route or evidence:
+        diagnosis_section = f"""
+DIAGNOSIS:
+- Bottleneck: {bottleneck or "n/a"}
+- Route: {route or "n/a"}
+
+MEASURED EVIDENCE:
+{evidence or "- (not provided)"}
+"""
+
+    ncu_section = ""
+    if ncu_log.strip():
+        ncu_section = f"""
+TOP-KERNEL NCU PROFILE:
+```
+{ncu_log}
+```
+"""
 
     driver_section = ""
     if driver_code.strip():
         driver_section = f"""
-TEST HARNESS (driver.cpp - shows how the kernel is invoked, the input shapes, and the precision):
+TEST HARNESS (driver.cpp - the exact calling convention, input shapes and precision):
 ```cpp
 {driver_code}
 ```
@@ -60,24 +102,28 @@ TARGET GPU HARDWARE (the generated code must compile and run on this GPU):
 """
 
     return f"""OPTIMIZATION TASK:
-You are an expert CUDA optimization agent, and you are provided an optimization plan. Your task is to apply the optimization plan to the current kernel. You will be provided with the current kernel source code, the test harness, the target GPU hardware, and the optimization plan.
+You are an expert CUDA optimization engineer. Apply exactly the following
+optimization strategy to the current kernel. The diagnosis and measured
+evidence tell you what to optimize; the strategy document tells you how.
 
+{diagnosis_section}
 OPTIMIZATION STRATEGY: {technique_name}
 
-STRATEGY DESCRIPTION:
+STRATEGY DOCUMENT:
 {technique_desc}
 
-CURRENT KERNEL ANALYSIS:
-
-SOURCE CODE:
+CURRENT KERNEL (complete file):
 ```cuda
 {code}
 ```
-{driver_section}{gpu_section}IMPORTANT:
-- Keep the exact calling convention shown in the test harness (function
-  signature and parameters must not change).
-- Respond with the complete kernel code in one ```cuda``` code block, no
-  extra text.
+{ncu_section}{driver_section}{gpu_section}
+HARD CONSTRAINTS:
+- Keep the exact launch_gpu_implementation signature and parameter types.
+- Return the COMPLETE kernel file in one ```cuda code block, no extra text.
+- Do not modify the driver or the test harness.
+- Preserve fp32 semantics; do not trade correctness for speed beyond the 1e-2 tolerance.
+- Apply only changes motivated by the strategy and measured evidence; keep
+  unrelated code intact.
 """
 
 
@@ -90,7 +136,8 @@ class SimpleOptimizationAgent:
         base_folder: Path,
         logger,
         model: str,
-        gpu,
+        gpu_model: str,
+        gpu_sm: str,
         test_code_path: Path,
         init_code_path: Path,
         database: Optional[OptimizationDatabase] = None,
@@ -102,7 +149,8 @@ class SimpleOptimizationAgent:
         self.folder.mkdir(exist_ok=True, parents=True)
         self.agent_logger = logger.bind(agent_name=self.agent_name, folder=str(self.folder))
         self.model = model
-        self.gpu = gpu
+        self.gpu_model = gpu_model
+        self.gpu_sm = gpu_sm
 
         # The operator directory contains driver.cpp (validation harness) and
         # init.cu (the initial code to optimize):
@@ -117,23 +165,27 @@ class SimpleOptimizationAgent:
         # is appended here; the database loads it from disk on each selection.
         self._history_path = self.folder / "selection_history.txt"
         self.database = database or OptimizationDatabase(
-            history_path=self._history_path, logger=self.agent_logger
+            history_path=self._history_path,
+            proposal_dir=self.folder,
+            logger=self.agent_logger,
         )
-        self.profiler = KernelProfiler(self.test_code_path, self.gpu, self.agent_logger)
+        self.evaluator = KernelEvaluator(
+            self.test_code_path, self.gpu_sm, self.agent_logger
+        )
+        self.profiler = KernelProfiler(self.agent_logger)
         self.num_iterations = config.NUM_ITERATIONS
 
         # Target GPU hardware document (knowledge_base/gpu/<gpu>.md) injected
         # into prompts so the LLM knows the target architecture.
-        self.gpu_info: str = self._load_gpu_info(gpu)
+        self.gpu_info: str = self._load_gpu_info(gpu_model)
 
-        self.initial_cycles: Optional[int] = None
+        self.initial_e2e: Optional[float] = None
 
         # Version counter for V0/V1/V2/... (V0 = validated initial code).
         self.version_count: int = 0
 
         # NCU summary of the current code (refreshed on every accepted
         # improvement).
-        self._last_ncu_log: str = ""
 
         # Step log: every step (initialize as the seed, then each iteration)
         # is appended as one JSON line to folder/optimization_log.jsonl.
@@ -156,11 +208,11 @@ class SimpleOptimizationAgent:
         bottleneck,
         technique,
         success: bool,
-        cycles,
+        e2e_ms,
         message: str,
     ):
         """Append one step line (a JSON object): time, step, bottleneck,
-        technique, success, cycles (null when failed), and a one-line
+        technique, success, e2e_ms (null when failed), and a one-line
         outcome description."""
         entry = {
             "time": self._now_str(),
@@ -168,14 +220,14 @@ class SimpleOptimizationAgent:
             "bottleneck": bottleneck,
             "technique": technique,
             "success": success,
-            "cycles": cycles,
+            "e2e_ms": e2e_ms,
             "message": message,
         }
         self.step_count += 1
         with open(self._event_log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    def _log_version(self, version, bottleneck, technique, cycles, message):
+    def _log_version(self, version, bottleneck, technique, e2e_ms, message):
         """Append one committed-version line (a JSON object; same fields as
         a step, plus the version number and the step it was committed at)."""
         entry = {
@@ -185,7 +237,7 @@ class SimpleOptimizationAgent:
             "bottleneck": bottleneck,
             "technique": technique,
             "success": True,
-            "cycles": cycles,
+            "e2e_ms": e2e_ms,
             "message": message,
         }
         with open(self._versions_path, "a", encoding="utf-8") as f:
@@ -200,21 +252,62 @@ class SimpleOptimizationAgent:
     # GPU info / repair helpers
     # ------------------------------------------------------------------
     @staticmethod
-    def _load_gpu_info(gpu) -> str:
+    def _load_gpu_info(gpu_model: str) -> str:
         """Load the target GPU hardware document, or "" if unavailable."""
         repo_root = Path(__file__).resolve().parents[2]
-        gpu_path = repo_root / "knowledge_base" / "gpu" / f"{gpu.value}.md"
+        gpu_path = repo_root / "knowledge_base" / "gpu" / f"{gpu_model}.md"
         if gpu_path.exists():
             return gpu_path.read_text(encoding="utf-8")
         return ""
 
     @staticmethod
-    def _classify_error(error_msg: str) -> str:
-        """Classify a compile/run failure for the repair prompt."""
-        msg = error_msg.lower()
+    def _classify_error(error) -> str:
+        """Classify an exception or message for the repair prompt."""
+        if isinstance(error, LintError):
+            return (
+                "LINT / SYNTAX ERROR (nvcc rejected the candidate before the "
+                "full build)"
+            )
+        if isinstance(error, NumericsError):
+            return (
+                "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, "
+                "but produced wrong results)"
+            )
+        if isinstance(error, ExecutionError):
+            return (
+                "CUDA RUNTIME ERROR (the kernel compiled but failed while "
+                "executing)"
+            )
+        if isinstance(error, ProtocolError):
+            return (
+                "DRIVER PROTOCOL ERROR (the kernel ran but the driver output "
+                "violated the passed/BENCH_LINE contract)"
+            )
+        if isinstance(error, CompileError):
+            return "COMPILATION ERROR (the candidate failed to compile)"
+
+        msg = str(error).lower()
+        if "lint failed" in msg:
+            return (
+                "LINT / SYNTAX ERROR (nvcc rejected the candidate before the "
+                "full build)"
+            )
         if "numerics" in msg or "verification failed" in msg:
-            return "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, but produced wrong results)"
-        return "COMPILATION ERROR (the code failed to compile)"
+            return (
+                "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, "
+                "but produced wrong results)"
+            )
+        if (
+            "execution failed" in msg
+            or "cuda error" in msg
+            or "illegal memory" in msg
+            or "timeout" in msg
+        ):
+            return (
+                "CUDA RUNTIME ERROR (the kernel compiled but failed while "
+                "executing)"
+            )
+        return "COMPILATION ERROR (the candidate failed to compile)"
 
     @staticmethod
     def _error_one_line(error_msg: str) -> str:
@@ -245,12 +338,24 @@ class SimpleOptimizationAgent:
         self,
         code: str,
         error_msg: str,
+        error=None,
         strategy: str = "",
+        bottleneck: str = "",
+        route: str = "",
+        evidence: str = "",
     ) -> str:
         """One repair round: classified error + failing code -> LLM fixed code."""
-        error_type = self._classify_error(error_msg)
-        fix_prompt = self._build_fix_prompt(error_msg, code, error_type, strategy)
-        fix_response = await generate_code_retry(
+        error_type = self._classify_error(error if error is not None else error_msg)
+        fix_prompt = self._build_fix_prompt(
+            error_msg,
+            code,
+            error_type,
+            strategy,
+            bottleneck=bottleneck,
+            route=route,
+            evidence=evidence,
+        )
+        fix_response = await llm_request_retry(
             messages=[{"role": "user", "content": fix_prompt}],
             model=self.model,
             logger=self.agent_logger,
@@ -264,22 +369,23 @@ class SimpleOptimizationAgent:
         return new_code
 
     # ------------------------------------------------------------------
-    # Baseline: compile + validate (hard requirement) then profile
+    # Initialize: compile + validate the seed, repair if needed, commit V0
     # ------------------------------------------------------------------
     async def initialize(self):
         """Compile + validate the initial kernel, repair via the LLM if needed,
-        profile it, and commit V0.
+        read the driver's e2e baseline, and commit V0.
 
         Fails hard (RuntimeError) if the initial code cannot be made correct
-        within config.INIT_MAX_FIX_ATTEMPTS repairs.
+        within MAX_FIX_ATTEMPTS repairs.
         """
         # 1) Compile + execute + validate. First attempt uses the ORIGINAL
         #    init.cu; repaired code goes to current.cu.
         compile_path = self.init_code_path
         attempt = 0
+        repaired = False
         while True:
             try:
-                binary_path = await self.profiler.compile_and_validate(compile_path)
+                await self.evaluator.compile_and_validate(compile_path)
                 break
             except Exception as e:
                 error_msg = self._from_first_error(str(e))
@@ -290,114 +396,38 @@ class SimpleOptimizationAgent:
                     None, None, False, None, self._error_one_line(error_msg)
                 )
                 attempt += 1
-                if attempt >= config.INIT_MAX_FIX_ATTEMPTS:
+                if attempt >= MAX_FIX_ATTEMPTS:
                     raise RuntimeError(
                         f"Initial kernel could not be made correct after "
-                        f"{config.INIT_MAX_FIX_ATTEMPTS} repair attempts. Last error: {error_msg}"
+                        f"{MAX_FIX_ATTEMPTS} repair attempts. Last error: {error_msg}"
                     )
                 self.init_code = await self._generate_repair(
-                    self.init_code, error_msg
+                    self.init_code, error_msg, error=e
                 )
+                repaired = True
                 compile_path = self.folder / "current.cu"
                 compile_path.write_text(self.init_code)
                 self.agent_logger.info(f"Repair attempt {attempt} generated.")
 
-        # 2) NCU profiling: baseline = 1 full run (NCU data + cycles) + 4
-        #    cycles-only runs, all 5 samples averaged in one place.
-        init_ncu_log, cycles, kernel_names = await self.profiler.profile_details(
-            binary_path, compile_path
-        )
-        cycles, samples = await self.profiler.profile_average_cycles(
-            binary_path, compile_path, kernel_names,
-            first_cycles=cycles, total_runs=config.INIT_PROFILE_RUNS,
-        )
-        self.initial_cycles = cycles
-        self.best_cycles = cycles
-        self._last_ncu_log = init_ncu_log
+        if repaired:
+            self.init_code_path.write_text(self.init_code)
+            self.agent_logger.info(
+                f"Seed repaired; wrote corrected code back to {self.init_code_path}"
+            )
 
-        # 3) Compile + validation + profiling all succeeded: commit V0 (the
-        #    seed) and record the initialize step.
-        # current.cu is written BEFORE the V0 commit: resume is only possible
-        # once V0 exists (can_resume), so this ordering guarantees that a
-        # resumable run always has current.cu (no kill-window between them).
+        # 2) The driver's bench already produced the e2e measurements; no
+        #    initial NCU collection is needed.
+        e2e = self.evaluator.last_e2e_geomean
+        self.initial_e2e = e2e
+
+        # 3) Commit V0 (the seed) and record the initialize step.
         (self.folder / "current.cu").write_text(self.init_code)
         self.commit_version(
-            0, self.init_code, cycles=cycles, message="initialization succeeded (seed)"
+            0, self.init_code, e2e_ms=e2e, message="initialization succeeded (seed)"
         )
         self.version_count = 1  # next accepted iteration becomes V1
-        self._log_step(None, None, True, cycles, "initialization succeeded (seed)")
-        self.agent_logger.info(f"Initial cycles samples: {samples} -> average {cycles}")
-
-    # ------------------------------------------------------------------
-    # Resume
-    # ------------------------------------------------------------------
-    def can_resume(self) -> bool:
-        """A previous run exists and can be continued."""
-        return (self.folder / "V0").exists()
-
-    def _read_versions(self) -> list:
-        """All committed-version entries from versions.jsonl."""
-        if not self._versions_path.exists():
-            return []
-        return [
-            json.loads(line)
-            for line in self._versions_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-
-    def _load_step_count(self) -> int:
-        """Step number to continue with (last logged step + 1), or 0."""
-        if not self._event_log_path.exists():
-            return 0
-        last = None
-        with open(self._event_log_path, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    last = line
-        if last:
-            try:
-                return int(json.loads(last)["step"]) + 1
-            except (KeyError, ValueError, TypeError):
-                pass
-        return 0
-
-    async def resume(self):
-        """Redo the interrupted step k, with previous.cu as its input code.
-
-        previous.cu holds the code that step k started from (the last
-        accepted code). If it is missing (interrupted between initialize and
-        the first iteration), fall back to current.cu (the seed).
-        """
-        previous_cu = self.folder / "previous.cu"
-        current_cu = self.folder / "current.cu"
-        resume_cu = previous_cu if previous_cu.exists() else current_cu
-
-        vdirs = sorted(
-            (p for p in self.folder.glob("V*") if p.is_dir()),
-            key=lambda p: int(p.name[1:]),
-        )
-        self.version_count = int(vdirs[-1].name[1:]) + 1
-        self.step_count = self._load_step_count()
-
-        binary_path = await self.profiler.compile_and_validate(resume_cu)
-        ncu_log, cycles, _ = await self.profiler.profile_details(
-            binary_path, resume_cu
-        )
-
-        self.init_code = resume_cu.read_text()
-        self.initial_cycles = cycles
-        self._last_ncu_log = ncu_log
-        resumed_from = self.step_count - 1
-        self._log_step(None, None, True, cycles, f"resumed from step {resumed_from}")
-        self.agent_logger.info(
-            f"Resumed from step {resumed_from}: {cycles} cycles "
-            f"(next version: V{self.version_count})"
-        )
-
-        # V0 cycles for context (the full journey baseline).
-        v0 = next((v for v in self._read_versions() if v.get("version") == "V0"), None)
-        if v0:
-            self.agent_logger.info(f"Original baseline (V0): {v0.get('cycles')} cycles")
+        self._log_step(None, None, True, e2e, "initialization succeeded (seed)")
+        self.agent_logger.info(f"Initial e2e (geomean over shapes): {e2e:.6f} ms")
 
     # ------------------------------------------------------------------
     # Versioning
@@ -406,7 +436,7 @@ class SimpleOptimizationAgent:
         self,
         version_idx: int,
         code: str,
-        cycles: Optional[int] = None,
+        e2e_ms: Optional[float] = None,
         bottleneck=None,
         technique=None,
         message: str = "",
@@ -417,53 +447,165 @@ class SimpleOptimizationAgent:
         (vdir / "init.cu").write_text(code)
         self.agent_logger.info(f"Committed V{version_idx} to {vdir}")
         self._log_version(
-            f"V{version_idx}", bottleneck, technique, cycles, message
+            f"V{version_idx}", bottleneck, technique, e2e_ms, message
         )
 
     def _build_fix_prompt(
-        self, error_msg: str, code: str, error_type: str, strategy: str = ""
+        self,
+        error_msg: str,
+        code: str,
+        error_type: str,
+        strategy: str = "",
+        bottleneck: str = "",
+        route: str = "",
+        evidence: str = "",
     ) -> str:
-        """Build a repair prompt from a compile/run error and the failing code."""
-        fix_prompt_parts = [
-            "You are an expert CUDA kernel optimization engineer. A kernel you are working on "
-            "needs a correction - this is a normal part of the iterative optimization process. "
-            "Everything you need to produce the corrected version is provided below.\n\n",
+        """Build a repair prompt for a failed candidate."""
+        parts = [
+            "You are repairing a CUDA candidate inside an iterative optimization "
+            "loop. The optimization direction has already been chosen; fix the "
+            "failure without abandoning that direction.\n\n",
+        ]
+
+        if bottleneck or route or strategy or evidence:
+            parts.append("OPTIMIZATION DIRECTION:\n")
+            if bottleneck:
+                parts.append(f"- Bottleneck: {bottleneck}\n")
+            if route:
+                parts.append(f"- Route: {route}\n")
+            if strategy:
+                parts.append(f"- Strategy: {strategy}\n")
+            if evidence:
+                parts.append(f"\nMEASURED EVIDENCE:\n{evidence}\n")
+            parts.append("\n")
+
+        parts.extend([
             f"ERROR TYPE: {error_type}\n\n",
             "ERROR REPORT:\n```\n",
             f"{error_msg}\n",
             "```\n\n",
-        ]
-        if self.test_code.strip():
-            fix_prompt_parts.extend([
-                "EXECUTION HARNESS (driver.cpp - the exact calling convention, input shapes "
-                "and data types your kernel must satisfy):\n```cpp\n",
-                self.test_code,
-                "\n```\n\n",
-            ])
-        fix_prompt_parts.extend([
-            "CURRENT KERNEL IMPLEMENTATION (the version that needs correction):\n```cuda\n",
+            "FAILING CANDIDATE (complete file):\n```cuda\n",
             f"{code}\n",
             "```\n\n",
         ])
+
+        if self.test_code.strip():
+            parts.extend([
+                "EXECUTION HARNESS (driver.cpp - the exact calling convention, "
+                "input shapes and data types your kernel must satisfy):\n```cpp\n",
+                self.test_code,
+                "\n```\n\n",
+            ])
         if self.gpu_info:
-            fix_prompt_parts.extend([
+            parts.extend([
                 "TARGET GPU INFO:\n```\n",
                 self.gpu_info,
                 "\n```\n\n",
             ])
-        if strategy:
-            fix_prompt_parts.extend([
-                "PREVIOUSLY SELECTED OPTIMIZATION STRATEGY (this strategy was chosen for a "
-                "reason - keep applying it while fixing):\n",
-                f"{strategy}\n\n",
-            ])
-        fix_prompt_parts.extend(
-            [
-                "Please provide the corrected, complete init.cu code in one ```cuda``` code block.\n",
-                "The code will be compiled and validated automatically - just focus on making it correct.\n",
-            ]
+
+        parts.extend([
+            "REPAIR RULES:\n",
+            "- Make the smallest change that fixes the reported error.\n",
+            "- Keep the selected strategy's intent and the "
+            "launch_gpu_implementation signature unchanged.\n",
+            "- Do not modify the driver or the test harness.\n",
+            "- For numerics failures, check indexing, bounds, accumulation order, "
+            "dtype, and synchronization.\n",
+            "- Return the COMPLETE corrected file in one ```cuda code block, no extra text.\n",
+        ])
+        return "".join(parts)
+
+    # ------------------------------------------------------------------
+    # Step-start measurement, routing, and selection
+    # ------------------------------------------------------------------
+    async def _choose_direction(self, code: str, e2e_ms: float):
+        """Measure kernel time, route launcher vs kernel, then select.
+
+        Returns (bottleneck, technique_name, technique_desc, route, evidence,
+        ncu_log).
+        """
+        step_input = self.folder / "step_input.cu"
+        step_input.write_text(code)
+
+        binary_path = await compile_cu(
+            self.test_code_path,
+            step_input,
+            self.gpu_sm,
+            timeout=600,
+            job_name=f"{step_input} (step-start)",
         )
-        return "".join(fix_prompt_parts)
+
+        durations = await self.profiler.profile_kernel_durations(
+            binary_path, step_input
+        )
+        kernel_ms = sum(durations.values())
+        non_kernel_ms = max(0.0, e2e_ms - kernel_ms)
+        share = non_kernel_ms / e2e_ms if e2e_ms > 0 else 0.0
+
+        top1 = None
+        if not durations:
+            # Duration collection failed to attribute time; keep the kernel
+            # route instead of misrouting to launcher.
+            self.agent_logger.warning(
+                "No kernel durations collected; defaulting to kernel route"
+            )
+            route = "kernel"
+            ncu_log = ""
+            candidates = [
+                n for n in self.database.bottlenecks
+                if n not in LAUNCHER_BOTTLENECKS
+            ]
+        elif share > LAUNCHER_ROUTE_SHARE:
+            route = "launcher"
+            ncu_log = ""
+            candidates = [
+                n for n in LAUNCHER_BOTTLENECKS if n in self.database.bottlenecks
+            ]
+        else:
+            route = "kernel"
+            top1 = max(durations, key=durations.get)
+            candidates = [
+                n for n in self.database.bottlenecks
+                if n not in LAUNCHER_BOTTLENECKS
+            ]
+            try:
+                ncu_log, _ = await self.profiler.profile_details(
+                    binary_path, step_input, kernel_names=[top1]
+                )
+            except Exception as exc:
+                self.agent_logger.warning(
+                    f"Detailed NCU for {top1} failed (diagnosing from code only): {exc}"
+                )
+                ncu_log = ""
+
+        evidence = (
+            f"- Route: {route}\n"
+            f"- e2e: {e2e_ms:.6f} ms\n"
+            f"- kernel (NCU): {kernel_ms:.6f} ms\n"
+            f"- non-kernel: {non_kernel_ms:.6f} ms "
+            f"({share * 100:.1f}% of e2e)\n"
+        )
+        if top1 is not None:
+            evidence += f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms)\n"
+        else:
+            evidence += "- note: kernel duration collection failed; diagnose from code.\n"
+
+        self.agent_logger.info(
+            f"Step direction: {route}; e2e={e2e_ms:.6f} ms, "
+            f"kernel={kernel_ms:.6f} ms, non-kernel share={share * 100:.1f}%"
+        )
+
+        bottleneck, technique_name, technique_desc = await self.database.select_optimization(
+            ncu_log,
+            code,
+            self.test_code,
+            gpu_info=self.gpu_info,
+            bottleneck_candidates=candidates,
+            diagnosis_hint=evidence,
+            route=route,
+            include_combinations=(route == "kernel"),
+        )
+        return bottleneck, technique_name, technique_desc, route, evidence, ncu_log
 
     # ------------------------------------------------------------------
     # Main loop
@@ -472,27 +614,45 @@ class SimpleOptimizationAgent:
         """Run the iterative optimization loop and return the best result file.
 
         initialize() must have been called first: it guarantees a validated
-        V0 with profiled cycles.
+        V0 with a driver-reported e2e baseline.
         """
         current_code: str = self.init_code
-        current_cycles: Optional[int] = self.initial_cycles
+        current_e2e: Optional[float] = self.initial_e2e
 
         for iteration in range(self.num_iterations):
             self.agent_logger.info(
                 f"=== Iteration {iteration + 1}/{self.num_iterations} "
-                f"(current cycles: {current_cycles}) ==="
+                f"(current e2e: {current_e2e} ms) ==="
             )
 
-            # 1) NCU profiling data + code + knowledge base -> LLM picks the
-            #    bottleneck, then ONE strategy within it.
+            assert current_e2e is not None
+
+            # 1) Step-start duration measurement, launcher/kernel routing,
+            #    then LLM bottleneck + strategy selection.
             try:
-                bottleneck, technique_name, technique_desc = await self.database.select_optimization(
-                    self._last_ncu_log, current_code, self.test_code,
-                    gpu_info=self.gpu_info,
-                )
+                (
+                    bottleneck,
+                    technique_name,
+                    technique_desc,
+                    route,
+                    evidence,
+                    ncu_log,
+                ) = await self._choose_direction(current_code, current_e2e)
             except Exception as exc:
-                self.agent_logger.warning(f"Strategy selection failed: {exc}")
-                bottleneck, technique_name, technique_desc = None, None, None
+                import traceback
+
+                self.agent_logger.error(
+                    f"Iteration {iteration}: step-start measurement/selection "
+                    f"failed: {exc}\n{traceback.format_exc()}"
+                )
+                self._log_step(
+                    None,
+                    None,
+                    False,
+                    None,
+                    self._error_one_line(self._from_first_error(str(exc))),
+                )
+                continue
 
             if technique_name is None or technique_desc is None:
                 self.agent_logger.info(
@@ -504,13 +664,16 @@ class SimpleOptimizationAgent:
                 f"Selected bottleneck: {bottleneck}, technique: {technique_name}"
             )
 
-            # 2) Generate, compile, and validate the optimized candidate.
-            # previous.cu = the code this step started from (last accepted);
-            # current.cu = this step's LLM-generated code.
-            (self.folder / "previous.cu").write_text(current_code)
+            # 2) Generate, lint, compile, and validate the optimized candidate.
             try:
-                optimized_code, new_cycles, new_ncu_log = await self.apply_optimization(
-                    current_code, bottleneck, technique_name, technique_desc
+                optimized_code, new_e2e = await self.apply_optimization(
+                    current_code,
+                    bottleneck,
+                    technique_name,
+                    technique_desc,
+                    route=route,
+                    evidence=evidence,
+                    ncu_log=ncu_log,
                 )
             except Exception as e:
                 import traceback
@@ -532,44 +695,39 @@ class SimpleOptimizationAgent:
                 )
                 continue
 
-            # current_cycles is always set here: initialize() guarantees a
-            # profiled V0 baseline.
-            assert current_cycles is not None
-            speedup = current_cycles / new_cycles  # >1 faster, <1 slower
+            # current_e2e is always set here: initialize() guarantees a
+            # driver-reported V0 baseline.
+            assert current_e2e is not None
+            speedup = current_e2e / new_e2e  # >1 faster, <1 slower
 
-            # Commit only when the improvement clears the configured
-            # threshold (COMMIT_THRESHOLD, e.g. 0.9 = at least 10% faster).
-            if new_cycles < current_cycles * config.COMMIT_THRESHOLD:
+            # Commit only when the geometric speedup clears 1.02:
+            # previous_e2e / candidate_e2e > 1.02.
+            if speedup > COMMIT_SPEEDUP_THRESHOLD:
                 current_code = optimized_code
-                current_cycles = new_cycles
-                self._last_ncu_log = new_ncu_log
+                current_e2e = new_e2e
                 # Commit the improved version as V1/V2/...
                 self.commit_version(
                     self.version_count,
                     optimized_code,
-                    cycles=new_cycles,
+                    e2e_ms=new_e2e,
                     bottleneck=bottleneck,
                     technique=technique_name,
                     message=f"passed, speedup {speedup:.2f}x",
                 )
                 self.version_count += 1
-                # The accepted code advanced: previous.cu follows it, so an
-                # interruption right after this step resumes with the right
-                # input for the next step.
-                (self.folder / "previous.cu").write_text(optimized_code)
                 self._record_selection(
                     f"bottleneck: {bottleneck}, technique: {technique_name}, "
                     f"result: speedup {speedup:.2f}x (committed)"
                 )
                 self.agent_logger.info(
-                    f"Iteration {iteration}: new best {new_cycles} cycles "
+                    f"Iteration {iteration}: new best {new_e2e:.6f} ms e2e "
                     f"({speedup:.2f}x vs previous) via {technique_name}"
                 )
                 self._log_step(
                     bottleneck,
                     technique_name,
                     True,
-                    new_cycles,
+                    new_e2e,
                     f"passed, committed V{self.version_count - 1}, speedup {speedup:.2f}x",
                 )
             else:
@@ -579,13 +737,14 @@ class SimpleOptimizationAgent:
                 )
                 self.agent_logger.info(
                     f"Iteration {iteration}: candidate below commit threshold "
-                    f"({new_cycles} vs {current_cycles} cycles, {speedup:.2f}x); keeping current code."
+                    f"({new_e2e:.6f} vs {current_e2e:.6f} ms e2e, {speedup:.2f}x); "
+                    f"keeping current code."
                 )
                 self._log_step(
                     bottleneck,
                     technique_name,
                     True,
-                    new_cycles,
+                    new_e2e,
                     f"passed, no commit, speedup {speedup:.2f}x",
                 )
 
@@ -596,7 +755,7 @@ class SimpleOptimizationAgent:
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
         self.agent_logger.info(
             f"Optimization finished. Best result: {best_file} "
-            f"({self.initial_cycles} -> {current_cycles} cycles)"
+            f"({self.initial_e2e:.6f} -> {current_e2e:.6f} ms e2e)"
         )
         return best_file
 
@@ -609,11 +768,14 @@ class SimpleOptimizationAgent:
         bottleneck,
         technique_name: str,
         technique_desc: str,
-    ) -> Tuple[str, int, str]:
+        route: str = "",
+        evidence: str = "",
+        ncu_log: str = "",
+    ) -> Tuple[str, float]:
         """Generate one optimized candidate and validate it.
 
-        Every generate/repair + compile attempt is one logged step (not only
-        the successful one). Returns (optimized_code, cycles, ncu_log).
+        Every generate/repair + lint/compile attempt is one logged step (not
+        only the successful one). Returns (optimized_code, e2e_ms).
         """
 
         prompt = build_optimization_prompt(
@@ -622,10 +784,14 @@ class SimpleOptimizationAgent:
             code,
             driver_code=self.test_code,
             gpu_info=self.gpu_info,
+            bottleneck=bottleneck,
+            route=route,
+            evidence=evidence,
+            ncu_log=ncu_log,
         )
 
         self.agent_logger.info(f"Generating optimized code for {technique_name} (LLM)...")
-        response = await generate_code_retry(
+        response = await llm_request_retry(
             messages=[{"role": "user", "content": prompt}],
             model=self.model,
             logger=self.agent_logger,
@@ -642,17 +808,18 @@ class SimpleOptimizationAgent:
                 code,
                 "The previous response did not contain a ```cuda``` code block.",
                 strategy=f"{technique_name}: {technique_desc}",
+                bottleneck=bottleneck,
+                route=route,
+                evidence=evidence,
             )
         self.agent_logger.info(
             f"LLM generated code: {len(optimized_code)} chars"
         )
 
-        # Compile / run / profile with automatic LLM repair on failure.
+        # Lint / compile / run with automatic LLM repair on failure.
         attempt_idx = 0
-        new_cycles = 0
-        new_ncu_log = ""
 
-        while attempt_idx < config.ITER_MAX_FIX_ATTEMPTS:
+        while attempt_idx < MAX_FIX_ATTEMPTS:
             # current.cu always holds this step's LLM-generated code (whether
             # or not it compiles/validates); it doubles as the compile input
             # and as the resume point.
@@ -660,19 +827,18 @@ class SimpleOptimizationAgent:
             filepath.write_text(optimized_code)
 
             self.agent_logger.info(
-                f"Attempt {attempt_idx}: compiling and validating..."
+                f"Attempt {attempt_idx}: lint + compile + validate..."
             )
             try:
-                binary_path = await self.profiler.compile_and_validate(filepath)
-
-                # Compile + validation passed: single full NCU run.
-                self.agent_logger.info(
-                    f"Attempt {attempt_idx}: compile + validation passed, profiling..."
+                await lint_cu(
+                    self.test_code_path,
+                    filepath,
+                    self.gpu_sm,
+                    timeout=120,
+                    job_name=f"{filepath} (lint)",
                 )
-                new_ncu_log, new_cycles, _ = await self.profiler.profile_details(
-                    binary_path, filepath
-                )
-                return optimized_code, new_cycles, new_ncu_log
+                await self.evaluator.compile_and_validate(filepath)
+                return optimized_code, self.evaluator.last_e2e_geomean
             except Exception as e:
                 error_msg = self._from_first_error(str(e))
                 self.agent_logger.warning(
@@ -688,18 +854,18 @@ class SimpleOptimizationAgent:
                 )
 
                 attempt_idx += 1
-                if attempt_idx >= config.ITER_MAX_FIX_ATTEMPTS:
+                if attempt_idx >= MAX_FIX_ATTEMPTS:
                     raise
 
                 optimized_code = await self._generate_repair(
                     optimized_code,
                     error_msg,
+                    error=e,
                     strategy=f"{technique_name}: {technique_desc}",
+                    bottleneck=bottleneck,
+                    route=route,
+                    evidence=evidence,
                 )
 
         # Unreachable: the loop either returns or raises.
         raise RuntimeError(f"Failed to apply optimization {technique_name}")
-
-    # ------------------------------------------------------------------
-    # NCU profiling (split: compile+validate / full details / cycles-only)
-    # ------------------------------------------------------------------
