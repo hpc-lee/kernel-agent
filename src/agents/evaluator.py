@@ -3,6 +3,7 @@ from pathlib import Path
 
 from .utils import (
     CompileError,
+    ExecutionError,
     FeedbackError,
     NumericsError,
     compile_cu,
@@ -42,11 +43,21 @@ class KernelEvaluator:
         except Exception as e:
             raise CompileError(str(e)) from e
 
-        stdout, stderr = await run_gpu_executable(
-            Path(binary_path),
-            3600,
-            job_name=f"{filepath} (validate)",
-        )
+        try:
+            stdout, stderr = await run_gpu_executable(
+                Path(binary_path),
+                3600,
+                job_name=f"{filepath} (validate)",
+            )
+        except ExecutionError as e:
+            # A numerics failure makes the driver exit non-zero, so the GPU
+            # service reports it as an execution failure. Re-classify it from
+            # the driver's FAIL/failed lines; only true runtime errors remain
+            # ExecutionError.
+            text = str(e)
+            if "FAIL " in text or "failed:" in text:
+                raise NumericsError(text) from e
+            raise
 
         if not has_passed(stdout):
             raise NumericsError(

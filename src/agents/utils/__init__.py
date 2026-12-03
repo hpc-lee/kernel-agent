@@ -6,6 +6,7 @@ from .error import (
     NumericsError,
     ProtocolError,
 )
+from .error_report import extract_error_report
 from .ncu import UTILIZATION_METRICS, format_ncu_details_as_csv
 from .protocol import (
     e2e_geomean,
@@ -29,6 +30,7 @@ __all__ = [
     "LintError",
     "NumericsError",
     "ProtocolError",
+    "extract_error_report",
     "UTILIZATION_METRICS",
     "format_ncu_details_as_csv",
     "e2e_geomean",

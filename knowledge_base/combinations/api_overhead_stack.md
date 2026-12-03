@@ -1,7 +1,7 @@
 # api_overhead_stack
 
 ## Composition
-- Members (in application order): kernel_fusion, cuda_graphs, stream_ordered_allocation
+- Members (in application order): kernel_fusion -> cuda_graphs -> stream_ordered_allocation
 - Target architectures: all
 - Confidence: high
 

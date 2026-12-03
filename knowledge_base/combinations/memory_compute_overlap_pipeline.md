@@ -1,7 +1,7 @@
 # memory_compute_overlap_pipeline
 
 ## Composition
-- Members (in application order): memory_compute_overlap, cp_async_pipelining, multi_stage_software_pipeline
+- Members (in application order): memory_compute_overlap -> cp_async_pipelining -> multi_stage_software_pipeline
 - Target architectures: sm_80
 - Confidence: high
 

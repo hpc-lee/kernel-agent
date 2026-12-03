@@ -1,4 +1,4 @@
-# instruction_reordering
+# dependency_chain_reordering
 
 ## Overview
 - Target architecture: all

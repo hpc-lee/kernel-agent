@@ -1,7 +1,7 @@
 # cluster_coordination
 
 ## Composition
-- Members (in application order): cooperative_groups, thread_block_cluster
+- Members (in application order): cooperative_groups -> thread_block_cluster
 - Target architectures: sm_90
 - Confidence: high
 

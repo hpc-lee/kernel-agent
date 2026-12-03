@@ -1,7 +1,7 @@
 # latency_hiding_upgrade_path
 
 ## Composition
-- Members (in application order): double_buffering, cp_async_pipelining, prefetching_strategies
+- Members (in application order): double_buffering -> cp_async_pipelining -> prefetching_strategies
 - Target architectures: sm_80
 - Confidence: high
 

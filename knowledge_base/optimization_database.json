@@ -14,8 +14,22 @@
       {
         "technique": "data_structure_optimizations",
         "description": "Change representation to match access pattern: CSR->ELLPACK, AoS->SoA, bucketing, bit-packed fields, lookup tables"
+      },
+      {
+        "technique": "kernel_fusion",
+        "description": "Merge small kernels into one launch so per-launch overhead is paid once"
+      },
+      {
+        "technique": "loop_fusion_optimization",
+        "description": "Fuse producer-consumer kernels/loops to drop intermediate global-memory round trips and launches"
+      },
+      {
+        "technique": "fused_operations",
+        "description": "Fuse memory-bound and compute-bound kernels to remove intermediate traffic"
       }
-    ]
+    ],
+    "diagnosis_method": "code",
+    "route": "kernel"
   },
   "memory_bandwidth_saturated": {
     "bottleneck_definition": "DRAM bandwidth is the hard limit: the SMs want more bytes per second than the memory system can deliver",
@@ -49,14 +63,16 @@
         "technique": "redundant_access_elimination",
         "description": "Drop repeated reads of the same data: shuffle/share across threads, hoist invariant loads, use ld.global.nc where safe"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "memory_latency_bound": {
     "bottleneck_definition": "Memory access latency is not hidden: warps spend most cycles waiting on outstanding loads rather than the memory system being full",
     "profiler_signals": "Primary signal: long_scoreboard is the dominant warp stall, yet Memory Throughput is well below peak (heuristic reference 40-70% - memory system not saturated; the cost is latency, not bandwidth). Corroborating: high L1/L2 miss rates, random or pointer-chasing access patterns; low occupancy is a frequent compounding cause - check whether achieved occupancy is too low to hide the latency",
     "optimizations": [
       {
-        "technique": "shared_memory_blocking",
+        "technique": "shared_memory_latency_blocking",
         "description": "Load a tile to shared memory once, compute many times from it, so DRAM latency is paid once per tile"
       },
       {
@@ -90,6 +106,14 @@
       {
         "technique": "mbarrier_pipeline_synchronization",
         "description": "Sync async copies with mbarrier / cuda::pipeline (sm_80+) phase barriers instead of full-block __syncthreads"
+      },
+      {
+        "technique": "occupancy_api_tuning",
+        "description": "Measure with cudaOccupancyMaxActiveBlocksPerMultiprocessor and search block size / regs / smem for max active warps"
+      },
+      {
+        "technique": "tma_async_copy",
+        "description": "Use TMA bulk async global<->shared copies (sm_90+) to move whole tiles with one instruction and free threads from address generation"
       }
     ],
     "combinations": [
@@ -121,7 +145,9 @@
         "confidence": "medium",
         "name": "tiled_double_buffered_cpasync"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "memory_bank_conflicts": {
     "bottleneck_definition": "Shared-memory bank conflicts serialize accesses that should have been serviced in one cycle",
@@ -140,7 +166,7 @@
         "description": "When all lanes read the same address, keep it a single broadcast access instead of per-lane loads"
       },
       {
-        "technique": "memory_layout_permutation",
+        "technique": "shared_memory_layout_permutation",
         "description": "Store data in the order the kernel reads it, making the hot access pattern conflict-free by construction"
       },
       {
@@ -163,7 +189,9 @@
         "confidence": "medium",
         "name": "tma_multicast_swizzle"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "cache_inefficient": {
     "bottleneck_definition": "Poor cache hit rates: data is evicted before reuse, so requests that should hit L1/L2 go to DRAM",
@@ -188,8 +216,26 @@
       {
         "technique": "cache_access_hints",
         "description": "Use load hints __ldcs (streaming), __ldlu (last use), __ldcv (may-change) to keep transient data from evicting reusable data"
+      },
+      {
+        "technique": "memory_coalescing_optimization",
+        "description": "Make warp lanes access contiguous aligned addresses so requests merge into minimal 32B/128B transactions; stage strided data through shared memory"
+      },
+      {
+        "technique": "prefetching_strategies",
+        "description": "Issue loads early (software prefetch, next-tile fetch ahead of use) so latency overlaps with compute"
+      },
+      {
+        "technique": "data_layout_transformation",
+        "description": "Reorder storage (AoS->SoA, NHWC vs NCHW, transposed weights) so the innermost access is contiguous"
+      },
+      {
+        "technique": "shared_memory_tiling",
+        "description": "Stage reused data in shared memory so each global byte is read once per tile instead of once per use"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "compute_throughput_saturated": {
     "bottleneck_definition": "Execution pipes are the limit: arithmetic throughput (FMA/tensor/ALU) is maxed out and adding memory tricks will not help",
@@ -418,7 +464,9 @@
         "confidence": "high",
         "name": "sm100_gemm_blockscaled_fp8"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "instruction_mix_suboptimal": {
     "bottleneck_definition": "Instruction mix is unbalanced: non-math instructions (conversions, address arithmetic, branches, MIO) consume issue slots and starve the math pipes",
@@ -443,8 +491,22 @@
       {
         "technique": "integer_arithmetic_optimization",
         "description": "Replace div/mod with multiply-shift (magic numbers), fold address math into 64-bit base+offset, minimize conversions"
+      },
+      {
+        "technique": "fast_math_optimization",
+        "description": "Use --use_fast_math and intrinsics (__expf, __fdividef, -prec-div=false) where accuracy allows"
+      },
+      {
+        "technique": "fma_conversion",
+        "description": "Merge mul+add into single FMA instructions to halve chain length and use the fused pipe"
+      },
+      {
+        "technique": "SIMD_operations",
+        "description": "Use packed types half2/float2/float4 with paired intrinsics (__hfma2) for twice the arithmetic per instruction"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
@@ -469,8 +531,18 @@
       {
         "technique": "work_distribution_optimization",
         "description": "Sort/bucket data by branch outcome or split kernels per branch class so each warp is divergence-free"
+      },
+      {
+        "technique": "data_layout_transformation",
+        "description": "Reorder storage (AoS->SoA, NHWC vs NCHW, transposed weights) so the innermost access is contiguous"
+      },
+      {
+        "technique": "warp_specialization",
+        "description": "Split warps into producer (TMA/cp.async load) and consumer (tensor core) groups with mbarrier sync (sm_90a+)"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "low_occupancy_register_pressure": {
     "bottleneck_definition": "Register usage caps resident warps: too few warps per SM to hide latency, and/or registers spill to local memory",
@@ -520,7 +592,9 @@
         "confidence": "high",
         "name": "setmaxnreg_ws_reallocation"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "low_occupancy_shared_memory": {
     "bottleneck_definition": "Per-block shared-memory usage caps the number of resident blocks, leaving SMs underpopulated with warps",
@@ -550,7 +624,9 @@
         "technique": "dynamic_smem_opt_in",
         "description": "Above 48KB dynamic smem, opt in with cudaFuncSetAttribute(MaxDynamicSharedMemorySize); 164KB/SM on A100, 228KB on H100; tune the L1/smem carveout"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "insufficient_parallelism": {
     "bottleneck_definition": "The grid is too small to fill the machine: SMs or warps sit idle because there are not enough independent threads of work",
@@ -565,7 +641,7 @@
         "description": "Each thread processes several adjacent elements to raise work per launch and improve register/data reuse"
       },
       {
-        "technique": "persistent_kernel_pattern",
+        "technique": "persistent_kernels",
         "description": "Grid-stride persistent kernel sized to exactly fill the device, pulling work from a queue"
       },
       {
@@ -692,7 +768,9 @@
         "confidence": "high",
         "name": "cluster_coordination"
       }
-    ]
+    ],
+    "diagnosis_method": "code+ncu",
+    "route": "kernel"
   },
   "hybrid_bound": {
     "bottleneck_definition": "Both memory and compute are meaningfully utilized: neither alone is the clear limit, and improvements must come from better overlap or a better intensity balance",
@@ -703,11 +781,11 @@
         "description": "Pipeline loads and math (double buffering, cp.async) so neither side idles"
       },
       {
-        "technique": "adaptive_block_sizing",
+        "technique": "input_adaptive_block_sizing",
         "description": "Tune block/tile shape to shift the balance between memory and compute utilization"
       },
       {
-        "technique": "algorithmic_optimization",
+        "technique": "arithmetic_intensity_rebalancing",
         "description": "Restructure to change arithmetic intensity: more reuse per byte, or fewer ops per byte, whichever side is the limit"
       },
       {
@@ -717,6 +795,22 @@
       {
         "technique": "SIMD_operations",
         "description": "Packed types (half2/float4 + __hfma2) raise both bandwidth efficiency and arithmetic per instruction"
+      },
+      {
+        "technique": "multi_stage_software_pipeline",
+        "description": "Run 3-5 async-copy stages so loads, tensor-core math and stores overlap continuously"
+      },
+      {
+        "technique": "tma_async_copy",
+        "description": "Use TMA bulk async global<->shared copies (sm_90+) to move whole tiles with one instruction and free threads from address generation"
+      },
+      {
+        "technique": "cp_async_pipelining",
+        "description": "Use cp.async (sm_80+) global->shared copies that bypass registers, overlapped with compute"
+      },
+      {
+        "technique": "warp_specialization",
+        "description": "Split warps into producer (TMA/cp.async load) and consumer (tensor core) groups with mbarrier sync (sm_90a+)"
       }
     ],
     "combinations": [
@@ -750,9 +844,11 @@
         "confidence": "high",
         "name": "gemm_softmax_fusion"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
-  "latency_memory_bound": {
+  "compound_occupancy_memory_bound": {
     "bottleneck_definition": "Multiple compounding limits: low occupancy and poor memory access patterns together starve the SMs of both warps and fast data",
     "profiler_signals": "Low achieved occupancy combined with long_scoreboard dominance; neither more warps nor better access alone fixes it; profile shows both occupancy-limited and cache-miss symptoms; typically requires joint occupancy+locality redesign",
     "optimizations": [
@@ -771,8 +867,30 @@
       {
         "technique": "workload_restructuring",
         "description": "Restructure the algorithm itself when tuning alone cannot break the latency wall"
+      },
+      {
+        "technique": "shared_memory_latency_blocking",
+        "description": "Load a tile to shared memory once, compute many times from it, so DRAM latency is paid once per tile"
+      },
+      {
+        "technique": "cp_async_pipelining",
+        "description": "Use cp.async (sm_80+) global->shared copies that bypass registers, overlapped with compute"
+      },
+      {
+        "technique": "prefetching_strategies",
+        "description": "Issue loads early (software prefetch, next-tile fetch ahead of use) so latency overlaps with compute"
+      },
+      {
+        "technique": "double_buffering",
+        "description": "Alternate two shared-memory tiles: load tile k+1 while computing on tile k"
+      },
+      {
+        "technique": "occupancy_api_tuning",
+        "description": "Measure with cudaOccupancyMaxActiveBlocksPerMultiprocessor and search block size / regs / smem for max active warps"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "api_overhead_dominant": {
     "bottleneck_definition": "CPU-side overhead dominates: kernel launch latency, API calls, or host-device synchronization - not GPU execution - is the wall",
@@ -822,7 +940,9 @@
         "confidence": "high",
         "name": "api_overhead_stack"
       }
-    ]
+    ],
+    "diagnosis_method": "code",
+    "route": "launcher"
   },
   "transfer_bandwidth_limited": {
     "bottleneck_definition": "Host-device data movement (PCIe/NVLink) is the wall: transfer time dominates or starves compute",
@@ -847,6 +967,10 @@
       {
         "technique": "pipeline_parallelism",
         "description": "Overlap H2D/D2H with compute using multiple streams and double-buffered staging"
+      },
+      {
+        "technique": "asynchronous_execution",
+        "description": "Use streams + events to keep the CPU ahead of the GPU, never synchronizing mid-sequence"
       }
     ],
     "combinations": [
@@ -864,7 +988,9 @@
         "confidence": "high",
         "name": "pcie_transfer_pipeline"
       }
-    ]
+    ],
+    "diagnosis_method": "code",
+    "route": "launcher"
   },
   "wave_quantization": {
     "bottleneck_definition": "Grid size is not a multiple of the device's wave capacity: the last partial wave leaves most SMs idle while a few finish",
@@ -877,6 +1003,18 @@
       {
         "technique": "tail_effect_mitigation",
         "description": "Handle the remainder explicitly: separate smaller kernel, grid-stride drain, or rebalanced per-block work"
+      },
+      {
+        "technique": "persistent_kernels",
+        "description": "Grid-stride persistent kernel sized to exactly fill the device, pulling work from a queue"
+      },
+      {
+        "technique": "workload_balancing",
+        "description": "Equalize per-thread work so warps hit barriers together; split 512+ thread blocks; strip divergence before sync points"
+      },
+      {
+        "technique": "grid_size_optimization",
+        "description": "Ensure gridDim >= SMs * blocks_per_SM (ideally several waves); grid-stride loops to adapt to any size"
       }
     ],
     "combinations": [
@@ -893,7 +1031,9 @@
         "confidence": "high",
         "name": "wave_quantization_fix"
       }
-    ]
+    ],
+    "diagnosis_method": "code+ncu",
+    "route": "kernel"
   },
   "synchronization_bound": {
     "bottleneck_definition": "Barrier waiting dominates: warps spend most cycles waiting at CTA barriers, not on memory or math",
@@ -910,6 +1050,18 @@
       {
         "technique": "async_pipeline_sync_reduction",
         "description": "Coordinate producers/consumers with mbarrier / cuda::pipeline phases instead of spinning at __syncthreads"
+      },
+      {
+        "technique": "mbarrier_pipeline_synchronization",
+        "description": "Sync async copies with mbarrier / cuda::pipeline (sm_80+) phase barriers instead of full-block __syncthreads"
+      },
+      {
+        "technique": "warp_specialization",
+        "description": "Split warps into producer (TMA/cp.async load) and consumer (tensor core) groups with mbarrier sync (sm_90a+)"
+      },
+      {
+        "technique": "cooperative_groups",
+        "description": "Use cooperative launch grid-wide sync for single-kernel multi-pass algorithms, avoiding relaunch occupancy dips"
       }
     ],
     "combinations": [
@@ -927,7 +1079,9 @@
         "confidence": "medium",
         "name": "async_sync_elimination"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
   },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
@@ -938,13 +1092,135 @@
         "description": "Keep several independent accumulators per thread to break serial dependency chains"
       },
       {
-        "technique": "instruction_reordering",
+        "technique": "dependency_chain_reordering",
         "description": "Reassociate expressions into trees (e.g. tree reduction) to shorten the critical path"
       },
       {
         "technique": "fma_conversion",
         "description": "Merge mul+add into single FMA instructions to halve chain length and use the fused pipe"
+      },
+      {
+        "technique": "instruction_level_parallelism",
+        "description": "Expose independent instructions: reorder so loads issue before consumers, split dependent chains"
+      },
+      {
+        "technique": "loop_unrolling",
+        "description": "Unroll inner loops (#pragma unroll) to expose ILP and amortize loop overhead"
+      },
+      {
+        "technique": "register_blocking",
+        "description": "Hold reused operands in registers across iterations to eliminate repeated loads"
+      },
+      {
+        "technique": "multi_stage_software_pipeline",
+        "description": "Run 3-5 async-copy stages so loads, tensor-core math and stores overlap continuously"
       }
-    ]
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel"
+  },
+  "local_memory_spill": {
+    "bottleneck_definition": "Register pressure spills to local memory: values that should stay in registers are placed in per-thread local memory (device memory), adding DRAM/L1 traffic and long-latency loads/stores.",
+    "profiler_signals": "NCU Memory Workload Analysis shows local-memory traffic (l1tex__t_sectors_pipe_lsu_mem_local_* > 0) and/or ptxas -v reports lmem > 0; long_scoreboard/lg_throttle stalls may dominate. Local memory has the same latency as global memory (CUDA C Programming Guide, Local Memory).",
+    "diagnosis_method": "code+ncu",
+    "optimizations": [
+      {
+        "technique": "spill_elimination",
+        "description": "Remove local-memory spills: restructure so values fit in registers (check -Xptxas -v before/after)"
+      },
+      {
+        "technique": "register_pressure_reduction",
+        "description": "Shrink live ranges and reuse registers; recompute cheap values instead of caching them"
+      },
+      {
+        "technique": "launch_bounds_tuning",
+        "description": "Set __launch_bounds__ to cap register count per thread and raise resident warps"
+      },
+      {
+        "technique": "algorithmic_register_reduction",
+        "description": "Rework the algorithm (smaller tiles, streaming variants) so fewer values must be live at once"
+      }
+    ],
+    "route": "kernel"
+  },
+  "atomic_contention": {
+    "bottleneck_definition": "Atomic/reduction operations serialize on the same address or cache line, so the memory pipeline and issue slots stall despite enough parallelism.",
+    "profiler_signals": "NCU Memory Workload/Source counters show atomic/reduction instruction counts and lg_throttle/mio_throttle/long_scoreboard stalls; the LSU issues atomics and reductions (NCU Profiling Guide).",
+    "diagnosis_method": "ncu",
+    "optimizations": [
+      {
+        "technique": "atomic_optimization",
+        "description": "Aggregate atomics warp-wide (__match_any_sync / __ballot) so one atomic is issued per warp, not per thread"
+      },
+      {
+        "technique": "warp_level_primitives",
+        "description": "Use __shfl_* and __ballot/__all/__any for warp-wide decisions without divergence"
+      },
+      {
+        "technique": "workload_balancing",
+        "description": "Equalize per-thread work so warps hit barriers together; split 512+ thread blocks; strip divergence before sync points"
+      },
+      {
+        "technique": "block_reduction_pattern",
+        "description": "Two-stage reduction: warp shuffles, then combine warp partials through shared memory"
+      }
+    ],
+    "route": "kernel"
+  },
+  "tensor_core_underutilization": {
+    "bottleneck_definition": "Tensor cores are idle or underused: the kernel performs math on FP32/ALU or uses layouts that cannot feed MMA/WGMMA/TCGEN05, so compute throughput stays far below the tensor-core roofline.",
+    "profiler_signals": "NCU Instruction Statistics shows low tensor-pipe activity (sm__pipe_tensor_op_hmma_cycles_active percent-of-peak) while FP32/ALU pipes dominate; the code lacks mma/wgmma/tcgen05 or uses unsupported dtypes/layouts. CUTLASS GEMM mainloops target tensor cores via TMA and warp specialization.",
+    "diagnosis_method": "code+ncu",
+    "optimizations": [
+      {
+        "technique": "tensor_core_utilization",
+        "description": "Express the inner math as dense matrix multiply (mma/wmma) instead of FMA loops"
+      },
+      {
+        "technique": "mma_sync_instructions",
+        "description": "Use mma.sync (sm_80+) tensor core MMA at the PTX level with correct fragment layouts"
+      },
+      {
+        "technique": "wgmma_async",
+        "description": "Use wgmma.mma_async warpgroup-level async tensor core MMA (sm_90a) overlapping math with loads"
+      },
+      {
+        "technique": "tcgen05_blackwell",
+        "description": "Use tcgen05.mma with TMEM accumulators (sm_100a/sm_101a), the Blackwell successor to wgmma"
+      },
+      {
+        "technique": "tensor_core_precision_tuning",
+        "description": "Pick the widest acceptable precision: TF32, BF16, FP8 (sm_89+), INT8 - each multiplies tensor core throughput"
+      },
+      {
+        "technique": "warp_specialization",
+        "description": "Split warps into producer (TMA/cp.async load) and consumer (tensor core) groups with mbarrier sync (sm_90a+)"
+      }
+    ],
+    "route": "kernel"
+  },
+  "host_device_synchronization": {
+    "bottleneck_definition": "Blocking host/device synchronization dominates: cudaDeviceSynchronize, stream sync, synchronous memcpy, or event waits force the host to wait for the GPU and leave the device idle between launches.",
+    "profiler_signals": "Timeline/API trace shows long sync or blocking-API intervals and GPU idle gaps; the source uses cudaDeviceSynchronize / cudaStreamSynchronize / synchronous cudaMemcpy in hot paths.",
+    "diagnosis_method": "code",
+    "optimizations": [
+      {
+        "technique": "asynchronous_execution",
+        "description": "Use streams + events to keep the CPU ahead of the GPU, never synchronizing mid-sequence"
+      },
+      {
+        "technique": "cuda_graphs",
+        "description": "Capture launch sequences into CUDA Graphs and replay, removing per-node CPU launch cost"
+      },
+      {
+        "technique": "stream_ordered_allocation",
+        "description": "Use cudaMallocAsync/cudaFreeAsync (CUDA 11.2+) instead of synchronous cudaMalloc on the critical path"
+      },
+      {
+        "technique": "pipeline_parallelism",
+        "description": "Overlap H2D/D2H with compute using multiple streams and double-buffered staging"
+      }
+    ],
+    "route": "launcher"
   }
 }

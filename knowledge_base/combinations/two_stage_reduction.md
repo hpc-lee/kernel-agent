@@ -1,7 +1,7 @@
 # two_stage_reduction
 
 ## Composition
-- Members (in application order): warp_reduction_pattern, block_reduction_pattern
+- Members (in application order): warp_reduction_pattern -> block_reduction_pattern
 - Target architectures: all
 - Confidence: high
 

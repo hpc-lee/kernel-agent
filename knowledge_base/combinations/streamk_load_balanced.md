@@ -1,13 +1,13 @@
 # streamk_load_balanced
 
 ## Composition
-- Members (in application order): persistent_kernel_pattern, workload_balancing, tail_effect_mitigation, atomic_optimization, grid_wave_alignment
+- Members (in application order): persistent_kernels -> workload_balancing -> tail_effect_mitigation -> atomic_optimization -> grid_wave_alignment
 - Target architectures: all
 - Confidence: high
 
 ## How They Fit Together
 
-`persistent_kernel_pattern` fixes the launch shape: the grid is sized to the resident capacity (num_SMs x blocks per SM), so every SM hosts resident blocks for the whole kernel and there is exactly one full wave — which is `grid_wave_alignment`'s end state by construction (the "last wave" is never underfull because there is only one wave). `workload_balancing` supplies the decomposition that makes the persistent blocks equally loaded: instead of one block per output tile, the K dimension is split so that each work unit is (output tile, k-range), and the scheduler partitions the total K-tiles into near-equal `sk_units`; CUTLASS's `PersistentTileSchedulerSm90StreamK` encodes this in `WorkTileInfo` (`M_idx/N_idx/K_idx`, `k_tile_count`, `k_tile_remaining`, `is_separate_reduction`), with `k_tile_count != tiles_per_output_tile` marking the partial units that `requires_fixup`. `tail_effect_mitigation` is what the K-splitting achieves: leftover K-tiles that would form a tail wave become extra partial work units absorbed by already-resident blocks. `atomic_optimization` governs the merge: partial products are reduced in a global workspace guarded by per-tile lock barriers — `wait_eq`/`wait_lt` before accumulating, `arrive_inc` (incrementing by `k_tile_count`) after — so a block that finishes its unit claims the next one while peers' partials accumulate; when separate reduction units are used, each peer increments by 1 and the last one (`is_final_split`) does `BlockStripedReduce::load_add` and computes the epilogue.
+`persistent_kernels` fixes the launch shape: the grid is sized to the resident capacity (num_SMs x blocks per SM), so every SM hosts resident blocks for the whole kernel and there is exactly one full wave — which is `grid_wave_alignment`'s end state by construction (the "last wave" is never underfull because there is only one wave). `workload_balancing` supplies the decomposition that makes the persistent blocks equally loaded: instead of one block per output tile, the K dimension is split so that each work unit is (output tile, k-range), and the scheduler partitions the total K-tiles into near-equal `sk_units`; CUTLASS's `PersistentTileSchedulerSm90StreamK` encodes this in `WorkTileInfo` (`M_idx/N_idx/K_idx`, `k_tile_count`, `k_tile_remaining`, `is_separate_reduction`), with `k_tile_count != tiles_per_output_tile` marking the partial units that `requires_fixup`. `tail_effect_mitigation` is what the K-splitting achieves: leftover K-tiles that would form a tail wave become extra partial work units absorbed by already-resident blocks. `atomic_optimization` governs the merge: partial products are reduced in a global workspace guarded by per-tile lock barriers — `wait_eq`/`wait_lt` before accumulating, `arrive_inc` (incrementing by `k_tile_count`) after — so a block that finishes its unit claims the next one while peers' partials accumulate; when separate reduction units are used, each peer increments by 1 and the last one (`is_final_split`) does `BlockStripedReduce::load_add` and computes the epilogue.
 
 ## Skeleton Code
 
@@ -18,7 +18,7 @@
 
 #define NUM_SMS 132
 #define BLOCKS_PER_SM 2
-#define GRID (NUM_SMS * BLOCKS_PER_SM)      // persistent_kernel_pattern: one full wave
+#define GRID (NUM_SMS * BLOCKS_PER_SM)      // persistent_kernels: one full wave
 
 __global__ void gemm_stream_k(const half* A, const half* B, float* C,
                               float* workspace, uint32_t* locks,  // reduction partials + locks
@@ -55,4 +55,4 @@ __global__ void gemm_stream_k(const half* A, const half* B, float* C,
 ## Source
 - Combination defined in optimization_database.json (insufficient_parallelism, "streamk_load_balanced"), source: CUTLASS sm90_tile_scheduler_stream_k.hpp
 - CUTLASS reference: `include/cutlass/gemm/kernel/sm90_tile_scheduler_stream_k.hpp` (PersistentTileSchedulerSm90StreamK: WorkTileInfo with k_tile_count/k_tile_remaining/is_final_split, reduction workspace + lock workspace, wait_eq/wait_lt/arrive_inc, BlockStripedReduce store/reduce/load_add, separate reduction units)
-- Member strategy documents: strategies/persistent_kernel_pattern.md, strategies/workload_balancing.md, strategies/tail_effect_mitigation.md, strategies/atomic_optimization.md, strategies/grid_wave_alignment.md
+- Member strategy documents: strategies/persistent_kernels.md, strategies/workload_balancing.md, strategies/tail_effect_mitigation.md, strategies/atomic_optimization.md, strategies/grid_wave_alignment.md

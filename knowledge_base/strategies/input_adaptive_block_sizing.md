@@ -1,4 +1,4 @@
-# adaptive_block_sizing
+# input_adaptive_block_sizing
 
 ## Overview
 - Target architecture: all

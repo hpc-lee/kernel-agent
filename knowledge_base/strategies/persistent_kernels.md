@@ -8,7 +8,7 @@
 ## Principle
 
 > Note: this strategy shares the same underlying mechanism as
-> `insufficient_parallelism.persistent_kernel_pattern` (kernel stays resident on the GPU),
+> `insufficient_parallelism.persistent_kernels` (kernel stays resident on the GPU),
 > but the **motivation is different**. The former targets parallelism and throughput;
 > this strategy focuses on eliminating API launch overhead and reducing task scheduling latency.
 
@@ -22,6 +22,8 @@ For API-overhead-dominated workloads, the advantages of persistent kernels:
 - **Sustained high utilization**: the GPU never goes idle from kernel switching
 
 ## Applicable Scenarios
+
+- Also applies to insufficient parallelism: when the grid is too small to fill the machine, the same resident-kernel loop claims work dynamically instead of launching more blocks.
 
 - Very fine task granularity (each task < 10 µs), where regular kernel launch overhead is > 50%
   of runtime

@@ -1,7 +1,7 @@
 # async_sync_elimination
 
 ## Composition
-- Members (in application order): async_pipeline_sync_reduction, mbarrier_pipeline_synchronization, warp_specialization
+- Members (in application order): async_pipeline_sync_reduction -> mbarrier_pipeline_synchronization -> warp_specialization
 - Target architectures: sm_90a
 - Confidence: medium
 

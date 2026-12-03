@@ -1,4 +1,4 @@
-# memory_layout_permutation
+# shared_memory_layout_permutation
 
 ## Overview
 - Target architecture: all

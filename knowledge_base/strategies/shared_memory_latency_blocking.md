@@ -1,4 +1,4 @@
-# shared_memory_blocking
+# shared_memory_latency_blocking
 
 ## Overview
 - Target architecture: all

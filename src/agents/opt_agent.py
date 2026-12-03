@@ -31,6 +31,7 @@ from .utils import (
     ProtocolError,
     compile_cu,
     extract_code_from_response,
+    extract_error_report,
     lint_cu,
     llm_request_retry,
 )
@@ -41,8 +42,8 @@ MAX_FIX_ATTEMPTS = 10
 COMMIT_SPEEDUP_THRESHOLD = 1.02
 # Non-kernel share above this routes the step to launcher-side optimization.
 LAUNCHER_ROUTE_SHARE = 0.20
-# Knowledge-base bottleneck categories that describe host/launch overhead.
-LAUNCHER_BOTTLENECKS = ("api_overhead_dominant", "transfer_bandwidth_limited")
+# Bottleneck categories are loaded from the knowledge base; route membership
+# comes from each entry's "route" field (no category names hardcoded here).
 
 
 def build_optimization_prompt(
@@ -210,20 +211,25 @@ class SimpleOptimizationAgent:
         success: bool,
         e2e_ms,
         message: str,
+        retry: Optional[int] = None,
+        retry_max: Optional[int] = None,
     ):
-        """Append one step line (a JSON object): time, step, bottleneck,
-        technique, success, e2e_ms (null when failed), and a one-line
-        outcome description."""
+        """Append one step/retry line (a JSON object).
+
+        ``step`` is the strategy iteration; ``retry`` is the repair attempt
+        inside that step. Step is advanced by run(), never by logging.
+        """
         entry = {
             "time": self._now_str(),
             "step": self.step_count,
+            "retry": retry,
+            "retry_max": retry_max,
             "bottleneck": bottleneck,
             "technique": technique,
             "success": success,
             "e2e_ms": e2e_ms,
             "message": message,
         }
-        self.step_count += 1
         with open(self._event_log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -320,20 +326,6 @@ class SimpleOptimizationAgent:
             return f"execution failed: {first_line}"
         return f"compilation failed: {first_line}"
 
-    @staticmethod
-    def _from_first_error(output: str) -> str:
-        """Keep everything from the first error line to the end of the output.
-
-        Compile progress before the first error is noise; from the first
-        error onward (root cause, cascaded errors, make summary) is what the
-        LLM needs. If no error line is found, return the output unchanged.
-        """
-        lines = output.split("\n")
-        for i, line in enumerate(lines):
-            if "error" in line.lower() or "undefined reference" in line.lower():
-                return "\n".join(lines[i:])
-        return output
-
     async def _generate_repair(
         self,
         code: str,
@@ -388,12 +380,19 @@ class SimpleOptimizationAgent:
                 await self.evaluator.compile_and_validate(compile_path)
                 break
             except Exception as e:
-                error_msg = self._from_first_error(str(e))
+                error_msg = extract_error_report(e)
                 self.agent_logger.warning(
                     f"Initial kernel failed (attempt {attempt}): {error_msg}"
                 )
                 self._log_step(
-                    None, None, False, None, self._error_one_line(error_msg)
+                    None,
+                    None,
+                    False,
+                    None,
+                    f"step 0, retry {attempt + 1}/{MAX_FIX_ATTEMPTS}: "
+                    f"{self._error_one_line(error_msg)}",
+                    retry=attempt + 1,
+                    retry_max=MAX_FIX_ATTEMPTS,
                 )
                 attempt += 1
                 if attempt >= MAX_FIX_ATTEMPTS:
@@ -551,23 +550,15 @@ class SimpleOptimizationAgent:
             )
             route = "kernel"
             ncu_log = ""
-            candidates = [
-                n for n in self.database.bottlenecks
-                if n not in LAUNCHER_BOTTLENECKS
-            ]
+            candidates = self.database.candidates_for_route("kernel")
         elif share > LAUNCHER_ROUTE_SHARE:
             route = "launcher"
             ncu_log = ""
-            candidates = [
-                n for n in LAUNCHER_BOTTLENECKS if n in self.database.bottlenecks
-            ]
+            candidates = self.database.candidates_for_route("launcher")
         else:
             route = "kernel"
             top1 = max(durations, key=durations.get)
-            candidates = [
-                n for n in self.database.bottlenecks
-                if n not in LAUNCHER_BOTTLENECKS
-            ]
+            candidates = self.database.candidates_for_route("kernel")
             try:
                 ncu_log, _ = await self.profiler.profile_details(
                     binary_path, step_input, kernel_names=[top1]
@@ -620,8 +611,9 @@ class SimpleOptimizationAgent:
         current_e2e: Optional[float] = self.initial_e2e
 
         for iteration in range(self.num_iterations):
+            self.step_count = iteration + 1
             self.agent_logger.info(
-                f"=== Iteration {iteration + 1}/{self.num_iterations} "
+                f"=== Step {self.step_count}/{self.num_iterations} "
                 f"(current e2e: {current_e2e} ms) ==="
             )
 
@@ -642,7 +634,7 @@ class SimpleOptimizationAgent:
                 import traceback
 
                 self.agent_logger.error(
-                    f"Iteration {iteration}: step-start measurement/selection "
+                    f"Step {self.step_count}: step-start measurement/selection "
                     f"failed: {exc}\n{traceback.format_exc()}"
                 )
                 self._log_step(
@@ -650,7 +642,8 @@ class SimpleOptimizationAgent:
                     None,
                     False,
                     None,
-                    self._error_one_line(self._from_first_error(str(exc))),
+                    f"step {self.step_count}: "
+                    f"{self._error_one_line(extract_error_report(exc))}",
                 )
                 continue
 
@@ -666,7 +659,7 @@ class SimpleOptimizationAgent:
 
             # 2) Generate, lint, compile, and validate the optimized candidate.
             try:
-                optimized_code, new_e2e = await self.apply_optimization(
+                optimized_code, new_e2e, retry_idx = await self.apply_optimization(
                     current_code,
                     bottleneck,
                     technique_name,
@@ -679,7 +672,8 @@ class SimpleOptimizationAgent:
                 import traceback
 
                 self.agent_logger.error(
-                    f"Iteration {iteration} applying '{technique_name}' failed: {e}\n"
+                    f"Step {self.step_count} applying '{technique_name}' failed "
+                    f"after {MAX_FIX_ATTEMPTS} retries: {e}\n"
                     f"{traceback.format_exc()}"
                 )
                 self._log_step(
@@ -687,7 +681,8 @@ class SimpleOptimizationAgent:
                     technique_name,
                     False,
                     None,
-                    self._error_one_line(self._from_first_error(str(e))),
+                    f"step {self.step_count}, retries exhausted ({MAX_FIX_ATTEMPTS}): "
+                    f"{self._error_one_line(extract_error_report(e))}",
                 )
                 # All repair attempts failed: record the technique as failed.
                 self._record_selection(
@@ -720,7 +715,7 @@ class SimpleOptimizationAgent:
                     f"result: speedup {speedup:.2f}x (committed)"
                 )
                 self.agent_logger.info(
-                    f"Iteration {iteration}: new best {new_e2e:.6f} ms e2e "
+                    f"Step {self.step_count}: new best {new_e2e:.6f} ms e2e "
                     f"({speedup:.2f}x vs previous) via {technique_name}"
                 )
                 self._log_step(
@@ -728,7 +723,11 @@ class SimpleOptimizationAgent:
                     technique_name,
                     True,
                     new_e2e,
-                    f"passed, committed V{self.version_count - 1}, speedup {speedup:.2f}x",
+                    f"step {self.step_count}, retry {retry_idx}/{MAX_FIX_ATTEMPTS}: "
+                    f"passed, committed V{self.version_count - 1}, "
+                    f"speedup {speedup:.2f}x",
+                    retry=retry_idx,
+                    retry_max=MAX_FIX_ATTEMPTS,
                 )
             else:
                 self._record_selection(
@@ -736,7 +735,7 @@ class SimpleOptimizationAgent:
                     f"result: speedup {speedup:.2f}x (not committed)"
                 )
                 self.agent_logger.info(
-                    f"Iteration {iteration}: candidate below commit threshold "
+                    f"Step {self.step_count}: candidate below commit threshold "
                     f"({new_e2e:.6f} vs {current_e2e:.6f} ms e2e, {speedup:.2f}x); "
                     f"keeping current code."
                 )
@@ -745,7 +744,10 @@ class SimpleOptimizationAgent:
                     technique_name,
                     True,
                     new_e2e,
+                    f"step {self.step_count}, retry {retry_idx}/{MAX_FIX_ATTEMPTS}: "
                     f"passed, no commit, speedup {speedup:.2f}x",
+                    retry=retry_idx,
+                    retry_max=MAX_FIX_ATTEMPTS,
                 )
 
         # ------------------------------------------------------------------
@@ -771,11 +773,11 @@ class SimpleOptimizationAgent:
         route: str = "",
         evidence: str = "",
         ncu_log: str = "",
-    ) -> Tuple[str, float]:
+    ) -> Tuple[str, float, int]:
         """Generate one optimized candidate and validate it.
 
-        Every generate/repair + lint/compile attempt is one logged step (not
-        only the successful one). Returns (optimized_code, e2e_ms).
+        Repairs stay inside the same step. Returns
+        (optimized_code, e2e_ms, successful_retry_index).
         """
 
         prompt = build_optimization_prompt(
@@ -826,8 +828,10 @@ class SimpleOptimizationAgent:
             filepath = self.folder / "current.cu"
             filepath.write_text(optimized_code)
 
+            retry_no = attempt_idx + 1
             self.agent_logger.info(
-                f"Attempt {attempt_idx}: lint + compile + validate..."
+                f"Step {self.step_count}, retry {retry_no}/{MAX_FIX_ATTEMPTS}: "
+                "lint + compile + validate..."
             )
             try:
                 await lint_cu(
@@ -838,19 +842,30 @@ class SimpleOptimizationAgent:
                     job_name=f"{filepath} (lint)",
                 )
                 await self.evaluator.compile_and_validate(filepath)
-                return optimized_code, self.evaluator.last_e2e_geomean
-            except Exception as e:
-                error_msg = self._from_first_error(str(e))
-                self.agent_logger.warning(
-                    f"Attempt {attempt_idx} failed: {error_msg}"
+                self.agent_logger.info(
+                    f"Step {self.step_count}, retry {retry_no}/{MAX_FIX_ATTEMPTS}: "
+                    "passed"
                 )
-                # Every generate/repair + compile attempt is its own step.
+                return (
+                    optimized_code,
+                    self.evaluator.last_e2e_geomean,
+                    retry_no,
+                )
+            except Exception as e:
+                error_msg = extract_error_report(e)
+                self.agent_logger.warning(
+                    f"Step {self.step_count}, retry {retry_no}/"
+                    f"{MAX_FIX_ATTEMPTS} failed: {error_msg}"
+                )
                 self._log_step(
                     bottleneck,
                     technique_name,
                     False,
                     None,
-                    self._error_one_line(error_msg),
+                    f"step {self.step_count}, retry {retry_no}/"
+                    f"{MAX_FIX_ATTEMPTS}: {self._error_one_line(error_msg)}",
+                    retry=retry_no,
+                    retry_max=MAX_FIX_ATTEMPTS,
                 )
 
                 attempt_idx += 1

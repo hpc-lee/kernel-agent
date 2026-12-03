@@ -1,13 +1,13 @@
 # sm90_persistent_ws_rasterized
 
 ## Composition
-- Members (in application order): persistent_kernel_pattern, warp_specialization, thread_block_cluster, cluster_geometry_tuning, tma_async_copy
+- Members (in application order): persistent_kernels -> warp_specialization -> thread_block_cluster -> cluster_geometry_tuning -> tma_async_copy
 - Target architectures: sm_90a
 - Confidence: high
 
 ## How They Fit Together
 
-`persistent_kernel_pattern` sets the grid: instead of one block per output tile, the kernel is launched with a grid equal to the resident capacity (clusters per SM x SMs), and each cluster loops over many tiles, claiming work from `PersistentTileSchedulerSm90`. `thread_block_cluster` + `cluster_geometry_tuning` shape the scheduling unit: tiles are assigned per cluster (CUTLASS rasterizes over cluster IDs, not block IDs), and a 2x1x1 cluster is the typical geometry that gives TMA multicast along the N dimension; the scheduler maps `cluster_id -> (work_idx_m, work_idx_n)` with a `log_swizzle_size` XOR-swizzle so consecutive clusters are scheduled onto consecutive M-tiles (RasterOrder::AlongN), spreading L2 pressure. `warp_specialization` organizes each 256-thread CTA as two warpgroups — warpgroup 0 is the Producer (`WarpGroupRole::Producer`, 4 warps), warpgroup 1 is the Consumer (4 warps) — and `tma_async_copy` is the producer's tool: the producer warpgroup issues `cp.async.bulk.tensor` loads with multicast masks and mbarrier `complete_tx::bytes` completion, while the consumer warpgroup waits on the barrier and runs wgmma. The CUTLASS kernel header ties it together with a `static_assert` that the tile scheduler must be a persistent scheduler; per-tile work (`work_idx_m_and_n`), cluster-local rasterization, and the mbarrier handoff inside the mainloop pipeline are recomputed each iteration so the same resident clusters drain the whole grid without relaunch.
+`persistent_kernels` sets the grid: instead of one block per output tile, the kernel is launched with a grid equal to the resident capacity (clusters per SM x SMs), and each cluster loops over many tiles, claiming work from `PersistentTileSchedulerSm90`. `thread_block_cluster` + `cluster_geometry_tuning` shape the scheduling unit: tiles are assigned per cluster (CUTLASS rasterizes over cluster IDs, not block IDs), and a 2x1x1 cluster is the typical geometry that gives TMA multicast along the N dimension; the scheduler maps `cluster_id -> (work_idx_m, work_idx_n)` with a `log_swizzle_size` XOR-swizzle so consecutive clusters are scheduled onto consecutive M-tiles (RasterOrder::AlongN), spreading L2 pressure. `warp_specialization` organizes each 256-thread CTA as two warpgroups — warpgroup 0 is the Producer (`WarpGroupRole::Producer`, 4 warps), warpgroup 1 is the Consumer (4 warps) — and `tma_async_copy` is the producer's tool: the producer warpgroup issues `cp.async.bulk.tensor` loads with multicast masks and mbarrier `complete_tx::bytes` completion, while the consumer warpgroup waits on the barrier and runs wgmma. The CUTLASS kernel header ties it together with a `static_assert` that the tile scheduler must be a persistent scheduler; per-tile work (`work_idx_m_and_n`), cluster-local rasterization, and the mbarrier handoff inside the mainloop pipeline are recomputed each iteration so the same resident clusters drain the whole grid without relaunch.
 
 ## Skeleton Code
 
@@ -22,7 +22,7 @@
 __global__ void __cluster_dims__(2, 1, 1)          // thread_block_cluster: 2x1x1
 gemm_persistent_ws(const CUtensorMap tma_A, const CUtensorMap tma_B,
                    float* C, int M, int N, int K) {
-    // --- persistent_kernel_pattern + cluster_geometry_tuning: ---
+    // --- persistent_kernels + cluster_geometry_tuning: ---
     // this cluster loops over tiles; the rasterized scheduler computes the
     // tile coordinates from (cluster_id, block-in-cluster) with AlongN order
     // and a log_swizzle_size XOR swizzle (sm90_tile_scheduler.hpp).
@@ -60,4 +60,4 @@ gemm_persistent_ws(const CUtensorMap tma_A, const CUtensorMap tma_B,
 ## Source
 - Combination defined in optimization_database.json (insufficient_parallelism, "sm90_persistent_ws_rasterized"), source: CUTLASS sm90_gemm_tma_warpspecialized.hpp + sm90 tile scheduler
 - CUTLASS references: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (WarpGroupRole Producer/Consumer, static_assert PersistentScheduler, mainloop pipeline with mbarrier), `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (PersistentTileSchedulerSm90, RasterOrder::AlongN, log_swizzle_size cluster swizzle), `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (TMA multicast masks)
-- Member strategy documents: strategies/persistent_kernel_pattern.md, strategies/warp_specialization.md, strategies/thread_block_cluster.md, strategies/cluster_geometry_tuning.md, strategies/tma_async_copy.md
+- Member strategy documents: strategies/persistent_kernels.md, strategies/warp_specialization.md, strategies/thread_block_cluster.md, strategies/cluster_geometry_tuning.md, strategies/tma_async_copy.md

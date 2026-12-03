@@ -1,7 +1,7 @@
 # tma_multicast_swizzle
 
 ## Composition
-- Members (in application order): thread_block_cluster, tma_async_copy, tma_swizzle_bank_conflicts
+- Members (in application order): thread_block_cluster -> tma_async_copy -> tma_swizzle_bank_conflicts
 - Target architectures: sm_90
 - Confidence: medium
 

@@ -1,7 +1,7 @@
 # pcie_transfer_pipeline
 
 ## Composition
-- Members (in application order): transfer_optimization, pipeline_parallelism, asynchronous_execution
+- Members (in application order): transfer_optimization -> pipeline_parallelism -> asynchronous_execution
 - Target architectures: all
 - Confidence: high
 

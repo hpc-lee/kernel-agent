@@ -18,7 +18,7 @@ Common cache-aware optimization techniques:
 - **Loop interchange**: change the nesting order of loops so that the stride-1 loop is innermost,
   making accesses contiguous and improving cache-line utilization
 - **Tiling / blocking**: cut a large problem into small tiles that fit in the cache (see
-  shared_memory_blocking, which is itself a form of tiling)
+  shared_memory_latency_blocking, which is itself a form of tiling)
 - **Loop fusion / fission**: merge operations on the same data to reduce data moving in and out of the cache
 - **Traversal-direction optimization**: choose row-major or column-major traversal based on the data layout
 
@@ -48,7 +48,7 @@ operations, thereby improving temporal/spatial locality.
 3. **Tiling**:
    - For large matrix operations, choose a tile size such that one tile fits entirely in L2 or shared memory
    - Too small a tile means high launch overhead; too large a tile does not fit in the cache
-   - See shared_memory_blocking for details
+   - See shared_memory_latency_blocking for details
 4. **Loop fusion**:
    - When two loops access the same array and have no dependencies, fuse them into one loop so the data
      is loaded only once

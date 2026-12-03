@@ -62,7 +62,7 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - redundant_access_elimination.md
 
 ### memory_latency_bound (9)
-- shared_memory_blocking.md
+- shared_memory_latency_blocking.md
 - register_blocking.md
 - prefetching_strategies.md
 - cache_aware_algorithms.md
@@ -76,7 +76,7 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - bank_conflict_padding.md
 - access_pattern_swizzling.md
 - broadcast_optimization.md
-- memory_layout_permutation.md
+- shared_memory_layout_permutation.md
 - tma_swizzle_bank_conflicts.md
 
 ### cache_inefficient (5)
@@ -136,7 +136,7 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 ### insufficient_parallelism (11)
 - work_per_thread_increase.md
 - thread_coarsening.md
-- persistent_kernel_pattern.md
+- persistent_kernels.md
 - grid_size_optimization.md
 - cooperative_groups.md
 - warp_reduction_pattern.md
@@ -148,12 +148,12 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 
 ### hybrid_bound (5)
 - memory_compute_overlap.md
-- adaptive_block_sizing.md
-- algorithmic_optimization.md
+- input_adaptive_block_sizing.md
+- arithmetic_intensity_rebalancing.md
 - fused_operations.md
 - SIMD_operations.md
 
-### latency_memory_bound (4)
+### compound_occupancy_memory_bound (4)
 - occupancy_memory_codesign.md
 - hierarchical_tiling.md
 - resource_balanced_design.md
@@ -186,5 +186,5 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 
 ### dependency_latency_bound (3)
 - multiple_accumulators.md
-- instruction_reordering.md
+- dependency_chain_reordering.md
 - fma_conversion.md

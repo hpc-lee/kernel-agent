@@ -264,6 +264,11 @@ launch 与 kernel 各自有对应的瓶颈类别，均来自知识库。瓶颈�
 - 步首轻量 NCU duration + 20% launcher/kernel 路由；
 - kernel 路线对 top-1 kernel 做详细 NCU；
 - 两类瓶颈 prompt、策略选择 prompt、生成 prompt、修复 prompt 分阶段构造；
+- 瓶颈菜单按 `route` 与 `diagnosis_method` 从 JSON 渲染：launcher 只给
+  launcher 类别，kernel 给其余类别，并按 code / code+ncu / ncu 分组；
+- 策略菜单包含跨瓶颈通用策略；组合成员统一 `->`；
+- step 与 retry 独立计数，日志输出 `step N, retry X/10`；
+- 错误提取器 `utils/error_report.py` 按 numerics / runtime / compile 截取；
 - 策略文档按 selection / generation 两段注入；
 - LLM 提案落盘到算子目录下的 `proposals/`；
 - lint（nvcc 语法）→ 编译 → 执行 → 精度验证；失败修复 10 次；
@@ -287,4 +292,26 @@ launch 与 kernel 各自有对应的瓶颈类别，均来自知识库。瓶颈�
   - `ncu.py`：NCU CSV 解析与指标列表；
   - `query.py`：流式 LLM 请求；
   - `error.py`：`FeedbackError` 及 Lint / Compile / Execution / Numerics /
-    Protocol 类型化错误。
+    Protocol 类型化错误；
+  - `error_report.py`：按 numerics / runtime / compile 三类截取错误，
+    过滤构建进度、警告、include 栈和 make 噪音，最多 120 行。
+
+## 十一、知识库与 prompt 扩展点
+
+- 知识库规模（本轮）：22 个瓶颈、158 条策略条目（103 个唯一策略）、30 个组合。
+- 每个瓶颈的 JSON 字段：
+  - `bottleneck_definition`
+  - `profiler_signals`
+  - `diagnosis_method`: `code` / `code+ncu` / `ncu`
+  - `route`: `kernel` / `launcher`
+  - `optimizations`: `[{technique, description, document?}]`
+- 路由：launcher 只注入 `route=launcher` 的类别；kernel 注入其余类别。
+  类别名全部来自 JSON，prompt 和代码不写死。
+- 诊断方式：瓶颈菜单按 `code` / `code+ncu` / `ncu` 分组；
+  code 类别从源码判断，code+ncu 需源码 + 指标，ncu 类别必须引用指标。
+- 策略选择：菜单包含该瓶颈的策略 + 跨瓶颈通用策略（已在 JSON 交叉挂载）；
+  组合成员统一用 `->` 分隔。
+- 扩展点：`OptimizationDatabase._normalize_database` 是唯一 schema 适配点；
+  JSON 可内嵌 strategy `document` 和 `combinations`，明天可直接替换数据。
+- step / retry：step 只随策略迭代递增；step 内 repair retry 为 1..10；
+  日志与 JSONL 含 `step N, retry X/10`。

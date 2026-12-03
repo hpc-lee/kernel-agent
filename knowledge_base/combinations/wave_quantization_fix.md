@@ -1,7 +1,7 @@
 # wave_quantization_fix
 
 ## Composition
-- Members (in application order): grid_wave_alignment, tail_effect_mitigation
+- Members (in application order): grid_wave_alignment -> tail_effect_mitigation
 - Target architectures: all
 - Confidence: high
 

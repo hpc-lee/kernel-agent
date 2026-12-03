@@ -1,7 +1,7 @@
 # tiled_double_buffered_cpasync
 
 ## Composition
-- Members (in application order): shared_memory_tiling, double_buffering, cp_async_pipelining
+- Members (in application order): shared_memory_tiling -> double_buffering -> cp_async_pipelining
 - Target architectures: sm_80
 - Confidence: medium
 

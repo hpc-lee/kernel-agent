@@ -1,31 +1,33 @@
 """
 Read-only CUDA optimization knowledge base.
 
-The database is loaded once from ``knowledge_base/optimization_database.json``
-and never written back. Expected JSON schema::
+The database is loaded from ``knowledge_base/optimization_database.json``.
+The normalized internal schema is::
 
     {
       "<bottleneck_name>": {
         "bottleneck_definition": "<what this bottleneck means>",
-        "profiler_signals": "<NCU signals that indicate this bottleneck>",
+        "profiler_signals": "<NCU signals and/or code evidence>",
+        "diagnosis_method": "code" | "code+ncu" | "ncu",
+        "route": "kernel" | "launcher",
         "optimizations": [
-          {"technique": "...", "description": "..."},
+          {"technique": "...", "description": "...", "document": "<optional md>"},
           ...
         ]
-      },
-      ...
+      }
     }
 
-Strategy selection is two-stage:
-1. Give the LLM the NCU profiling summary, the current kernel code, the
-   driver, and the bottleneck categories -> it picks the bottleneck.
-2. Give the LLM the same context plus the strategies of that bottleneck ->
-   it picks ONE optimization strategy.
+Prompt text and selection code never hardcode category names; every menu is
+rendered from this mapping. When the upstream schema changes, adapt
+``_normalize_database`` (the single schema hook) and keep the rest unchanged.
+An optional top-level ``"bottlenecks"`` / ``"combinations"`` wrapper and an
+optional per-strategy ``"document"`` field are already supported.
 
-There is no blacklist: the full history of previous selections (bottleneck,
-technique, and its outcome) is passed to the LLM, and it decides freely what
-to do next. Every stage keeps a deterministic fallback (first entry in the
-database), so the pipeline keeps working even if the LLM fails.
+Strategy selection is two-stage:
+1. Give the LLM the route, diagnosis method, evidence, and bottleneck menu ->
+   it picks the bottleneck.
+2. Give the LLM the bottleneck's strategy menu (including cross-bottleneck
+   strategies) -> it picks ONE strategy.
 """
 from __future__ import annotations
 
@@ -79,10 +81,12 @@ class OptimizationDatabase:
         self.history_path = history_path
         self.logger = logger
 
-        # {bottleneck_name: {"bottleneck_definition": str,
-        #                    "profiler_signals": str,
-        #                    "optimizations": [{"technique", "description"}, ...]}}
+        # {bottleneck_name: normalized entry}; see the module docstring.
         self.bottlenecks: Dict[str, Dict] = {}
+        # Strategy documents embedded in the JSON (optional).
+        self.inline_strategy_docs: Dict[str, str] = {}
+        # Combinations embedded in the JSON (optional).
+        self._inline_combinations: Dict[str, str] = {}
         self._load_database()
 
         # {combination_name: markdown text}. Combined strategies are equal
@@ -99,27 +103,48 @@ class OptimizationDatabase:
                 f"Optimization database not found: {self.database_path}"
             )
 
-        data = json.loads(self.database_path.read_text(encoding="utf-8"))
-        if not data:
+        raw = json.loads(self.database_path.read_text(encoding="utf-8"))
+        if not raw:
             raise ValueError(f"Optimization database is empty: {self.database_path}")
-        self.bottlenecks = data
 
-        num_opts = sum(len(v.get("optimizations", [])) for v in data.values())
+        self.bottlenecks, self._inline_combinations = self._normalize_database(raw)
+
+        for value in self.bottlenecks.values():
+            for opt in value.get("optimizations", []):
+                doc = opt.get("document") or opt.get("strategy_document")
+                if doc:
+                    self.inline_strategy_docs[opt["technique"]] = doc
+
+        num_opts = sum(
+            len(v.get("optimizations", [])) for v in self.bottlenecks.values()
+        )
         if self.logger:
             self.logger.info(
                 f"Loaded optimization database: {len(self.bottlenecks)} bottlenecks, "
                 f"{num_opts} optimizations from {self.database_path}"
             )
 
+    @staticmethod
+    def _normalize_database(data: dict) -> Tuple[Dict[str, Dict], Dict[str, str]]:
+        """Normalize an upstream schema to (bottlenecks, combinations).
+
+        This is the single schema hook: tomorrow's JSON can be adapted here
+        without touching prompt construction or selection logic.
+        """
+        if isinstance(data, dict) and isinstance(data.get("bottlenecks"), dict):
+            return data["bottlenecks"], data.get("combinations", {}) or {}
+        return data, {}
+
     def _load_combinations(self):
-        """Load combined-strategy documents (one markdown file each)."""
-        if not self.combinations_dir.exists():
-            return
-        for md_path in sorted(self.combinations_dir.glob("*.md")):
-            self.combinations[md_path.stem] = md_path.read_text(encoding="utf-8")
+        """Load embedded combinations, then markdown files (md wins on name)."""
+        self.combinations = dict(self._inline_combinations)
+        if self.combinations_dir.exists():
+            for md_path in sorted(self.combinations_dir.glob("*.md")):
+                self.combinations[md_path.stem] = md_path.read_text(encoding="utf-8")
         if self.logger:
             self.logger.info(
-                f"Loaded {len(self.combinations)} combined strategies from {self.combinations_dir}"
+                f"Loaded {len(self.combinations)} combined strategies "
+                f"({len(self._inline_combinations)} embedded)"
             )
 
     # ------------------------------------------------------------------
@@ -332,7 +357,8 @@ class OptimizationDatabase:
                 "- The defect is in the host-side call path, not inside the kernel.\n"
                 "- Consider per-call setup, argument marshalling, allocations, "
                 "stream/event handling, synchronization, and redundant copies.\n"
-                "- Do not select a kernel-internal category."
+                "- ONLY the launcher-side categories listed below are valid; "
+                "do not select a kernel-internal category."
             )
             ncu_section = ""
         else:
@@ -345,6 +371,9 @@ class OptimizationDatabase:
                 "- Ground the choice in the NCU metrics and the kernel code.\n"
                 "- Identify the dominant stall/saturation signal that explains the "
                 "measured kernel time.\n"
+                "- All remaining categories are listed; code-review categories may "
+                "be chosen from source evidence, NCU-required categories need the "
+                "specific metrics.\n"
                 "- Do not select a host/launcher category."
             )
             ncu_section = f"""
@@ -374,10 +403,15 @@ SELECTION RULES:
 - Choose exactly ONE category from AVAILABLE BOTTLENECK CATEGORIES.
 - Use the measured evidence first, then the kernel code.
 {route_rules}
+- DIAGNOSIS METHODS:
+  * CODE-REVIEW: decide by reading the source; cite the exact code pattern.
+  * CODE + NCU: cite both the source pattern and the specific NCU metric.
+  * NCU-REQUIRED: quote the specific NCU metrics; if the profile is empty or
+    does not show them, do not choose these categories.
 - If no category fits perfectly, choose the closest one; do not invent a name.
 
 AVAILABLE BOTTLENECK CATEGORIES:
-{self._render_bottlenecks(names)}
+{self._render_bottleneck_menu(names)}
 
 If none of the categories fits the evidence, propose a new bottleneck instead
 of forcing an existing one:
@@ -476,6 +510,16 @@ SELECTED_BOTTLENECK: <bottleneck name>
             )
         if not all_opts:
             return None, None
+        # Deduplicate cross-listed strategies (same technique under several
+        # bottlenecks) so the menu has one entry per strategy name.
+        seen_names = set()
+        unique_opts = []
+        for opt in all_opts:
+            if opt["technique"] in seen_names:
+                continue
+            seen_names.add(opt["technique"])
+            unique_opts.append(opt)
+        all_opts = unique_opts
         history_section = self._history_section(history_text)
         # Combined strategies are equal candidates next to single techniques.
         combined_menu = (
@@ -525,6 +569,8 @@ SELECTION RULES:
   when the code has changed in a way that removes the previous failure cause.
 - On the launcher route, only host-side strategies are valid; on the kernel
   route, do not pick host-only strategies.
+- Cross-bottleneck strategies (shared with other bottlenecks) are valid when
+  their applicability conditions match the measured evidence.
 - Return the name exactly as listed.
 
 If none of the listed strategies is suitable, propose a new one:
@@ -696,11 +742,69 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
         lines = []
         for name in names:
             b = self.bottlenecks[name]
-            lines.append(f"- {name}: {b.get('bottleneck_definition', '')}")
+            method = b.get("diagnosis_method", "ncu")
+            lines.append(
+                f"- {name} [diagnosis: {method}]: "
+                f"{b.get('bottleneck_definition', '')}"
+            )
             signals = b.get("profiler_signals", "")
             if signals:
-                lines.append(f"  profiler signals: {signals}")
+                lines.append(f"  profiler signals / code evidence: {signals}")
         return "\n".join(lines)
+
+    def candidates_for_route(self, route: str) -> List[str]:
+        """Categories valid on a route, loaded from the JSON ``route`` field.
+
+        Falls back to code-diagnosis categories for the launcher route when
+        the upstream schema has no ``route`` field.
+        """
+        if route == "launcher":
+            names = [
+                n for n, v in self.bottlenecks.items()
+                if v.get("route") == "launcher"
+            ]
+            if not names:
+                names = [
+                    n for n, v in self.bottlenecks.items()
+                    if v.get("diagnosis_method") == "code"
+                ]
+            return names
+        return [
+            n for n, v in self.bottlenecks.items()
+            if v.get("route", "kernel") != "launcher"
+        ]
+
+    def _render_bottleneck_menu(self, names: List[str]) -> str:
+        """Render categories grouped by their diagnosis method."""
+        groups = {
+            "code": [],
+            "code+ncu": [],
+            "ncu": [],
+        }
+        for name in names:
+            method = self.bottlenecks[name].get("diagnosis_method", "ncu")
+            if method not in groups:
+                method = "ncu"
+            groups[method].append(name)
+
+        sections = []
+        if groups.get("code"):
+            sections.append(
+                "CODE-REVIEW CATEGORIES (decide from the source; NCU is not "
+                "required):\n" + self._render_bottlenecks(groups["code"])
+            )
+        if groups.get("code+ncu"):
+            sections.append(
+                "CODE + NCU CATEGORIES (cite the source pattern and the "
+                "specific NCU metric):\n" + self._render_bottlenecks(groups["code+ncu"])
+            )
+        if groups.get("ncu"):
+            sections.append(
+                "NCU-REQUIRED CATEGORIES (quote the specific metrics; do not "
+                "select these when the NCU profile is empty or does not show "
+                "them):\n" + self._render_bottlenecks(groups["ncu"])
+            )
+        return "\n\n".join(sections)
 
     def _combination_members(self, name: str) -> List[str]:
         """Member technique names of a combined strategy, in application order."""
@@ -738,7 +842,9 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
         return []
 
     def get_strategy_document(self, technique: str) -> str:
-        """Read the detailed per-strategy markdown document, or "" if absent."""
+        """Return the strategy document from JSON (if provided) or markdown."""
+        if technique in self.inline_strategy_docs:
+            return self.inline_strategy_docs[technique]
         md_path = self.strategies_dir / f"{technique}.md"
         if md_path.exists():
             return md_path.read_text(encoding="utf-8")

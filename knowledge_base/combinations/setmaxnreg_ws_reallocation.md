@@ -1,7 +1,7 @@
 # setmaxnreg_ws_reallocation
 
 ## Composition
-- Members (in application order): setmaxnreg_register_reallocation, warp_specialization, wgmma_async
+- Members (in application order): setmaxnreg_register_reallocation -> warp_specialization -> wgmma_async
 - Target architectures: sm_90a
 - Confidence: high
 

@@ -1,4 +1,4 @@
-# algorithmic_optimization
+# arithmetic_intensity_rebalancing
 
 ## Overview
 - Target architecture: all
