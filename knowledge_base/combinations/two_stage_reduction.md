@@ -1,16 +1,23 @@
 # two_stage_reduction
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): warp_reduction_pattern -> block_reduction_pattern
-- Target architectures: all
-- Confidence: high
+- Target architecture: all
+- Bottleneck type: insufficient parallelism / reduction (warp-level then block-level reduction)
 
-## How They Fit Together
-
+## Principle
 `warp_reduction_pattern` is the first stage: each warp reduces its own partial sum with `__shfl_down_sync` in 5 rounds (offsets 16, 8, 4, 2, 1), entirely in registers with no shared memory and no `__syncthreads()`. `block_reduction_pattern` is the second stage and the documented handoff: the two member documents reference each other — warp_reduction_pattern.md states the warp reduction "can serve as the first stage of a block-level reduction", and block_reduction_pattern.md builds its two-phase pattern directly on it. The handoff between the stages is lane 0 of each warp writing its result to a shared-memory slot (`sdata[warp_id]`, size = blockDim.x / 32), one `__syncthreads()`, then warp 0 reading the per-warp values and running one more `__shfl_down_sync` reduction to produce the block result. The key structural number is the synchronization count: the classic shared-memory tree needs log2(blockDim.x) barriers, while the two-stage pattern needs exactly 1-2 — one between the phases, and optionally one after warp 0 writes the final value back to `sdata[0]`.
 
-## Skeleton Code
+CUTLASS's reference is `include/cutlass/reduction/thread/reduce.h` (warp/thread reduction operators) and `include/cutlass/reduction/kernel/tensor_reduce_affine_contiguous.h` (block workspace reduction).
 
+## Applicable Scenarios
+- a reduction over many elements per block
+- warp shuffle reduction followed by a shared-memory block reduction
+- the output count is small relative to the input
+- block size and warp count are known at compile time
+
+## Code Example
 ```cuda
 // Two-stage block reduction: warp shuffle reduction + shared-memory combine (all archs).
 // Stage 1 (warp_reduction_pattern): __shfl_down_sync, 5 rounds, no smem, no barrier.
@@ -56,6 +63,7 @@ __global__ void block_reduce_two_stage(float* out, const float* in, int N) {
 }
 ```
 
-## Source
-- Combination defined in optimization_database.json (insufficient_parallelism, "two_stage_reduction"), source: warp_reduction_pattern.md + block_reduction_pattern.md (mutual references)
-- Member strategy documents: strategies/warp_reduction_pattern.md, strategies/block_reduction_pattern.md
+## References
+- CUTLASS `include/cutlass/reduction/thread/reduce.h` (warp/thread reduction operators)
+- CUTLASS `include/cutlass/reduction/kernel/tensor_reduce_affine_contiguous.h` (block reduction kernel)
+- Member strategy docs: strategies/warp_reduction_pattern.md, strategies/block_reduction_pattern.md

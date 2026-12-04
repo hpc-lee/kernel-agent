@@ -1,16 +1,21 @@
 # gemm_softmax_fusion
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): kernel_fusion -> fused_operations -> warp_reduction_pattern -> warp_level_primitives -> fast_math_optimization
-- Target architectures: all
-- Confidence: high
+- Target architecture: all
+- Bottleneck type: hybrid (GEMM epilogue and softmax are separate kernels; the intermediate round-trip limits both sides)
 
-## How They Fit Together
-
+## Principle
 `kernel_fusion` is the structural step: GEMM and the row-wise softmax become a single kernel launch, eliminating one launch and the intermediate global write/read of the GEMM result. `fused_operations` carries the GEMM accumulator fragments from registers directly into the softmax epilogue, so the row max/sum passes read registers and shared memory instead of round-tripping through global memory. `warp_reduction_pattern` performs the per-row max and sum reductions with five `__shfl_down_sync` rounds each, and `warp_level_primitives` supplies the machinery itself — the `_sync`-suffixed shuffles with the full `0xffffffff` mask, which need no `__syncthreads()`. `fast_math_optimization` supplies `__expf` (CUTLASS uses `cutlass::fast_exp_op`) and the fast reciprocal for the normalization divide. The handoff chain in the epilogue visitor: reduce the row max, subtract it, apply `__expf`, reduce the row sum, multiply by the reciprocal, and write both the normalized output and the softmax output from the same registers; rows split across threadblocks are reconciled by a small final-reduction kernel, which is the only separate launch left.
 
-## Skeleton Code
+## Applicable Scenarios
+- a GEMM is followed immediately by a row-wise softmax
+- the intermediate matrix is written and read only once
+- a softmax row fits in registers/shared memory or can be reduced in the epilogue
+- the tolerance permits fused fast-exp approximations
 
+## Code Example
 ```cuda
 // GEMM + row softmax fused into one launch (epilogue fusion pattern).
 // Mainloop: standard register-tiled MMA accumulating C into registers.
@@ -57,7 +62,6 @@ __global__ void gemm_softmax_fused(const float* A, const float* B,
 // the intermediate global buffer.
 ```
 
-## Source
-- Combination defined in optimization_database.json (hybrid_bound, "gemm_softmax_fusion"), source: CUTLASS examples/35_gemm_softmax
+## References
 - CUTLASS: examples/35_gemm_softmax/gemm_with_softmax.h, examples/35_gemm_softmax/gemm_with_epilogue_visitor.h, include/cutlass/epilogue/threadblock/epilogue_visitor_with_softmax.h (EpilogueVisitorSoftmax: warp-reduced max/sum, fast_exp, partial-row final reduction)
-- Member strategy documents: strategies/kernel_fusion.md, strategies/fused_operations.md, strategies/warp_reduction_pattern.md, strategies/warp_level_primitives.md, strategies/fast_math_optimization.md
+- Member strategy docs: strategies/kernel_fusion.md, strategies/fused_operations.md, strategies/warp_reduction_pattern.md, strategies/warp_level_primitives.md, strategies/fast_math_optimization.md

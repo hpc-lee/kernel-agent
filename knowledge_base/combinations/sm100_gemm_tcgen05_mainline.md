@@ -1,16 +1,23 @@
 # sm100_gemm_tcgen05_mainline
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> register_tiling_gemm
-- Target architectures: sm_100a, sm_101a
-- Confidence: high
+- Target architecture: sm_100a, sm_101a
+- Bottleneck type: compute throughput (Blackwell tcgen05 mainloop; TMEM and tensor-core scheduling limit throughput)
 
-## How They Fit Together
-
+## Principle
 This is the Blackwell mainline GEMM: warp specialization is carried one step further than Hopper, with five explicit warp roles in the kernel (`sm100_gemm_tma_warpspecialized.hpp`: `WarpCategory {MMA=0, Sched=1, MainloopLoad=2, EpilogueLoad=3, Epilogue=4}`)  - a scheduler warp fetches tiles, one elected lane of the `MainloopLoad` warp issues the TMA loads, an `MMA` warp runs tcgen05, and the epilogue split into load/store warps drains TMEM. The collective (`MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ...>`) uses `PipelineTmaUmmaAsync<Stages, ClusterShape, AtomThrShapeMNK>`: the producer lane locks a stage (`producer_acquire`), gets its mbarrier, and issues the A and B TMA copies against it (`elect_one_sync`), exactly like Hopper  - but the consumer changes fundamentally. `tcgen05.mma` is issued by a single thread of the MMA warp (not a whole warpgroup), the A/B operands are read through `UMMA::DescriptorIterator` smem descriptors, and the accumulator fragment is TMEM-resident (`static_assert(is_tmem<FrgEngine>)`): `accumulators` live in `TmemStorage` and are cycled with `AccumulatorPipelineStageCount` pipeline stages (`accumulator_pipeline.producer_acquire` waits for a TMEM buffer to empty before the next tile reuses it). Because TMEM is a per-CTA resource of 512 columns x 128 rows x 32 bits = 256 KB, double-buffering accumulators (plus the shared-memory mainloop stages) is exactly the `tmem_allocation_tuning` budget: `slice_accumulator(tmem_storage, stage)` selects the per-stage accumulator slice and `set_tmem_offsets` relocates them at runtime. The register-tiling role shrinks accordingly: with results in TMEM, per-thread register pressure drops to just the A/B fragments, and the `MMA` warp's registers are free for descriptor operands. 2-SM mode (`AtomThrShapeMNK` size 2, `SM100_TMA_2SM_LOAD`) pairs two CTAs per MMA through `AtomThrID` slicing, with the mma `trampoline` cluster barrier used for the peer CTA.
 
-## Skeleton Code
+CUTLASS's reference is `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (`MainloopSm100TmaUmmaWarpSpecialized`), with `PipelineTmaUmmaAsync`, TMEM accumulators, and the accumulator pipeline.
 
+## Applicable Scenarios
+- the target is sm_100a or sm_101a
+- a GEMM or attention mainloop can use UMMA/tcgen05
+- TMEM allocation and the accumulator pipeline are the limiting resources
+- TMA multicast and the required cluster shapes are available
+
+## Code Example
 ```cuda
 // sm_100a GEMM, 128x128x64 tile, Stages = 4, AccumulatorPipelineStageCount = 2
 // Warp roles: Sched(w0), MainloopLoad(w1, one lane), MMA(w2), EpilogueLoad(w3), Epilogue(w4+)
@@ -58,7 +65,8 @@ void mma_loop() {
 // register_tiling_gemm now applies to the A/B operand fragments only, not to C.
 ```
 
-## Source
+## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ClusterShape, ArchTag>`; `PipelineTmaUmmaAsync`, `is_tmem` accumulators, `accumulator_pipeline.producer_acquire`, `UMMA::ScaleOut`, TMA 2SM atoms)
 - CUTLASS `include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp` (`WarpCategory {MMA, Sched, MainloopLoad, EpilogueLoad, Epilogue}`, TMEM allocator + `TmemAllocBarrier`)
+- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_tiling_gemm.md
 - Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_tiling_gemm.md

@@ -1,16 +1,21 @@
 # tma_multicast_swizzle
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): thread_block_cluster -> tma_async_copy -> tma_swizzle_bank_conflicts
-- Target architectures: sm_90
-- Confidence: medium
+- Target architecture: sm_90
+- Bottleneck type: shared-memory bandwidth / L2 (TMA multicast removes redundant tile fetches; swizzle removes bank conflicts)
 
-## How They Fit Together
-
+## Principle
 `thread_block_cluster` provides the co-scheduling guarantee the combination needs: blocks launched as a cluster (2-8 blocks, portable) are resident on the same GPC, so a TMA load issued by one block can be received by several blocks over the intra-GPC interconnect instead of each block re-reading the same global data. `tma_async_copy` supplies the data-movement engine: one `cp.async.bulk.tensor` instruction issued by a single elected thread moves a whole multi-dimensional tile into the shared memory of the issuing block, and, in its multicast form, into peer blocks that are members of a 16-bit multicast mask; completion is signaled through an mbarrier with `complete_tx::bytes`, so no `__syncthreads()` is needed for the load/compute handoff. `tma_swizzle_bank_conflicts` closes the loop on the shared-memory side: the tensor map's swizzle mode (128B, 64B, or 32B) makes the hardware lay out the incoming tile bank-conflict-free, replacing manual padding for the ldmatrix/wgmma consumers, and its Caveats state that "best performance requires combining TMA with clusters and TMA multicast". The glue between the members is the multicast mask geometry: for a 2D cluster, the A-tile mask covers the blocks in the cluster's N dimension (blocks sharing the same M row of tiles all consume the same A tile) and the B-tile mask covers the M dimension, as in CUTLASS's `sm90_mma_tma_gmma_ss_warpspecialized.hpp` producer loop; every block keeps its own swizzled smem copy, so consumers read only local shared memory.
 
-## Skeleton Code
+## Applicable Scenarios
+- an sm_90+ cluster launch
+- multiple CTAs in a cluster consume the same A or B tile
+- TMA multicast and a swizzled smem layout are available
+- the cluster size matches the multicast mask
 
+## Code Example
 ```cuda
 // Cluster-wide TMA multicast loads with hardware swizzle (sm_90).
 // Members: thread_block_cluster (launch geometry),
@@ -60,7 +65,6 @@ __global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast( // thread_block_cl
 }
 ```
 
-## Source
-- Combination defined in optimization_database.json (memory_bank_conflicts, "tma_multicast_swizzle"), source: tma_swizzle_bank_conflicts.md Caveats
+## References
 - CUTLASS reference: `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (multicast mask construction over `Layout<ClusterShape>`, SM90_TMA_LOAD_MULTICAST)
-- Member strategy documents: strategies/thread_block_cluster.md, strategies/tma_async_copy.md, strategies/tma_swizzle_bank_conflicts.md
+- Member strategy docs: strategies/thread_block_cluster.md, strategies/tma_async_copy.md, strategies/tma_swizzle_bank_conflicts.md

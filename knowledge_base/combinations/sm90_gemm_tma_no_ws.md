@@ -1,16 +1,21 @@
 # sm90_gemm_tma_no_ws
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> wgmma_async -> multi_stage_software_pipeline
-- Target architectures: sm_90a
-- Confidence: high
+- Target architecture: sm_90a
+- Bottleneck type: compute throughput (Hopper GEMM without warp specialization; TMA producer and wgmma consumer share warps)
 
-## How They Fit Together
-
+## Principle
 This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 threads (`ThreadCount = size(TiledMma)`, i.e. 4 warps for the standard 128x128x64 GMMA atom) is registered in the pipeline as `ThreadCategory::ProducerConsumer`, so the same warps issue TMA loads and then run the MMAs. The TMA loads are still issued by exactly one lane (`warp_idx == 0 && lane_predicate`, `elect_one_sync`) against per-stage mbarriers of `PipelineTmaAsync<Stages>`, but no dedicated producer warps exist; the other lanes wait at the barrier with the MMA work. The pipeline is split into two counters: `K_PIPE_MAX = Stages` bounds the TMA buffers while `K_PIPE_MMAS = PipelineAsyncMmaStages` bounds the number of GMMA batches kept in flight, with `K_PIPE_TMAS = K_PIPE_MAX - K_PIPE_MMAS` buffers always reserved for in-flight TMA loads (`sm90_mma_tma_gmma_ss.hpp` lines 309-318). The prologue fills the pipeline with `min(K_PIPE_MAX, k_tile_count)` TMA loads, then the warpgroup consumes stages in lockstep: `consumer_wait` on the phase-tracking mbarrier, `warpgroup_arrive` + `cute::gemm` (wgmma) + `warpgroup_commit_batch` per stage, then `warpgroup_wait<K_PIPE_MMAS>` before releasing the buffer. This trades the warp-specialization overlap for simplicity and occupancy: the 128-thread block footprint leaves room for more CTAs per SM, which itself hides latency across blocks instead of across producer/consumer warps.
 
-## Skeleton Code
+## Applicable Scenarios
+- the target is sm_90a and warp specialization is not desired
+- TMA can supply tiles to a single-role warpgroup
+- enough stages are available to hide TMA latency
+- the register and shared-memory budget fits the non-specialized schedule
 
+## Code Example
 ```cuda
 // sm_90a GEMM without warp specialization: 1 warpgroup (128 threads) is
 // producer AND consumer. 128x128x64 tile, Stages = 4, PipelineAsyncMmaStages = 3
@@ -58,6 +63,7 @@ for (int k = 0; k < K_TILES; ++k) {
 warpgroup_wait(0);                                  // drain
 ```
 
-## Source
+## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` (CollectiveMma for `MainloopSm90TmaGmma<Stages, ClusterShape, PipelineAsyncMmaStages>`; `ThreadCount = size(TiledMma)`, role `ProducerConsumer`, `K_PIPE_MAX/K_PIPE_MMAS/K_PIPE_TMAS`, prologue TMA count `min(K_PIPE_MAX, k_tile_count)`, `warpgroup_wait<K_PIPE_MMAS>`)
+- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/wgmma_async.md, strategies/multi_stage_software_pipeline.md
 - Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/wgmma_async.md, strategies/multi_stage_software_pipeline.md

@@ -1,16 +1,21 @@
 # sm90_gemm_tma_warpspecialized
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async -> register_tiling_gemm -> tma_swizzle_bank_conflicts
-- Target architectures: sm_90a
-- Confidence: high
+- Target architecture: sm_90a
+- Bottleneck type: compute throughput (Hopper warp-specialized TMA GEMM mainloop)
 
-## How They Fit Together
-
+## Principle
 This is the Hopper mainline GEMM: the CTA is split into producer and consumer warp groups, and the two communicate only through mbarrier phase transitions, never `__syncthreads`. At kernel level (`sm90_gemm_tma_warpspecialized.hpp`) `NumLoadWarpGroups = 1` and `MaxThreadsPerBlock = size(TiledMma) + 128`, so a 128x128x64 tile uses 8 warps: warpgroup 0 is the producer (warp 0 = `MainloopEpilogue` also handles epilogue loads, warps 1-3 idle on the load path) and warpgroup 1 is the consumer. Only one lane (`elect_one_sync`) issues both `TMA` loads for A and B per stage, each against the same per-stage mbarrier (`PipelineTmaAsync<Stages>`, `producer_acquire` -> `producer_get_barrier` -> `tma_load.with(barrier, mcast_mask)`), so a single phase flip signals that both operands of stage `k` are fully in shared memory. The smem layouts are rank-3 `(BLK_M, BLK_K, PIPE)`/`(BLK_N, BLK_K, PIPE)` with `PIPE = Stages` (Stages >= 2), and the swizzle pattern is baked into the `SmemLayoutAtom` that TMA writes directly, so the consumer's GMMA reads are bank-conflict-free with zero software overhead (`tma_swizzle_bank_conflicts`). The consumer warpgroup computes with `wgmma.mma_async`: `tCrA/tCrB` are smem descriptors (`make_fragment_A/B`), each `cute::gemm(tiled_mma, ...)` issues a warpgroup-level MMA, and `warpgroup_arrive/commit_batch` groups all K-blocks of one stage into one GMMA batch. With `K_PIPE_MMAS = 1` the consumer releases the just-consumed stage right after `warpgroup_wait<1>`, so the producer can refill it while one MMA batch is still in flight  - the pipeline depth (Stages) and the in-flight-MMA count (1) jointly bound how many stages stay live.
 
-## Skeleton Code
+## Applicable Scenarios
+- the target is sm_90a
+- TMA multicast and swizzled tiles are available
+- producer and consumer warpgroups can be dedicated
+- a deep multi-stage pipeline fits in shared memory
 
+## Code Example
 ```cuda
 // sm_90a GEMM, 128x128x64 CTA tile (8 warps: 4 producer / 4 consumer), Stages = 4
 // Producer warps (warpgroup 0)                                        [warp_specialization]
@@ -56,7 +61,8 @@ void consumer_wgmma_loop() {
 }
 ```
 
-## Source
+## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineTmaAsync<Stages>`, `NumProducerThreadEvents = 1`, `K_PIPE_MMAS = 1`, `warpgroup_arrive/commit_batch/wait`, smem rank-3 `PIPE = Stages`)
 - CUTLASS `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (`NumLoadWarpGroups = 1`, `MaxThreadsPerBlock = size(TiledMma) + NumThreadsPerWarpGroup`, `WarpGroupRole {Producer, Consumer}`)
+- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_tiling_gemm.md, strategies/tma_swizzle_bank_conflicts.md
 - Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_tiling_gemm.md, strategies/tma_swizzle_bank_conflicts.md

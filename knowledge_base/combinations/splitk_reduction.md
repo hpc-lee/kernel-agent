@@ -1,16 +1,21 @@
 # splitk_reduction
 
-## Composition
+## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): workload_balancing -> atomic_optimization -> block_reduction_pattern -> grid_size_optimization -> multiple_accumulators
-- Target architectures: all
-- Confidence: medium
+- Target architecture: all
+- Bottleneck type: insufficient parallelism (the K dimension is split across CTAs to fill the grid)
 
-## How They Fit Together
+## Principle
+`workload_balancing` splits the K dimension into partitions and assigns them across the grid so every SM gets a comparable amount of reduction work — the partial-sum split that makes a wide reduction behave like a parallel problem. Each split produces a partial result in its own workspace slot, which is `atomic_optimization`'s contribution: per-partition slots (stride `partition_stride`) remove the contention of all blocks hammering one destination, and where a single accumulator target is unavoidable the atomic update is the merge primitive (optionally warp-aggregated). The partials are merged by CUTLASS's `ReduceSplitK` finalize kernel (`reduction/device/reduce_split_k.h`), which is where `multiple_accumulators` + `instruction_reordering` act: each thread owns one output element (a `kElementsPerAccess`-wide `AlignedArray` fragment), and it accumulates `kPartitionsPerStage = 4` workspace partials per loop stage — batched loads first, then a batched `reduction_op` over the in-register fragment, so 4 independent accumulate chains overlap the load latency of the next batch. `grid_size_optimization` sizes this finalize launch: `grid = (problem_size.row / Shape::kRow, problem_size.column / Shape::kColumn)` with `block = (Shape::kColumn / kElementsPerAccess, Shape::kRow)`, mapping exactly one threadblock to each output tile; `block_reduction_pattern` closes the picture when the merge target is block-wide — the per-thread fragment results are combined within the CTA before the atomic/workspace write, keeping global atomics at one per block.
 
-`workload_balancing` splits the K dimension into partitions and assigns them across the grid so every SM gets a comparable amount of reduction work — the partial-sum split that makes a wide reduction behave like a parallel problem. Each split produces a partial result in its own workspace slot, which is `atomic_optimization`'s contribution: per-partition slots (stride `partition_stride`) remove the contention of all blocks hammering one destination, and where a single accumulator target is unavoidable the atomic update is the merge primitive (optionally warp-aggregated). The partials are merged by CUTLASS's `ReduceSplitK` finalize kernel (`reduction/device/reduce_split_k.h`), which is where `multiple_accumulators` + `dependency_chain_reordering` act: each thread owns one output element (a `kElementsPerAccess`-wide `AlignedArray` fragment), and it accumulates `kPartitionsPerStage = 4` workspace partials per loop stage — batched loads first, then a batched `reduction_op` over the in-register fragment, so 4 independent accumulate chains overlap the load latency of the next batch. `grid_size_optimization` sizes this finalize launch: `grid = (problem_size.row / Shape::kRow, problem_size.column / Shape::kColumn)` with `block = (Shape::kColumn / kElementsPerAccess, Shape::kRow)`, mapping exactly one threadblock to each output tile; `block_reduction_pattern` closes the picture when the merge target is block-wide — the per-thread fragment results are combined within the CTA before the atomic/workspace write, keeping global atomics at one per block.
+## Applicable Scenarios
+- a GEMM with small M/N and large K
+- the grid without split-K does not fill the SMs
+- a reduction workspace and deterministic accumulation are available
+- the reduction overhead is smaller than the parallelism gain
 
-## Skeleton Code
-
+## Code Example
 ```cuda
 // Split-K reduction: per-partition partials merged by a finalize kernel.
 // References: CUTLASS reduction/device/reduce_split_k.h + kernel/reduce_split_k.h
@@ -38,7 +43,7 @@ reduce_split_k(const float* workspace, float* dst, int partitions, int partition
         workspace + blockIdx.x * Shape::kRow * inner_stride + threadIdx.y * inner_stride
                     + threadIdx.x * kElementsPerAccess);
 
-    // multiple_accumulators + dependency_chain_reordering: kPartitionsPerStage=4
+    // multiple_accumulators + instruction_reordering: kPartitionsPerStage=4
     // partials loaded per stage, then accumulated -- 4 independent chains
     for (int k = 0; k < partitions; k += 4) {
         float4 frag[4];
@@ -55,7 +60,6 @@ reduce_split_k(const float* workspace, float* dst, int partitions, int partition
 }
 ```
 
-## Source
-- Combination defined in optimization_database.json (insufficient_parallelism, "splitk_reduction"), source: CUTLASS reduction/device/reduce_split_k.h
+## References
 - CUTLASS reference: `include/cutlass/reduction/device/reduce_split_k.h` (driver launching Kernel<<<grid, block>>>, grid_shape = problem_size / Shape, kPartitionsPerStage=4 staged accumulate, AlignedArray fragments, partition_stride workspace layout), `include/cutlass/reduction/kernel/reduce_split_k.h` (ReduceSplitK operator body)
-- Member strategy documents: strategies/workload_balancing.md, strategies/atomic_optimization.md, strategies/block_reduction_pattern.md, strategies/grid_size_optimization.md, strategies/multiple_accumulators.md
+- Member strategy docs: strategies/workload_balancing.md, strategies/atomic_optimization.md, strategies/block_reduction_pattern.md, strategies/grid_size_optimization.md, strategies/multiple_accumulators.md
