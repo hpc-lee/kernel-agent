@@ -14,6 +14,7 @@ nominal-frequency conversion is applied.
 """
 from pathlib import Path
 import re
+import shlex
 from typing import Optional, Tuple
 
 import pandas as pd
@@ -44,10 +45,11 @@ class KernelProfiler:
 
     @staticmethod
     def _kernel_filter(kernel_names: list) -> str:
-        """-k argument for NCU: exact match for one kernel, regex for many."""
+        """-k argument for NCU, shell-quoted (names may contain ``<unnamed>::``)."""
         if len(kernel_names) == 1:
-            return f"-k {kernel_names[0]}"
-        return f'-k "regex:{"|".join(re.escape(n) for n in kernel_names)}"'
+            return f"-k {shlex.quote(kernel_names[0])}"
+        pattern = "regex:" + "|".join(re.escape(n) for n in kernel_names)
+        return f"-k {shlex.quote(pattern)}"
 
     @staticmethod
     def _base_kernel_names(df: pd.DataFrame) -> pd.Series:
@@ -257,7 +259,12 @@ class KernelProfiler:
         lines = [f"Kernel: {kernel_name}"]
 
         sol = df[df["Section Name"] == "GPU Speed Of Light Throughput"]
-        duration_rows = sol[sol["Metric Name"] == _DURATION_METRIC]
+        duration_rows = sol[sol["Metric Name"].isin([_DURATION_METRIC, "Duration"])]
+        if not duration_rows.empty:
+            # Prefer the section's own Duration row over the CLI metric row.
+            duration_rows = duration_rows.sort_values(
+                by="Metric Name", key=lambda s: s.ne("Duration")
+            )
         if not duration_rows.empty:
             row = duration_rows.iloc[0]
             unit = row["Metric Unit"] if pd.notna(row["Metric Unit"]) else ""

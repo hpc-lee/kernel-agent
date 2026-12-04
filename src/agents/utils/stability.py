@@ -42,22 +42,20 @@ def _is_ident(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
-def _find_launch_call(text: str) -> Optional[Tuple[int, int, str]]:
-    """Return (start, end, statement) of the first launch call inside main.
+def _find_launch_calls(text: str) -> list:
+    """Return [(start, end, statement)] for every launch call in a function.
 
     ``start`` points at ``launch_gpu_implementation``; ``end`` is just past
     the terminating semicolon. File-scope declarations are skipped by
-    requiring brace depth > 0 inside ``int main``.
+    requiring brace depth > 0. Drivers often place the launch in a helper
+    function (verify/bench) rather than directly in ``int main``, so the
+    whole file is scanned.
     """
-    main_match = re.search(r"\bint\s+main\s*\(", text)
-    if not main_match:
-        return None
-    brace = text.find("{", main_match.end())
-    if brace < 0:
-        return None
-
+    if not re.search(r"\bint\s+main\s*\(", text):
+        return []
+    calls: list = []
     depth = 0
-    i = brace
+    i = 0
     n = len(text)
     state = "code"  # code | line_comment | block_comment | string | char
     while i < n:
@@ -113,9 +111,8 @@ def _find_launch_call(text: str) -> Optional[Tuple[int, int, str]]:
             i += 1
             continue
         if ch == "}":
-            depth -= 1
-            if depth <= 0:
-                return None
+            if depth > 0:
+                depth -= 1
             i += 1
             continue
 
@@ -130,7 +127,8 @@ def _find_launch_call(text: str) -> Optional[Tuple[int, int, str]]:
                 continue
             paren = text.find("(", after)
             if paren < 0:
-                return None
+                i += 1
+                continue
             paren_depth = 0
             j = paren
             while j < n:
@@ -150,21 +148,24 @@ def _find_launch_call(text: str) -> Optional[Tuple[int, int, str]]:
                         j += 1
                 j += 1
             if j >= n:
-                return None
+                i += 1
+                continue
             k = j + 1
             while k < n and text[k].isspace():
                 k += 1
             if k < n and text[k] == ";":
-                return i, k + 1, text[i : k + 1]
+                calls.append((i, k + 1, text[i : k + 1]))
+                i = k + 1
+                continue
             i = j + 1
             continue
         i += 1
-    return None
+    return calls
 
 
 def stress_available(text: str) -> bool:
-    """True when the driver has main + a launch call to wrap."""
-    return _find_launch_call(text) is not None
+    """True when the driver has main + at least one launch call to wrap."""
+    return bool(_find_launch_calls(text))
 
 
 def inject_stability_stress(text: str) -> Tuple[str, bool]:
@@ -173,11 +174,14 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
         return text, True
     if STABILITY_FAIL in text:
         return text, False
-    found = _find_launch_call(text)
-    if not found:
+    calls = _find_launch_calls(text)
+    if not calls:
         return text, False
-    start, end, statement = found
-    snippet = _SNIPPET.replace("%LAUNCH%", statement)
+
+    # Wrap every call; replace back-to-front so earlier offsets stay valid.
+    for start, end, statement in reversed(calls):
+        snippet = _SNIPPET.replace("%LAUNCH%", statement)
+        text = text[:start] + snippet + text[end:]
 
     includes = []
     for header in ("cstdlib", "cstdio", "cuda_runtime.h"):
@@ -185,4 +189,4 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
             includes.append(f"#include <{header}>")
     prefix = "\n".join(includes) + "\n" if includes else ""
 
-    return prefix + text[:start] + snippet + text[end:], True
+    return prefix + text, True
