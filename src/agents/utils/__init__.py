@@ -5,9 +5,15 @@ from .error import (
     LintError,
     NumericsError,
     ProtocolError,
+    StabilityError,
 )
 from .error_report import extract_error_report
-from .ncu import UTILIZATION_METRICS, format_ncu_details_as_csv
+from .ncu import (
+    PROFILE_METRIC_GROUPS,
+    PROFILE_METRICS,
+    UTILIZATION_METRICS,
+    format_ncu_details_as_csv,
+)
 from .protocol import (
     e2e_geomean,
     find_kernel_launch_header,
@@ -30,8 +36,11 @@ __all__ = [
     "LintError",
     "NumericsError",
     "ProtocolError",
+    "StabilityError",
     "extract_error_report",
     "UTILIZATION_METRICS",
+    "PROFILE_METRIC_GROUPS",
+    "PROFILE_METRICS",
     "format_ncu_details_as_csv",
     "e2e_geomean",
     "find_kernel_launch_header",

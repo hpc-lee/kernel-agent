@@ -24,3 +24,7 @@ class NumericsError(FeedbackError):
 
 class ProtocolError(FeedbackError):
     """The driver output violated the BENCH_LINE / passed contract."""
+
+
+class StabilityError(FeedbackError):
+    """The kernel passed once but failed under 16 repeated launches."""

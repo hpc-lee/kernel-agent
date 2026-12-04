@@ -1,4 +1,17 @@
-"""NCU collection: kernel durations and detailed bottleneck diagnostics."""
+"""NCU collection: a one-metric probe pass, then a 30-metric detail pass.
+
+Both passes run against the dedicated ``ncu_driver.cpp`` (one launch per
+kernel, no validation loop), so NCU replay does not time out. The probe
+covers every kernel and selects the top-1 by duration; the detail pass
+profiles only that kernel. If the probe fails, the detail pass runs without
+``-k`` and re-selects the top-1 from its own CSV.
+
+A ``==ERROR== LaunchFailed`` in the detail pass (typical for cluster kernels
+under kernel replay) retries the same command with
+``--replay-mode application``. Duration is reported from
+``gpu__time_duration.sum`` as-is - NCU's locked clock is the true clock, so no
+nominal-frequency conversion is applied.
+"""
 from pathlib import Path
 import re
 from typing import Optional, Tuple
@@ -6,46 +19,21 @@ from typing import Optional, Tuple
 import pandas as pd
 
 from .utils import (
-    UTILIZATION_METRICS,
+    PROFILE_METRIC_GROUPS,
+    PROFILE_METRICS,
+    ExecutionError,
     find_kernel_names,
     format_ncu_details_as_csv,
     run_gpu_executable,
 )
 
-# Standard NCU warp stall reasons (cycles per issue active, ratio).
-STALL_METRICS = [
-    "smsp__average_warps_issue_stalled_barrier_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_branch_resolving_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_dispatch_stall_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_drain_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_imc_miss_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_lg_throttle_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_math_pipe_throttle_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_membar_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_mio_throttle_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_misc_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_no_instruction_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_not_selected_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_selected_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_short_scoreboard_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_sleeping_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_tex_throttle_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_wait_per_issue_active.ratio",
-    "smsp__average_warps_issue_stalled_fixed_latency_per_issue_active.ratio",
-]
+_DURATION_METRIC = "gpu__time_duration.sum"
 
-# Extra diagnostics: bank conflicts, coalescing, and divergence.
-DIAGNOSTIC_METRICS = [
-    ("l1tex__data_bank_conflicts_pipe_lsu.sum", "bank conflicts (total)"),
-    (
-        "l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum",
-        "shared memory bank conflicts",
-    ),
-    ("l1tex__t_sector_hit_rate.pct", "L1 sector hit rate"),
-    ("l1tex__average_t_sectors_per_request.ratio", "sectors per request"),
-    ("smsp__sass_branch_targets_threads_divergent.sum", "divergent branch targets"),
-]
+_NOT_COLLECTED = (
+    "NOT COLLECTED: absolute DRAM/L2 byte counts, per-instruction counts, "
+    "source-level counters, the other warp-stall reasons, and roofline points. "
+    "Byte counts must come from the driver's BENCH_LINE, not NCU."
+)
 
 
 class KernelProfiler:
@@ -61,16 +49,55 @@ class KernelProfiler:
             return f"-k {kernel_names[0]}"
         return f'-k "regex:{"|".join(re.escape(n) for n in kernel_names)}"'
 
+    @staticmethod
+    def _base_kernel_names(df: pd.DataFrame) -> pd.Series:
+        return df["Kernel Name"].astype(str).str.split("(").str[0].str.strip()
+
+    @staticmethod
+    def _duration_ms(group: pd.DataFrame) -> float:
+        """Median gpu__time_duration.sum of one kernel group, in ms."""
+        rows = group[group["Metric Name"] == _DURATION_METRIC]
+        if rows.empty:
+            return 0.0
+        unit = (
+            str(rows["Metric Unit"].iloc[0]).lower()
+            if "Metric Unit" in rows.columns
+            else ""
+        )
+        value = pd.to_numeric(
+            rows["Metric Value"].astype(str).str.replace(",", ""), errors="coerce"
+        ).median()
+        if pd.isna(value):
+            return 0.0
+        if "nsec" in unit or unit == "ns":
+            return float(value) * 1e-6
+        if "usec" in unit or unit == "us":
+            return float(value) * 1e-3
+        return float(value)
+
+    def _select_top_kernel(self, df: pd.DataFrame) -> Tuple[str, dict]:
+        """Return (top kernel base name, {kernel: ms}) from a detail CSV."""
+        df = df.copy()
+        df["_kernel"] = self._base_kernel_names(df)
+        durations = {
+            str(name): self._duration_ms(group)
+            for name, group in df.groupby("_kernel")
+        }
+        if not durations:
+            return "", {}
+        top = max(durations, key=durations.get)
+        return top, durations
+
     async def profile_kernel_durations(
         self, binary_path: Path, filepath: Path
     ) -> dict:
-        """Lightweight NCU collection: per-kernel median duration in ms."""
+        """Probe pass: per-kernel median duration (ms), all kernels, 1 metric."""
         kernel_names = find_kernel_names(filepath)
         self.logger.info(f"Collecting durations for {kernel_names}")
 
         command = (
-            f"ncu {self._kernel_filter(kernel_names)} --csv "
-            f"--metrics gpu__time_duration.sum"
+            f"ncu {self._kernel_filter(kernel_names)} --clock-control none "
+            f"--cache-control none --csv --metrics {_DURATION_METRIC}"
         )
         stdout, stderr = await run_gpu_executable(
             binary_path,
@@ -91,206 +118,174 @@ class KernelProfiler:
 
         if "Metric Name" not in df.columns or "Metric Value" not in df.columns:
             raise RuntimeError("NCU duration CSV lacks Metric Name/Metric Value")
-
-        df = df[df["Metric Name"] == "gpu__time_duration.sum"].copy()
+        df = df[df["Metric Name"] == _DURATION_METRIC].copy()
         if df.empty:
-            raise RuntimeError("NCU returned no gpu__time_duration.sum rows")
+            raise RuntimeError(f"NCU returned no {_DURATION_METRIC} rows")
 
-        df["_kernel"] = (
-            df["Kernel Name"].astype(str).str.split("(").str[0].str.strip()
-        )
-        df["_value"] = pd.to_numeric(
-            df["Metric Value"].astype(str).str.replace(",", ""), errors="coerce"
-        )
-        df = df.dropna(subset=["_value"])
-        if df.empty:
-            raise RuntimeError("NCU duration values are not numeric")
-
-        durations: dict = {}
-        for name, group in df.groupby("_kernel"):
-            unit = (
-                str(group["Metric Unit"].iloc[0]).lower()
-                if "Metric Unit" in group.columns
-                else ""
-            )
-            if "nsec" in unit or unit == "ns":
-                scale = 1e-6
-            elif "usec" in unit or unit == "us":
-                scale = 1e-3
-            else:
-                scale = 1.0
-            durations[str(name)] = float(group["_value"].median()) * scale
-
+        df["_kernel"] = self._base_kernel_names(df)
+        durations = {
+            str(name): self._duration_ms(group)
+            for name, group in df.groupby("_kernel")
+        }
         self.logger.info(f"Kernel durations (ms): {durations}")
         return durations
 
+    async def _run_detail_command(
+        self, binary_path: Path, filepath: Path, kernel_names: Optional[list]
+    ) -> Tuple[str, str]:
+        """Run the detail command, retrying with application replay on LaunchFailed."""
+        filter_arg = f"{self._kernel_filter(kernel_names)} " if kernel_names else ""
+        base = (
+            f"ncu {filter_arg}--page details --section=SpeedOfLight --csv "
+            f"--metrics " + ",".join(PROFILE_METRICS)
+        )
+        for replay_mode in ("", " --replay-mode application"):
+            command = base + replay_mode
+            try:
+                stdout, stderr = await run_gpu_executable(
+                    binary_path,
+                    3600,
+                    job_name=f"{filepath} (details{replay_mode})",
+                    prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {command} ",
+                )
+            except ExecutionError as e:
+                text = str(e)
+                if "LaunchFailed" in text and not replay_mode:
+                    self.logger.warning(
+                        "NCU kernel replay LaunchFailed; retrying with "
+                        "application replay"
+                    )
+                    continue
+                raise
+            if "LaunchFailed" in stdout and not replay_mode:
+                self.logger.warning(
+                    "NCU kernel replay LaunchFailed; retrying with application replay"
+                )
+                continue
+            return stdout, stderr
+        raise RuntimeError(f"NCU detail pass failed for {filepath}")
+
     async def profile_details(
-        self, binary_path: Path, filepath: Path, kernel_names: Optional[list] = None
+        self,
+        binary_path: Path,
+        filepath: Path,
+        kernel_names: Optional[list] = None,
+        durations: Optional[dict] = None,
     ) -> Tuple[str, list]:
-        """Full NCU details profiling; returns (summary, kernel_names)."""
-        if kernel_names is None:
-            kernel_names = find_kernel_names(filepath)
-        self.logger.info(f"Profiling {len(kernel_names)} kernel(s): {kernel_names}")
+        """Detail pass: 30 metrics for the heaviest kernel.
 
-        details_command = (
-            f"ncu {self._kernel_filter(kernel_names)} --page details "
-            f"--section=SchedulerStats --section=Occupancy "
-            f"--section=SpeedOfLight --section=LaunchStats "
-            f"--section=WarpStateStats --section=InstructionStats --csv --metrics "
-            + ",".join(
-                UTILIZATION_METRICS
-                + STALL_METRICS
-                + [m[0] for m in DIAGNOSTIC_METRICS]
-            )
+        *kernel_names* is the probe's top-1; when None the command runs
+        without ``-k`` (probe fallback) and the top-1 is re-selected from the
+        detail CSV itself.
+        """
+        if kernel_names is not None:
+            kernel_names = list(kernel_names)
+            self.logger.info(f"Profiling {kernel_names} in detail")
+        else:
+            self.logger.info("Probe unavailable; profiling all kernels in detail")
+
+        details_stdout, _ = await self._run_detail_command(
+            binary_path, filepath, kernel_names
         )
-
-        details_stdout, details_stderr = await run_gpu_executable(
-            binary_path,
-            3600,
-            job_name=f"{filepath} (details)",
-            prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {details_command} ",
-        )
-
         if "No Kernels were profiled" in details_stdout:
             self.logger.warning(f"No kernels were profiled for {filepath}")
-            return "", kernel_names
+            return "", kernel_names or []
 
         try:
-            all_details_df = format_ncu_details_as_csv(details_stdout)
+            all_df = format_ncu_details_as_csv(details_stdout)
         except ValueError as e:
             raise RuntimeError(f"Failed to parse NCU details CSV: {e}") from e
 
-        details_dfs = []
-        if "Kernel Name" in all_details_df.columns:
-            all_profiled_kernels = (
-                all_details_df["Kernel Name"]
-                .str.split("(")
-                .str[0]
-                .str.strip()
-                .unique()
-                .tolist()
-            )
-            self.logger.info(
-                f"Found {len(all_profiled_kernels)} kernels in NCU CSV: "
-                f"{all_profiled_kernels}"
-            )
+        if "Kernel Name" not in all_df.columns:
+            raise RuntimeError("NCU details CSV lacks a 'Kernel Name' column")
 
-            for kernel_name in kernel_names:
-                kernel_base_name = kernel_name.split("(")[0].strip()
-                base_series = (
-                    all_details_df["Kernel Name"]
-                    .astype(str)
-                    .str.split("(")
-                    .str[0]
-                    .str.strip()
-                )
+        all_df = all_df.copy()
+        all_df["_kernel"] = self._base_kernel_names(all_df)
+        csv_durations = {
+            str(name): self._duration_ms(group)
+            for name, group in all_df.groupby("_kernel")
+        }
 
-                kernel_mask = base_series == kernel_base_name
-                if not kernel_mask.any():
-                    pattern = re.escape(kernel_base_name)
-                    kernel_mask = base_series.str.contains(
-                        pattern, case=False, regex=True
-                    )
-
-                kernel_details_df = all_details_df[kernel_mask].copy()
-                if len(kernel_details_df) > 0:
-                    details_dfs.append(kernel_details_df)
-                else:
-                    self.logger.warning(
-                        f"Expected kernel '{kernel_name}' not found in NCU details; "
-                        f"profiled kernels: {all_profiled_kernels}"
-                    )
-                    details_dfs.append(pd.DataFrame())
+        if kernel_names is None:
+            if not csv_durations:
+                raise RuntimeError("NCU details CSV has no duration rows")
+            top = max(csv_durations, key=csv_durations.get)
+            kernel_names = [top]
+            durations = csv_durations
         else:
-            self.logger.warning("No 'Kernel Name' column in NCU CSV")
-            details_dfs.append(all_details_df)
+            top = kernel_names[0]
+            if top not in csv_durations:
+                matches = [
+                    name for name in csv_durations if top.lower() in name.lower()
+                ]
+                top = matches[0] if matches else top
 
-        kernels_with_details = sum(1 for df in details_dfs if not df.empty)
-        self.logger.info(
-            f"NCU profiling summary: {kernels_with_details}/{len(details_dfs)} "
-            "kernels have detailed metrics"
-        )
-
-        combined_ncu_logs = self._build_ncu_summary(details_dfs, kernel_names)
-
-        if kernels_with_details == 0:
+        kernel_df = all_df[all_df["_kernel"] == top].copy()
+        if kernel_df.empty:
             raise RuntimeError(
-                f"NCU profiling returned no details for {filepath}. "
-                "Check NCU permissions (NVreg_RestrictProfilingToAdminUsers) and "
-                "that no other profiler instance is running."
+                f"NCU returned no details for kernel '{top}'. Check NCU "
+                "permissions (NVreg_RestrictProfilingToAdminUsers) and that no "
+                "other profiler instance is running."
             )
 
-        return combined_ncu_logs, kernel_names
+        coverage = self._coverage_note(top, durations or csv_durations)
+        summary = self._build_ncu_summary(kernel_df, top)
+        summary = "\n\n".join(
+            part for part in (summary, coverage, _NOT_COLLECTED) if part
+        )
+        return summary, kernel_names
 
-    def _build_ncu_summary(self, details_dfs: list, kernel_names: list) -> str:
-        """Render the parsed NCU CSV details into a compact text summary."""
+    @staticmethod
+    def _coverage_note(top: str, durations: dict) -> str:
+        """What the detail pass covers, as a share of total kernel time."""
+        if not durations:
+            return ""
+        total = sum(max(0.0, v) for v in durations.values())
+        covered = max(0.0, durations.get(top, 0.0))
+        share = (100.0 * covered / total) if total > 0 else 0.0
+        skipped = [name for name in durations if name != top]
+        note = (
+            f"COVERAGE: detail metrics describe only the heaviest kernel "
+            f"'{top}', {share:.1f}% of total kernel duration"
+        )
+        if skipped:
+            note += f"; kernels not profiled: {', '.join(skipped)}"
+        return note + "."
 
-        def metric_line(row) -> str:
+    def _build_ncu_summary(self, df: pd.DataFrame, kernel_name: str) -> str:
+        """Render the parsed detail CSV using the 30-metric group order."""
+        lines = [f"Kernel: {kernel_name}"]
+
+        sol = df[df["Section Name"] == "GPU Speed Of Light Throughput"]
+        duration_rows = sol[sol["Metric Name"] == _DURATION_METRIC]
+        if not duration_rows.empty:
+            row = duration_rows.iloc[0]
             unit = row["Metric Unit"] if pd.notna(row["Metric Unit"]) else ""
-            return f"  {row['Metric Name']}: {row['Metric Value']} {unit}".rstrip()
-
-        sections = []
-        for df, kernel_name in zip(details_dfs, kernel_names):
-            if df.empty:
-                continue
-            lines = [f"Kernel: {kernel_name}"]
-
-            sol = df[df["Section Name"] == "GPU Speed Of Light Throughput"]
-            if not sol.empty:
-                lines.append("Section: GPU Speed Of Light Throughput")
-                for _, row in sol.iterrows():
-                    lines.append(metric_line(row))
-
-            sched = df[df["Section Name"] == "Scheduler Statistics"]
-            if not sched.empty:
-                lines.append("Section: Scheduler Statistics")
-                for _, row in sched.iterrows():
-                    lines.append(metric_line(row))
-
-            warp = df[df["Section Name"] == "Warp State Statistics"]
-            if not warp.empty:
-                lines.append("Section: Warp State Statistics")
-                for _, row in warp.iterrows():
-                    lines.append(metric_line(row))
-
-            stall_mask = df["Metric Name"].str.startswith(
-                "smsp__average_warps_issue_stalled_", na=False
+            lines.append(
+                f"Duration (SpeedOfLight): {row['Metric Value']} {unit}".rstrip()
             )
-            stall_df = df[stall_mask].copy()
-            if not stall_df.empty:
-                stall_df["_value"] = pd.to_numeric(
-                    stall_df["Metric Value"], errors="coerce"
+
+        for group_name, metrics in PROFILE_METRIC_GROUPS:
+            group_lines = []
+            for metric_name, display in metrics:
+                if metric_name == _DURATION_METRIC:
+                    continue
+                rows = df[df["Metric Name"] == metric_name]
+                if rows.empty:
+                    continue
+                row = rows.iloc[0]
+                unit = row["Metric Unit"] if pd.notna(row["Metric Unit"]) else ""
+                group_lines.append(
+                    f"  {display}: {row['Metric Value']} {unit}".rstrip()
                 )
-                stall_df = stall_df[stall_df["_value"] > 0].sort_values(
-                    "_value", ascending=False
-                )
-                if not stall_df.empty:
-                    lines.append("Warp Stall Reasons (cycles per issue):")
-                    for _, row in stall_df.iterrows():
-                        reason = (
-                            row["Metric Name"]
-                            .replace("smsp__average_warps_issue_stalled_", "")
-                            .replace("_per_issue_active.ratio", "")
-                        )
-                        lines.append(f"  {reason}: {row['_value']:g}")
+            if group_lines:
+                lines.append(f"Group: {group_name}")
+                lines.extend(group_lines)
 
-            diag_map = dict(DIAGNOSTIC_METRICS)
-            diag_df = df[df["Metric Name"].isin(diag_map.keys())]
-            if not diag_df.empty:
-                lines.append("Memory & Divergence Diagnostics:")
-                for _, row in diag_df.iterrows():
-                    lines.append(
-                        f"  {diag_map[row['Metric Name']]}: {row['Metric Value']}"
-                    )
+        advice = df[df["Rule Name"].notna() & df["Rule Description"].notna()]
+        if not advice.empty:
+            lines.append("NCU ADVICE:")
+            for _, row in advice.iterrows():
+                lines.append(f"  - [{row['Rule Name']}] {row['Rule Description']}")
 
-            advice = df[df["Rule Name"].notna() & df["Rule Description"].notna()]
-            if not advice.empty:
-                lines.append("NCU ADVICE:")
-                for _, row in advice.iterrows():
-                    lines.append(
-                        f"  - [{row['Rule Name']}] {row['Rule Description']}"
-                    )
-
-            sections.append("\n".join(lines))
-
-        return "\n\n".join(sections)
+        return "\n".join(lines)

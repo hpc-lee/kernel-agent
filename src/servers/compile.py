@@ -16,6 +16,7 @@ from torch.utils import cmake_prefix_path
 from .server_logging import get_log_config
 from .utils.process_management import safe_kill_process
 from ..agents.utils import find_kernel_launch_header
+from ..agents.utils.stability import inject_stability_stress
 
 logger = logging.getLogger("uvicorn")
 
@@ -330,6 +331,11 @@ async def process_compilation_request(
             status_code=400,
             content={"message": f"Source files must be UTF-8 text: {e}"},
         )
+
+    # Stability stress is injected into the validation driver only; the NCU
+    # driver must keep exactly one launch per kernel for profiling.
+    if "ncu_driver" not in (main_file.filename or ""):
+        main_file_text, _ = inject_stability_stress(main_file_text)
 
     completion_future = asyncio.get_running_loop().create_future()
     await QUEUE.put(

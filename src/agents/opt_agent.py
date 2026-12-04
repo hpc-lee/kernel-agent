@@ -14,11 +14,14 @@ There is no reinforcement learning and no experience write-back.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Tuple, Optional
 
 from ..config import config
+from .anti_cheat import anti_cheat_section
+from .code_pitfalls import pitfalls_for_error, pitfalls_for_technique
 from .database import OptimizationDatabase
 from .evaluator import KernelEvaluator
 from .ncu_profiler import KernelProfiler
@@ -29,6 +32,7 @@ from .utils import (
     LintError,
     NumericsError,
     ProtocolError,
+    StabilityError,
     compile_cu,
     extract_code_from_response,
     extract_error_report,
@@ -102,6 +106,9 @@ TARGET GPU HARDWARE (the generated code must compile and run on this GPU):
 ```
 """
 
+    pitfall_section = pitfalls_for_technique(technique_name)
+    pitfall_section = f"\n{pitfall_section}\n" if pitfall_section else ""
+
     return f"""OPTIMIZATION TASK:
 You are an expert CUDA optimization engineer. Apply exactly the following
 optimization strategy to the current kernel. The diagnosis and measured
@@ -112,7 +119,7 @@ OPTIMIZATION STRATEGY: {technique_name}
 
 STRATEGY DOCUMENT:
 {technique_desc}
-
+{pitfall_section}
 CURRENT KERNEL (complete file):
 ```cuda
 {code}
@@ -125,7 +132,8 @@ HARD CONSTRAINTS:
 - Preserve fp32 semantics; do not trade correctness for speed beyond the 1e-2 tolerance.
 - Apply only changes motivated by the strategy and measured evidence; keep
   unrelated code intact.
-"""
+
+{anti_cheat_section(technique_name)}"""
 
 
 class SimpleOptimizationAgent:
@@ -159,6 +167,10 @@ class SimpleOptimizationAgent:
         #   - path    -> used by the compiler (first compile uses the original file)
         self.test_code_path = test_code_path
         self.test_code = test_code_path.read_text()
+        # Dedicated one-launch driver for NCU (keeps replay cheap); falls back
+        # to the validation driver when the operator has no ncu_driver.cpp.
+        candidate = test_code_path.parent / "ncu_driver.cpp"
+        self.ncu_driver_path = candidate if candidate.exists() else None
         self.init_code_path = init_code_path
         self.init_code = init_code_path.read_text()
 
@@ -269,17 +281,31 @@ class SimpleOptimizationAgent:
     @staticmethod
     def _classify_error(error) -> str:
         """Classify an exception or message for the repair prompt."""
+        msg = str(error).lower()
+        hang = (
+            "timeout" in msg
+            or "timed out" in msg
+            or "hang" in msg
+            or "deadlock" in msg
+        )
         if isinstance(error, LintError):
             return (
                 "LINT / SYNTAX ERROR (nvcc rejected the candidate before the "
                 "full build)"
             )
+        if isinstance(error, CompileError):
+            return "COMPILATION ERROR (the candidate failed to compile)"
         if isinstance(error, NumericsError):
             return (
                 "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, "
                 "but produced wrong results)"
             )
         if isinstance(error, ExecutionError):
+            if hang:
+                return (
+                    "HANG / TIMEOUT (the kernel compiles and launches but does "
+                    "not finish within the execution budget)"
+                )
             return (
                 "CUDA RUNTIME ERROR (the kernel compiled but failed while "
                 "executing)"
@@ -289,10 +315,16 @@ class SimpleOptimizationAgent:
                 "DRIVER PROTOCOL ERROR (the kernel ran but the driver output "
                 "violated the passed/BENCH_LINE contract)"
             )
-        if isinstance(error, CompileError):
-            return "COMPILATION ERROR (the candidate failed to compile)"
+        if isinstance(error, StabilityError):
+            return (
+                "STABILITY FAILURE UNDER REPEATED INVOCATION (the kernel passed "
+                "its single correctness check but crashed or hung on a later "
+                "repeat of the same call - probabilistic fault: race condition, "
+                "cluster/barrier misuse, or boundary-dependent illegal memory "
+                "access. Fix the synchronization or access pattern; do not just "
+                "retry the same code)"
+            )
 
-        msg = str(error).lower()
         if "lint failed" in msg:
             return (
                 "LINT / SYNTAX ERROR (nvcc rejected the candidate before the "
@@ -303,11 +335,15 @@ class SimpleOptimizationAgent:
                 "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, "
                 "but produced wrong results)"
             )
+        if hang:
+            return (
+                "HANG / TIMEOUT (the kernel compiles and launches but does "
+                "not finish within the execution budget)"
+            )
         if (
             "execution failed" in msg
             or "cuda error" in msg
             or "illegal memory" in msg
-            or "timeout" in msg
         ):
             return (
                 "CUDA RUNTIME ERROR (the kernel compiled but failed while "
@@ -316,10 +352,138 @@ class SimpleOptimizationAgent:
         return "COMPILATION ERROR (the candidate failed to compile)"
 
     @staticmethod
+    def _numerics_diagnostics(error_msg: str) -> str:
+        """Mismatch count + first mismatch location for numerics repairs."""
+        match = re.search(r"failed:\s*(\d+)\s*/\s*(\d+)", error_msg or "")
+        fails = [
+            line.strip()
+            for line in (error_msg or "").splitlines()
+            if re.match(r"\s*(FAIL\b|failed:)", line, re.I)
+        ]
+        bits = []
+        if match:
+            bits.append(f"{match.group(1)}/{match.group(2)} checks failed")
+        elif fails:
+            bits.append(f"{len(fails)} failing check lines")
+        if fails:
+            bits.append(f"first mismatch: {fails[0][:200]}")
+        return "NUMERICS DIAGNOSTICS: " + "; ".join(bits) + ".\n" if bits else ""
+
+    @staticmethod
+    def _repair_guidance(
+        error_type: str, attempt: int, code: str, error_msg: str
+    ) -> str:
+        """Attempt-aware defect guidance (company repair-prompt branches)."""
+        kind = (error_type or "").lower()
+        if "hang" in kind:
+            return (
+                "The kernel compiles and launches but does not finish - a "
+                "deadlock, an infinite loop, a barrier/grid.sync misuse, or a "
+                "pathological launch geometry. Fix ONLY the hang (missing "
+                "bounds/terminating conditions, an over-synchronizing construct) "
+                "with a MINIMAL change.\n"
+            )
+        if "numerics" in kind:
+            diagnostics = SimpleOptimizationAgent._numerics_diagnostics(error_msg)
+            if attempt <= 2:
+                return diagnostics + (
+                    "The kernel compiled and ran but produced wrong results. "
+                    "Use the mismatch COUNT and FIRST mismatch location above to "
+                    "classify the failure: all/most elements wrong => precision or "
+                    "indexing; a sparse few wrong => a race or a partially "
+                    "uninitialized path. Check only the matching classic causes, "
+                    "in order: (1) precision - harness dtype vs the types the "
+                    "kernel loads/stores/computes in; (2) indexing - off-by-one in "
+                    "tiling/swizzling or an accumulator not reset per tile; "
+                    "(3) uninitialized or partially written output; "
+                    "(4) synchronization ordering (a stale stage read after an "
+                    "early arrive). Pick the most probable cause, fix it, stop.\n"
+                )
+            async_note = ""
+            if any(
+                token in code
+                for token in (
+                    "cp.async",
+                    "cuda::memcpy_async",
+                    "mbarrier",
+                    "__pipeline",
+                    "cuda::pipeline",
+                )
+            ):
+                async_note = (
+                    "Your code contains async-copy/pipeline constructs: make the "
+                    "synchronization conservatively correct in one pass - "
+                    "strengthen every async-copy barrier (add the missing fence/"
+                    "wait/arrive, make stage reuse strictly ordered) and remove "
+                    "any read-before-ready path.\n"
+                )
+            return diagnostics + (
+                f"This is repair attempt {attempt} of this defect - previous "
+                "hypotheses have NOT located it by exhaustive analysis. Do NOT "
+                "re-derive the whole pipeline by hand again.\n"
+                + async_note
+                + "If the mismatch magnitudes are comparable to the output scale "
+                "(not a sparse few elements), treat this as an "
+                "ACCUMULATION-PRECISION defect: raise the intermediate precision "
+                "of the reduction path (double/Kahan/compensated summation for "
+                "fp32 accumulation, fp32 for fp16) in one pass instead of hunting "
+                "further. Re-check only the indexing of the FIRST mismatched "
+                "element above. If you cannot pinpoint the defect, SIMPLIFY the "
+                "most recently changed construct (not the whole kernel).\n"
+            )
+        if "stability" in kind:
+            return (
+                "The kernel passed its single correctness check but failed under "
+                "repeated launches. This is a probabilistic fault, not a numerics "
+                "precision issue: a race condition, cluster/barrier misuse, or a "
+                "boundary-dependent illegal access that only triggers in some "
+                "residency states. Fix the synchronization or access pattern; do "
+                "NOT just resend the same code.\n"
+            )
+        if "runtime" in kind or "protocol" in kind:
+            if attempt <= 2:
+                return (
+                    "The error above is a RUNTIME trap, not a compile error: the "
+                    "code compiled and linked, but the kernel or its launch failed "
+                    "at run time; CUDA reports it asynchronously, so the API call "
+                    "in the stack trace is NOT where the fault is. Check, in order "
+                    "of likelihood: (1) inline PTX - wrong constraint letter "
+                    '("r" vs "l" vs "h"), wrong operand width/order, or an '
+                    "instruction shape the ISA does not support (e.g. wgmma tf32 "
+                    "is k8, not k16); (2) mbarrier/cluster protocol - arrival "
+                    "counts that do not match waiters, expect_tx byte counts that "
+                    "do not match the TMA copy; (3) dynamic shared memory > 48 KB "
+                    "without the preceding cudaFuncSetAttribute; (4) launch "
+                    "geometry - blockDim > 1024, cluster mismatch, too many "
+                    "registers/smem; (5) an out-of-bounds or misaligned access "
+                    "(check vectorized loads and swizzled smem index math first). "
+                    "Pick the most probable cause, fix it, stop.\n"
+                )
+            return (
+                f"The error above is a RUNTIME trap, not a compile error. This is "
+                f"repair attempt {attempt} of this defect - localized hypotheses "
+                "have NOT cleared it, and asynchronous CUDA reporting means the "
+                "stack trace cannot localize the fault. Do NOT re-derive the whole "
+                "kernel again. In one pass: audit EVERY inline-PTX block against "
+                "its ISA shape and constraint letters, make every async barrier's "
+                "arrival count match its waiters and every expect_tx match the "
+                "copy size, and guard every vectorized access with a "
+                "provable-alignment or scalar fallback. If one construct cannot be "
+                "proven correct, replace it with the plain-CUDA equivalent rather "
+                "than keep debugging it.\n"
+            )
+        return (
+            "The error above is a compile/link/syntax defect. Fix ONLY the "
+            "concrete error lines.\n"
+        )
+
+    @staticmethod
     def _error_one_line(error_msg: str) -> str:
         """One-line outcome description of a failure (category + first line)."""
         first_line = (error_msg.strip().splitlines() or [""])[0][:200]
         lower = error_msg.lower()
+        if "stability" in lower or "repeated launch" in lower:
+            return f"stability failure: {first_line}"
         if "numerics verification" in lower:
             return f"numerics verification failed: {first_line}"
         if "execution failed" in lower or "timeout" in lower:
@@ -332,9 +496,11 @@ class SimpleOptimizationAgent:
         error_msg: str,
         error=None,
         strategy: str = "",
+        technique: str = "",
         bottleneck: str = "",
         route: str = "",
         evidence: str = "",
+        attempt: int = 1,
     ) -> str:
         """One repair round: classified error + failing code -> LLM fixed code."""
         error_type = self._classify_error(error if error is not None else error_msg)
@@ -343,9 +509,11 @@ class SimpleOptimizationAgent:
             code,
             error_type,
             strategy,
+            technique=technique,
             bottleneck=bottleneck,
             route=route,
             evidence=evidence,
+            attempt=attempt,
         )
         fix_response = await llm_request_retry(
             messages=[{"role": "user", "content": fix_prompt}],
@@ -401,7 +569,7 @@ class SimpleOptimizationAgent:
                         f"{MAX_FIX_ATTEMPTS} repair attempts. Last error: {error_msg}"
                     )
                 self.init_code = await self._generate_repair(
-                    self.init_code, error_msg, error=e
+                    self.init_code, error_msg, error=e, attempt=attempt
                 )
                 repaired = True
                 compile_path = self.folder / "current.cu"
@@ -455,9 +623,12 @@ class SimpleOptimizationAgent:
         code: str,
         error_type: str,
         strategy: str = "",
+        technique: str = "",
         bottleneck: str = "",
         route: str = "",
         evidence: str = "",
+        attempt: int = 1,
+        max_attempts: int = MAX_FIX_ATTEMPTS,
     ) -> str:
         """Build a repair prompt for a failed candidate."""
         parts = [
@@ -479,10 +650,18 @@ class SimpleOptimizationAgent:
             parts.append("\n")
 
         parts.extend([
-            f"ERROR TYPE: {error_type}\n\n",
+            f"ERROR TYPE: {error_type} (repair attempt {attempt}/{max_attempts})\n\n",
             "ERROR REPORT:\n```\n",
             f"{error_msg}\n",
             "```\n\n",
+        ])
+        guidance = self._repair_guidance(error_type, attempt, code, error_msg)
+        if guidance:
+            parts.append(guidance + "\n")
+        pitfall_section = pitfalls_for_error(error_msg, technique)
+        if pitfall_section:
+            parts.append(pitfall_section + "\n\n")
+        parts.extend([
             "FAILING CANDIDATE (complete file):\n```cuda\n",
             f"{code}\n",
             "```\n\n",
@@ -503,7 +682,8 @@ class SimpleOptimizationAgent:
             ])
 
         parts.extend([
-            "REPAIR RULES:\n",
+            anti_cheat_section(technique),
+            "\nREPAIR RULES:\n",
             "- Make the smallest change that fixes the reported error.\n",
             "- Keep the selected strategy's intent and the "
             "launch_gpu_implementation signature unchanged.\n",
@@ -526,17 +706,25 @@ class SimpleOptimizationAgent:
         step_input = self.folder / "step_input.cu"
         step_input.write_text(code)
 
+        profile_driver = self.ncu_driver_path or self.test_code_path
         binary_path = await compile_cu(
-            self.test_code_path,
+            profile_driver,
             step_input,
             self.gpu_sm,
             timeout=600,
             job_name=f"{step_input} (step-start)",
         )
 
-        durations = await self.profiler.profile_kernel_durations(
-            binary_path, step_input
-        )
+        durations = {}
+        probe_ok = True
+        try:
+            durations = await self.profiler.profile_kernel_durations(
+                binary_path, step_input
+            )
+        except Exception as exc:
+            probe_ok = False
+            self.agent_logger.warning(f"NCU duration probe failed: {exc}")
+
         kernel_ms = sum(durations.values())
         non_kernel_ms = max(0.0, e2e_ms - kernel_ms)
         share = non_kernel_ms / e2e_ms if e2e_ms > 0 else 0.0
@@ -544,13 +732,22 @@ class SimpleOptimizationAgent:
         top1 = None
         if not durations:
             # Duration collection failed to attribute time; keep the kernel
-            # route instead of misrouting to launcher.
+            # route instead of misrouting to launcher. The detail pass below
+            # still runs without -k and re-selects the top-1 from its CSV.
             self.agent_logger.warning(
                 "No kernel durations collected; defaulting to kernel route"
             )
             route = "kernel"
             ncu_log = ""
             candidates = self.database.candidates_for_route("kernel")
+            try:
+                ncu_log, _ = await self.profiler.profile_details(
+                    binary_path, step_input, kernel_names=None
+                )
+            except Exception as exc:
+                self.agent_logger.warning(
+                    f"Fallback NCU details failed (diagnosing from code only): {exc}"
+                )
         elif share > LAUNCHER_ROUTE_SHARE:
             route = "launcher"
             ncu_log = ""
@@ -561,7 +758,10 @@ class SimpleOptimizationAgent:
             candidates = self.database.candidates_for_route("kernel")
             try:
                 ncu_log, _ = await self.profiler.profile_details(
-                    binary_path, step_input, kernel_names=[top1]
+                    binary_path,
+                    step_input,
+                    kernel_names=[top1] if probe_ok else None,
+                    durations=durations,
                 )
             except Exception as exc:
                 self.agent_logger.warning(
@@ -810,9 +1010,11 @@ class SimpleOptimizationAgent:
                 code,
                 "The previous response did not contain a ```cuda``` code block.",
                 strategy=f"{technique_name}: {technique_desc}",
+                technique=technique_name,
                 bottleneck=bottleneck,
                 route=route,
                 evidence=evidence,
+                attempt=1,
             )
         self.agent_logger.info(
             f"LLM generated code: {len(optimized_code)} chars"
@@ -877,9 +1079,11 @@ class SimpleOptimizationAgent:
                     error_msg,
                     error=e,
                     strategy=f"{technique_name}: {technique_desc}",
+                    technique=technique_name,
                     bottleneck=bottleneck,
                     route=route,
                     evidence=evidence,
+                    attempt=retry_no,
                 )
 
         # Unreachable: the loop either returns or raises.

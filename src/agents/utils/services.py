@@ -134,6 +134,7 @@ async def _run_gpu_binary(
     timeout: float,
     job_name: str,
     prefix_command: Optional[str] = None,
+    env_vars: Optional[dict] = None,
     attempt: int = 0,
 ) -> tuple[str, str]:
     binary_size, binary_filename = _binary_info(binary_path)
@@ -153,6 +154,8 @@ async def _run_gpu_binary(
     data.add_field("timeout", str(timeout))
     if prefix_command:
         data.add_field("prefix_command", prefix_command)
+    if env_vars:
+        data.add_field("env_vars", json.dumps(env_vars))
 
     logger.info(
         f"POST {url}/gpu/binary - {binary_filename}, {binary_size} bytes, "
@@ -194,7 +197,13 @@ async def _run_gpu_binary(
             )
             await asyncio.sleep(1.0)
             return await _run_gpu_binary(
-                binary_path, url, timeout, job_name, prefix_command, attempt=1
+                binary_path,
+                url,
+                timeout,
+                job_name,
+                prefix_command,
+                env_vars,
+                attempt=1,
             )
         raise ExecutionError(
             f"GPU server error for {job_name} ({binary_filename}, "
@@ -207,6 +216,7 @@ async def run_gpu_executable(
     timeout: float,
     job_name: str,
     prefix_command: Optional[str] = None,
+    env_vars: Optional[dict] = None,
 ) -> tuple[str, str]:
     """Execute a binary on the shared GPU service; returns (stdout, stderr)."""
     return await _run_gpu_binary(
@@ -215,4 +225,5 @@ async def run_gpu_executable(
         timeout,
         job_name,
         prefix_command=prefix_command,
+        env_vars=env_vars,
     )

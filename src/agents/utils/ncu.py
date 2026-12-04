@@ -5,7 +5,132 @@ from io import StringIO
 __all__ = [
     "format_ncu_details_as_csv",
     "UTILIZATION_METRICS",
+    "PROFILE_METRIC_GROUPS",
+    "PROFILE_METRICS",
 ]
+
+# The 30 detail metrics from ncu_profiling.md, grouped for prompt rendering.
+PROFILE_METRIC_GROUPS = [
+    (
+        "Duration & Throughput (SOL)",
+        [
+            ("gpu__cycles_elapsed.max", "Elapsed Cycles"),
+            ("gpu__time_duration.sum", "Duration (ns)"),
+            (
+                "sm__throughput.avg.pct_of_peak_sustained_elapsed",
+                "Compute (SM) throughput",
+            ),
+            (
+                "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed",
+                "Memory throughput (SOL)",
+            ),
+            (
+                "dram__throughput.avg.pct_of_peak_sustained_elapsed",
+                "DRAM throughput",
+            ),
+        ],
+    ),
+    (
+        "Launch Geometry & Occupancy",
+        [
+            ("launch__grid_size", "Grid size (blocks)"),
+            ("launch__block_size", "Block size (threads)"),
+            ("launch__waves_per_multiprocessor", "Waves per SM"),
+            (
+                "sm__warps_active.avg.pct_of_peak_sustained_active",
+                "Achieved Occupancy",
+            ),
+            ("launch__occupancy_limit_registers", "Occupancy limit: registers"),
+            ("launch__occupancy_limit_shared_mem", "Occupancy limit: shared memory"),
+            ("launch__occupancy_limit_blocks", "Occupancy limit: blocks"),
+            ("launch__registers_per_thread", "Registers per thread"),
+            (
+                "launch__shared_mem_per_block_allocated",
+                "Shared memory per block",
+            ),
+        ],
+    ),
+    (
+        "Pipe Utilization",
+        [
+            (
+                "sm__inst_executed_pipe_tensor.avg.pct_of_peak_sustained_active",
+                "Tensor core utilization",
+            ),
+            (
+                "smsp__inst_executed_pipe_fp16.avg.pct_of_peak_sustained_active",
+                "FP16 pipe utilization",
+            ),
+            (
+                "smsp__inst_executed_pipe_fma.avg.pct_of_peak_sustained_active",
+                "FMA (FP32) pipe utilization",
+            ),
+            (
+                "smsp__inst_executed_pipe_alu.avg.pct_of_peak_sustained_active",
+                "ALU (integer) pipe utilization",
+            ),
+            (
+                "smsp__inst_executed_pipe_xu.avg.pct_of_peak_sustained_active",
+                "XU (special function) pipe utilization",
+            ),
+        ],
+    ),
+    (
+        "Memory Hierarchy",
+        [
+            ("l1tex__t_sector_hit_rate.pct", "L1 hit rate"),
+            ("lts__t_sector_hit_rate.pct", "L2 hit rate"),
+            (
+                "l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio",
+                "Global load coalescing (sectors/request)",
+            ),
+            (
+                "l1tex__data_bank_conflicts_pipe_lsu_mem_shared.sum",
+                "Shared memory bank conflicts",
+            ),
+            (
+                "l1tex__t_sectors_pipe_lsu_mem_local_op_ld.sum",
+                "Local memory load sectors (register spills)",
+            ),
+            (
+                "l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum",
+                "Local memory store sectors (register spills)",
+            ),
+        ],
+    ),
+    (
+        "Warp Stalls (% of cycles per warp active)",
+        [
+            (
+                "smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct",
+                "Stall: long scoreboard (memory latency)",
+            ),
+            (
+                "smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct",
+                "Stall: short scoreboard (shared memory)",
+            ),
+            (
+                "smsp__warp_issue_stalled_wait_per_warp_active.pct",
+                "Stall: wait (fixed-latency dependency)",
+            ),
+            (
+                "smsp__warp_issue_stalled_barrier_per_warp_active.pct",
+                "Stall: barrier",
+            ),
+        ],
+    ),
+    (
+        "Divergence",
+        [
+            (
+                "smsp__sass_average_branch_targets_threads_uniform.pct",
+                "Uniform branch targets",
+            ),
+        ],
+    ),
+]
+
+PROFILE_METRICS = [metric for _, items in PROFILE_METRIC_GROUPS for metric, _ in items]
 
 UTILIZATION_METRICS = [
     "smsp__cycles_active.avg.pct_of_peak_sustained_elapsed",

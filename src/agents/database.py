@@ -45,11 +45,8 @@ class OptimizationDatabase:
     """Read-only optimization knowledge base with two-stage LLM selection."""
 
     IMPLEMENTATION_SECTION_TITLES = {
-        "implementation",
         "implementation notes",
-        "implementation guide",
         "code example",
-        "code template",
         "skeleton code",
         "how they fit together",
     }
@@ -81,6 +78,16 @@ class OptimizationDatabase:
         self.history_path = history_path
         self.logger = logger
 
+        # Measured company statistics (knowledge_base/reference/*.md).
+        self.reference_dir = self.database_path.parent / "reference"
+        self.synergy_stats: Dict[Tuple[str, str], Dict] = {}
+        self.strategy_risks: Dict[str, Dict] = {}
+        self.combination_risks: Dict[str, Dict] = {}
+        # Rendered straight from bottleneck_statistics.md (company backtest):
+        # strong BIND rules and the operator-type diagnosis mix.
+        self.bind_rules: str = ""
+        self.type_priors: str = ""
+
         # {bottleneck_name: normalized entry}; see the module docstring.
         self.bottlenecks: Dict[str, Dict] = {}
         # Strategy documents embedded in the JSON (optional).
@@ -93,6 +100,7 @@ class OptimizationDatabase:
         # candidates next to the single techniques in the technique stage.
         self.combinations: Dict[str, str] = {}
         self._load_combinations()
+        self._load_reference_stats()
 
     # ------------------------------------------------------------------
     # Loading
@@ -148,25 +156,250 @@ class OptimizationDatabase:
             )
 
     # ------------------------------------------------------------------
+    # Measured company statistics (optional reference markdown)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _table_rows(text: str) -> List[List[str]]:
+        """Return the cells of every markdown table row in *text*."""
+        rows = []
+        for line in text.splitlines():
+            if not line.strip().startswith("|"):
+                continue
+            cells = [
+                c.replace("**", "").strip()
+                for c in line.strip().strip("|").split("|")
+            ]
+            if not cells or all(set(c) <= set("-: ") for c in cells):
+                continue
+            rows.append(cells)
+        return rows
+
+    def _load_reference_stats(self):
+        """Load risk/synergy tables from knowledge_base/reference if present."""
+        if not self.reference_dir.exists():
+            return
+
+        synergy_path = self.reference_dir / "technique_synergy.md"
+        if synergy_path.exists():
+            for cells in self._table_rows(synergy_path.read_text(encoding="utf-8")):
+                if len(cells) < 8 or cells[0] == "bottleneck":
+                    continue
+                bottleneck, technique, n, commit, raw, adjx, log_share, ev = cells[:8]
+                try:
+                    adjx_value = float(adjx)
+                except ValueError:
+                    continue
+                self.synergy_stats[(bottleneck, technique)] = {
+                    "n": n,
+                    "commit": commit,
+                    "raw": raw,
+                    "adjx": adjx,
+                    "log_share": log_share,
+                    "ev": ev,
+                    "adjx_value": adjx_value,
+                }
+
+        bottleneck_path = self.reference_dir / "bottleneck_statistics.md"
+        if bottleneck_path.exists():
+            bottleneck_text = bottleneck_path.read_text(encoding="utf-8")
+            bind_match = re.search(
+                r"^## 1\. .*?(?=^## |\Z)", bottleneck_text, re.M | re.S
+            )
+            if bind_match:
+                bind_lines = []
+                for cells in self._table_rows(bind_match.group(0)):
+                    if len(cells) < 5 or cells[0].lower() == "rule":
+                        continue
+                    rule, threshold, verdict, recall, evidence = cells[:5]
+                    bind_lines.append(
+                        f"- {rule}: IF {threshold} THEN {verdict} "
+                        f"(validated recall {recall}; {evidence})"
+                    )
+                self.bind_rules = "\n".join(bind_lines)
+            type_match = re.search(
+                r"^## 3\. .*?(?=^## |\Z)", bottleneck_text, re.M | re.S
+            )
+            if type_match:
+                self.type_priors = "\n".join(
+                    line.strip().replace("**", "")
+                    for line in type_match.group(0).splitlines()
+                    if line.strip().startswith("- ")
+                )
+
+        stats_path = self.reference_dir / "strategy_combination_statistics.md"
+        if stats_path.exists():
+            text = stats_path.read_text(encoding="utf-8")
+            sections = (
+                (r"^## 2\. 策略风险画像.*?(?=^## |\Z)", self.strategy_risks),
+                (r"^## 3\. 组合风险画像.*?(?=^## |\Z)", self.combination_risks),
+            )
+            for pattern, target in sections:
+                match = re.search(pattern, text, re.M | re.S)
+                if not match:
+                    continue
+                for cells in self._table_rows(match.group(0)):
+                    if len(cells) < 6 or cells[0] in ("策略", "组合"):
+                        continue
+                    name, n, numerics, compile_fail, cuda_error, adjx = cells[:6]
+                    target[name] = {
+                        "n": n,
+                        "numerics": numerics,
+                        "compile": compile_fail,
+                        "cuda": cuda_error,
+                        "adjx": adjx,
+                    }
+
+        if self.logger:
+            self.logger.info(
+                f"Loaded measured statistics: {len(self.synergy_stats)} synergy "
+                f"pairs, {len(self.strategy_risks)} strategy risks, "
+                f"{len(self.combination_risks)} combination risks"
+            )
+
+    @staticmethod
+    def _raw_value(stats: Dict) -> float:
+        """Parse the raw-gain cell (e.g. ``1.27x``) to a float; 0 on failure."""
+        try:
+            return float(str(stats.get("raw", "")).rstrip("x"))
+        except ValueError:
+            return 0.0
+
+    def _render_synergy(self, bottleneck: str) -> str:
+        """Measured (bottleneck x technique) priors for the prompt."""
+        rows = [
+            (technique, stats)
+            for (name, technique), stats in self.synergy_stats.items()
+            if name == bottleneck
+        ]
+        if not rows:
+            return ""
+        rows.sort(key=lambda item: item[1]["adjx_value"], reverse=True)
+        lines = [
+            "MEASURED (bottleneck x technique) PRIORS (adjx > 1.00 beats the "
+            "same-position baseline; EV = expected excess gain per selection):"
+        ]
+        for technique, stats in rows:
+            tag = ""
+            if stats["adjx_value"] >= 1.02:
+                tag = " [TRUE LEVER]"
+            elif stats["adjx_value"] < 1.0 and self._raw_value(stats) > 1.05:
+                tag = " [POSITION TRAP: raw gain looks better than adjusted]"
+            lines.append(
+                f"- {technique}: n={stats['n']}, commit={stats['commit']}, "
+                f"adjx={stats['adjx']}, log-share={stats['log_share']}, "
+                f"EV={stats['ev']}{tag}"
+            )
+        return "\n".join(lines)
+
+    def _render_bottleneck_priors(self) -> str:
+        """Company backtest rules + operator-type priors for the bottleneck prompt."""
+        if not (self.bind_rules or self.type_priors):
+            return ""
+        parts = [
+            "HISTORICAL STATISTICS ANCHOR (company backtest, advisory): strong "
+            "signatures BIND the choice inside their validated regions; outside "
+            "them these rules only rank candidates."
+        ]
+        if self.bind_rules:
+            parts.append("BIND RULES:\n" + self.bind_rules)
+        if self.type_priors:
+            parts.append(
+                "OPERATOR-TYPE DIAGNOSIS MIX (reference only; the NCU metrics "
+                "already carry most of this signal):\n" + self.type_priors
+            )
+        return "\n\n".join(parts)
+
+    def _render_position_guidance(self) -> str:
+        """Position guidance derived from the measured synergy table.
+
+        No technique or bottleneck name is hardcoded: true levers are the
+        pairs with adjx >= 1.02; position traps are pairs whose raw gain is
+        attractive (raw > 1.05x) but whose position-adjusted gain is below
+        the same-position baseline (adjx < 1.00).
+        """
+        if not self.synergy_stats:
+            return ""
+        levers = sorted(
+            (
+                (f"{b} x {t}", s)
+                for (b, t), s in self.synergy_stats.items()
+                if s["adjx_value"] >= 1.02
+            ),
+            key=lambda item: item[1]["adjx_value"],
+            reverse=True,
+        )[:8]
+        traps = sorted(
+            (
+                (f"{b} x {t}", s)
+                for (b, t), s in self.synergy_stats.items()
+                if s["adjx_value"] < 1.0 and self._raw_value(s) > 1.05
+            ),
+            key=lambda item: item[1]["adjx_value"],
+        )[:6]
+        lines = [
+            "POSITION GUIDANCE (measured): the V1 median gain is 6.5x; only "
+            "structural rewrites (tensor cores, layout transformation, fusion) "
+            "match it. Fine-grained tuning (vectorization, integer arithmetic, "
+            "instruction scheduling) belongs at V5+ where the baseline is "
+            "1.05-1.08x."
+        ]
+        if levers:
+            lines.append(
+                "True levers (adjx >= 1.02, still beats the same-position "
+                "baseline): "
+                + "; ".join(f"{name} (adjx {s['adjx']}, EV {s['ev']})" for name, s in levers)
+            )
+        if traps:
+            lines.append(
+                "Position traps (raw gain > 1.05x but adjx < 1.00; do NOT pick "
+                "them at V1-V2): "
+                + "; ".join(f"{name} (raw {s['raw']}, adjx {s['adjx']})" for name, s in traps)
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _render_risk_line(name: str, risks: Dict[str, Dict]) -> str:
+        """One indented measured-risk line for a strategy or combination."""
+        risk = risks.get(name)
+        if not risk:
+            return ""
+        adjx = f", adjx={risk['adjx']}" if risk["adjx"] not in ("", "—") else ""
+        return (
+            f"    measured risk: n={risk['n']}, numerics-fail={risk['numerics']}, "
+            f"compile-fail={risk['compile']}, cuda-error={risk['cuda']}{adjx}"
+        )
+
+    # ------------------------------------------------------------------
     # Strategy document format / LLM proposals
     # ------------------------------------------------------------------
     @classmethod
     def split_strategy_document(cls, doc: str) -> Tuple[str, str]:
-        """Split a strategy document into (selection excerpt, generation excerpt).
+        """Split a strategy/combination document into selection/generation parts.
 
-        Canonical format::
+        Canonical strategy format (company sample)::
 
             # <name>
             ## Overview
-            ## Principle                (optional)
+            ## Principle
             ## Applicable Scenarios
             ## Implementation Notes
             ## Code Example
             ## Caveats
-            ## References               (optional)
+            ## Runtime Pitfalls
+            ## References
 
-        Selection gets everything before the implementation section; generation
-        gets the implementation section and everything after it.
+        Canonical combination format::
+
+            # <name>
+            ## Overview
+            ## Principle
+            ## Applicable Scenarios
+            ## Code Example
+            ## References
+
+        Selection gets everything before the implementation section;
+        generation gets the implementation section and everything after it.
+        The implementation heading set is shared by both formats.
         """
         if not doc.strip():
             return "", ""
@@ -244,6 +477,9 @@ class OptimizationDatabase:
         for opt in opts:
             name = opt["technique"]
             lines.append(f"  - {name}: {opt['description']}")
+            risk = self._render_risk_line(name, self.strategy_risks)
+            if risk:
+                lines.append(risk)
             doc = self.get_strategy_document(name)
             if not doc:
                 continue
@@ -258,6 +494,9 @@ class OptimizationDatabase:
         lines = []
         for name, doc in self.combinations.items():
             lines.append(f"  - {name}: {self._combination_summary(name)}")
+            risk = self._render_risk_line(name, self.combination_risks)
+            if risk:
+                lines.append(risk)
             selection_part, _ = self.split_strategy_document(doc)
             if selection_part:
                 lines.append("    Selection excerpt:")
@@ -383,12 +622,17 @@ NCU PROFILE (top kernel):
 ```
 """
 
+        priors_section = (
+            self._render_bottleneck_priors() if route != "launcher" else ""
+        )
+        priors_section = f"\n{priors_section}\n" if priors_section else ""
+
         prompt = f"""
 {role}
 
 MEASURED EVIDENCE:
 {diagnosis_hint or "- (not provided)"}
-{ncu_section}
+{ncu_section}{priors_section}
 CURRENT KERNEL CODE:
 ```cuda
 {code}
@@ -535,6 +779,10 @@ SELECTED_BOTTLENECK: <bottleneck name>
             if ncu_log.strip()
             else ""
         )
+        synergy_section = self._render_synergy(bottleneck)
+        synergy_section = f"\n{synergy_section}\n" if synergy_section else ""
+        position_guidance = self._render_position_guidance()
+        position_section = f"\n{position_guidance}\n" if position_guidance else ""
 
         prompt = f"""
 You are choosing ONE optimization strategy for a CUDA operator. The diagnosis
@@ -548,6 +796,7 @@ DIAGNOSIS:
 
 MEASURED EVIDENCE:
 {diagnosis_hint or "- (not provided)"}
+{synergy_section}{position_section}
 {ncu_section}
 CURRENT KERNEL CODE:
 ```cuda
@@ -775,34 +1024,42 @@ SELECTED_OPTIMIZATION: <technique name or combined strategy name>
         ]
 
     def _render_bottleneck_menu(self, names: List[str]) -> str:
-        """Render categories grouped by their diagnosis method."""
-        groups = {
-            "code": [],
-            "code+ncu": [],
-            "ncu": [],
-        }
+        """Render categories grouped by their diagnosis method.
+
+        The groups are collected from the JSON entries themselves; no
+        category name or diagnosis-method value is hardcoded. Unknown future
+        methods get their own group with a generic heading.
+        """
+        groups: Dict[str, List[str]] = {}
         for name in names:
             method = self.bottlenecks[name].get("diagnosis_method", "ncu")
-            if method not in groups:
-                method = "ncu"
-            groups[method].append(name)
+            groups.setdefault(method, []).append(name)
 
-        sections = []
-        if groups.get("code"):
-            sections.append(
+        headings = {
+            "code": (
                 "CODE-REVIEW CATEGORIES (decide from the source; NCU is not "
-                "required):\n" + self._render_bottlenecks(groups["code"])
-            )
-        if groups.get("code+ncu"):
-            sections.append(
+                "required):"
+            ),
+            "code+ncu": (
                 "CODE + NCU CATEGORIES (cite the source pattern and the "
-                "specific NCU metric):\n" + self._render_bottlenecks(groups["code+ncu"])
-            )
-        if groups.get("ncu"):
-            sections.append(
+                "specific NCU metric):"
+            ),
+            "ncu": (
                 "NCU-REQUIRED CATEGORIES (quote the specific metrics; do not "
                 "select these when the NCU profile is empty or does not show "
-                "them):\n" + self._render_bottlenecks(groups["ncu"])
+                "them):"
+            ),
+        }
+        order = [m for m in ("code", "code+ncu", "ncu") if m in groups]
+        order += sorted(m for m in groups if m not in headings)
+
+        sections = []
+        for method in order:
+            heading = headings.get(
+                method, f"{method.upper()} CATEGORIES (method: {method}):"
+            )
+            sections.append(
+                heading + "\n" + self._render_bottlenecks(groups[method])
             )
         return "\n\n".join(sections)
 
