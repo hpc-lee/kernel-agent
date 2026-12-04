@@ -35,7 +35,7 @@ from .errors import (
 )
 from .execution import KernelEvaluator, extract_error_report
 from .profiling import KernelProfiler
-from .utils import extract_code_from_response, llm_request_retry
+from .llm import extract_code_from_response, llm_request_retry
 
 # Repair budget, hard-coded and shared by initialization and every iteration step.
 MAX_FIX_ATTEMPTS = 10

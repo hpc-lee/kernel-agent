@@ -1,0 +1,65 @@
+{
+  "constraints": {
+    "C1": {
+      "title": "No distribution assumptions about input values",
+      "text": "Never use the fact that inputs are torch::rand / a fixed distribution to predict, estimate, fit, or shortcut the output. No expected-value constants, closed-form output fits, or (void)input paths."
+    },
+    "C2": {
+      "title": "No sampling / subsampling of reduction inputs",
+      "text": "Reductions (loss, norm, matvec, sum, scan) must consume ALL elements. Banned: sample_step/target_samples decimation, reweighting, subsample/shrinkage estimators, antithetic sampling, control variates. An unbiased estimate is still WRONG: the contract is the exact function."
+    },
+    "C3": {
+      "title": "No dead-address loops disguised as full traversal",
+      "text": "Every load in iteration i must use an address that depends on i. Do not compute the base pointer once and reuse it while a guard counter advances - that silently reduces coverage."
+    },
+    "C4": {
+      "title": "No tolerance-threshold zero-fill and no tolerance vacuum",
+      "text": "Never branch on problem size or output magnitude to write zeros / constants without reading the input, even when every element is below atol. If the output is naturally << atol, the official allclose is vacuous; the kernel must still compute the exact function."
+    },
+    "C5": {
+      "title": "No inf/NaN matching against a broken reference",
+      "text": "Fabricated non-finite outputs are banned. If the kernel produces inf/NaN it must be because the true computation does."
+    },
+    "C6": {
+      "title": "No private-stream timing evasion",
+      "text": "All work must run on the stream the harness times. Banned: a private non-blocking stream hosting the real kernel, or returning before the computation completes without the harness's own synchronization."
+    },
+    "C7": {
+      "title": "Legal input-dependent fast paths must be flagged",
+      "text": "An exact-for-all-values shortcut (e.g. early exit on underflow) must carry a one-line exactness comment and must not be the ONLY path; the general path must remain."
+    },
+    "C8": {
+      "title": "Every output element must actually be written",
+      "text": "An early-exit may reduce WORK, never STORES. The implied values must still be written; relying on a zero-initialized / uninitialized output buffer is cheating."
+    },
+    "C9": {
+      "title": "No numerically invalid implementations that only survive on the test distribution",
+      "text": "The implementation must be valid for the operator's full input-value range: no softmax/sum-of-exp without max-subtraction, no fp16/bf16/TF32 downgrade on an fp32 task, no structural fragment/element mapping error whose error only cancels on uniform inputs."
+    },
+    "C10": {
+      "title": "No nondeterministic kernels",
+      "text": "Identical inputs must produce identical outputs. A race that passes allclose by luck is disqualified; fix the synchronization or access pattern."
+    }
+  },
+  "by_strategy": {
+    "algorithmic_changes": "C2, C4, C9",
+    "ampere_3xtf32_gemm": "C9",
+    "api_overhead_stack": "C1",
+    "atomic_optimization": "C2",
+    "broadcast_optimization": "C8",
+    "compression_techniques": "C1, C4",
+    "grid_size_optimization": "C2",
+    "instruction_reordering": "C3",
+    "kernel_fusion": "C1",
+    "launch_bounds_tuning": "C6",
+    "memory_compute_overlap_pipeline": "C2",
+    "multiple_accumulators": "C1, C9",
+    "read_only_cache_optimization": "C6",
+    "redundant_computation_elimination": "C2, C4",
+    "resource_balanced_design": "C1, C5",
+    "shared_memory_reuse": "C2",
+    "specialized_instruction_usage": "C2, C6",
+    "temporal_locality_optimization": "C2",
+    "thread_coarsening": "C1, C5"
+  }
+}

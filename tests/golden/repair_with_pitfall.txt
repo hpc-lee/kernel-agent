@@ -1,0 +1,49 @@
+ROLE:
+You are an expert CUDA kernel optimization engineer. A kernel you are working on needs a correction — this is a normal part of the iterative optimization process. Everything you need to produce the corrected version is provided below.
+
+ERROR TYPE:
+COMPILATION ERROR (repair attempt 1/10)
+
+ERROR REPORT:
+```
+error: expression must have a constant value
+```
+
+EXECUTION HARNESS / CONTRACT:
+This is the fixed test side; DO NOT modify it. It defines the input precision, the real dimensions, the launch_gpu_implementation entry signature (argument count/types/order) and the numerical verification:
+```cpp
+void launch_gpu_implementation(float* x, int n);
+
+```
+
+CURRENT KERNEL IMPLEMENTATION:
+```cuda
+extern "C" void launch_gpu_implementation(float* x, int n) {}
+
+```
+
+TARGET GPU:
+```
+A40 / sm_86
+```
+
+REPAIR CONTRACT:
+Your job is to fix the defect ONLY:
+- Do NOT rewrite, restructure, or 'improve' the implementation.
+- Do NOT revert optimizations to a simpler, unoptimized version just to make it compile or pass.
+- Do NOT change WHAT the kernel computes to clear a numerics error: the output must stay the exact function of the input values for arbitrary values. Banned shortcuts that can still pass the accuracy check: expected-value constants, sampling/subsampling of reduction inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work to a private stream outside the timed window. Fix the real defect instead.
+- Change the minimum necessary to clear the error and pass validation. The rest of the code is presumed correct — leave it byte-for-byte identical where it is not implicated in the error.
+- Budget your analysis: reason about the code directly, settle on the most probable defect, fix it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate every alternative hypothesis. Keep the thinking short so the full corrected code fits the output limit.
+
+DEFECT GUIDANCE:
+Fix only the concrete error lines.
+
+RELEVANT CODE PITFALLS:
+RELEVANT CODE PITFALLS (matched from the error report):
+Pitfall 1 - Variable-length arrays in __shared__ memory
+  Observed error: error: expression must have a constant value / a variable length array cannot have static storage duration
+  Wrong: __shared__ float sA[M_TILE][K_pad] where K_pad is computed from a kernel argument (const int from runtime is NOT a constant expression).
+  Correct: Use constexpr/#define/template tile sizes, or extern __shared__ with the byte size passed at launch.
+
+RESPONSE FORMAT:
+Respond with ONLY the corrected, complete init.cu code in one ```cuda code block — nothing else, no explanations. Keep comments minimal: at most one short line per non-obvious algorithm point; no file headers, no banner lines.

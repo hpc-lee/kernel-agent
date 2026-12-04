@@ -1,0 +1,751 @@
+"""Prompt construction for the five single-shape requests.
+
+Every builder returns a ``Prompt`` with named sections. The injection table
+below is the structural contract: generation never receives pitfalls;
+repair never receives strategy text, diagnosis, NCU, history, or anti-cheat
+constraints. Menus are rendered here, not in the knowledge layer.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from .knowledge import (
+    Bottleneck,
+    CombinationDoc,
+    KnowledgeBase,
+    Route,
+    StrategyDoc,
+    SynergyRow,
+)
+
+__all__ = [
+    "PromptSection",
+    "Prompt",
+    "InjectionPolicy",
+    "POLICIES",
+    "build_bottleneck_prompt",
+    "build_launcher_prompt",
+    "build_technique_prompt",
+    "build_generation_prompt",
+    "build_repair_prompt",
+    "build_reformat_prompt",
+    "render_bottleneck_menu",
+    "render_strategy_menu",
+    "render_combination_menu",
+    "render_synergy",
+    "render_position_guidance",
+    "render_bind_priors",
+]
+
+
+@dataclass(frozen=True)
+class PromptSection:
+    name: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Prompt:
+    name: str
+    sections: tuple[PromptSection, ...]
+    text: str
+    char_count: int
+
+
+@dataclass(frozen=True)
+class InjectionPolicy:
+    strategy: Literal["none", "selection", "generation"]
+    include_ncu: bool
+    include_history: bool
+    include_cheating: bool
+    include_pitfalls: bool
+    include_repair_contract: bool
+
+
+POLICIES = {
+    "bottleneck_kernel": InjectionPolicy(
+        "none", True, True, False, False, False
+    ),
+    "bottleneck_launcher": InjectionPolicy(
+        "none", False, True, False, False, False
+    ),
+    "technique": InjectionPolicy("selection", True, True, False, False, False),
+    "generation": InjectionPolicy("generation", True, False, True, False, False),
+    "repair": InjectionPolicy("none", False, False, False, True, True),
+    "reformat": InjectionPolicy("none", False, False, False, False, False),
+}
+
+
+def _section(name: str, text: str) -> PromptSection | None:
+    text = (text or "").strip()
+    return PromptSection(name, text) if text else None
+
+
+def _make_prompt(name: str, sections) -> Prompt:
+    kept = tuple(section for section in sections if section is not None)
+    text = "\n\n".join(f"{section.name}:\n{section.text}" for section in kept)
+    return Prompt(name=name, sections=kept, text=text, char_count=len(text))
+
+
+def _indent(text: str, spaces: int = 6) -> str:
+    prefix = " " * spaces
+    return "\n".join(prefix + line if line.strip() else line for line in text.splitlines())
+
+
+def _history_text(history) -> str:
+    if not history:
+        return ""
+    if isinstance(history, str):
+        return history.strip()
+    return "\n".join(f"- {item}" for item in history)
+
+
+# ---------------------------------------------------------------------------
+# Menu and measured-stat rendering
+# ---------------------------------------------------------------------------
+_DIAGNOSIS_HEADINGS = {
+    "code": (
+        "CODE-REVIEW CATEGORIES (decide from the source; NCU is not required):"
+    ),
+    "code+ncu": (
+        "CODE + NCU CATEGORIES (cite the source pattern and the specific NCU "
+        "metric):"
+    ),
+    "ncu": (
+        "NCU-REQUIRED CATEGORIES (quote the specific metrics; do not select "
+        "these when the NCU profile is empty or does not show them):"
+    ),
+}
+
+
+def _render_bottleneck_lines(bottlenecks) -> list[str]:
+    lines = []
+    for bottleneck in bottlenecks:
+        lines.append(f"- {bottleneck.name}: {bottleneck.definition}")
+        if bottleneck.profiler_signals:
+            lines.append(
+                "  profiler signals / code evidence: "
+                f"{bottleneck.profiler_signals}"
+            )
+    return lines
+
+
+def render_bottleneck_menu(kb: KnowledgeBase, route: Route | str) -> str:
+    route = Route(route)
+    bottlenecks = kb.bottlenecks_for_route(route)
+    if route == Route.LAUNCHER:
+        lines = [
+            "LAUNCHER-SIDE CATEGORIES (host-side call path; NCU is not used):"
+        ]
+        lines.extend(_render_bottleneck_lines(bottlenecks))
+        return "\n".join(lines)
+
+    groups: dict[str, list[Bottleneck]] = {}
+    for bottleneck in bottlenecks:
+        groups.setdefault(bottleneck.diagnosis_method, []).append(bottleneck)
+    order = [m for m in ("code", "code+ncu", "ncu") if m in groups]
+    order += sorted(m for m in groups if m not in _DIAGNOSIS_HEADINGS)
+    sections = []
+    for method in order:
+        heading = _DIAGNOSIS_HEADINGS.get(
+            method, f"{method.upper()} CATEGORIES (method: {method}):"
+        )
+        sections.append(
+            heading + "\n" + "\n".join(_render_bottleneck_lines(groups[method]))
+        )
+    return "\n\n".join(sections)
+
+
+def render_risk_line(risk) -> str:
+    if not risk:
+        return ""
+    adjx = f", adjx={risk.adjx}" if risk.adjx not in ("", "—") else ""
+    return (
+        f"    measured risk: n={risk.n}, numerics-fail={risk.numerics}, "
+        f"compile-fail={risk.compile}, cuda-error={risk.cuda}{adjx}"
+    )
+
+
+def render_strategy_menu(
+    kb: KnowledgeBase,
+    bottleneck: str,
+    combinations: tuple[CombinationDoc, ...] = (),
+) -> str:
+    lines = []
+    seen = set()
+    for technique in kb.techniques_for(bottleneck):
+        if technique.name in seen:
+            continue
+        seen.add(technique.name)
+        lines.append(f"  - {technique.name}: {technique.description}")
+        risk_line = render_risk_line(kb.risk(technique.name))
+        if risk_line:
+            lines.append(risk_line)
+        doc = kb.strategy_doc(technique.name)
+        if doc and doc.selection_excerpt:
+            lines.append("    Selection excerpt:")
+            lines.append(_indent(doc.selection_excerpt))
+    for combination in combinations:
+        lines.append(
+            f"  - {combination.name}: "
+            f"{' -> '.join(combination.members)}"
+        )
+        risk_line = render_risk_line(combination.risk)
+        if risk_line:
+            lines.append(risk_line)
+        if combination.selection_excerpt:
+            lines.append("    Selection excerpt:")
+            lines.append(_indent(combination.selection_excerpt))
+    return "\n".join(lines)
+
+
+def render_combination_menu(kb: KnowledgeBase) -> str:
+    lines = []
+    for combination in kb.all_combinations():
+        lines.append(
+            f"  - {combination.name}: "
+            f"{' -> '.join(combination.members)}"
+        )
+        risk_line = render_risk_line(combination.risk)
+        if risk_line:
+            lines.append(risk_line)
+        if combination.selection_excerpt:
+            lines.append("    Selection excerpt:")
+            lines.append(_indent(combination.selection_excerpt))
+    return "\n".join(lines)
+
+
+def _raw_value(raw: str) -> float:
+    try:
+        return float(str(raw).rstrip("x"))
+    except ValueError:
+        return 0.0
+
+
+def render_synergy(kb: KnowledgeBase, bottleneck: str) -> str:
+    rows = kb.synergy_for(bottleneck)
+    if not rows:
+        return ""
+    lines = [
+        "MEASURED (bottleneck x technique) PRIORS (adjx > 1.00 beats the "
+        "same-position baseline; EV = expected excess gain per selection):"
+    ]
+    for row in rows:
+        tag = ""
+        if row.adjx_value >= 1.02:
+            tag = " [TRUE LEVER]"
+        elif row.adjx_value < 1.0 and _raw_value(row.raw) > 1.05:
+            tag = " [POSITION TRAP: raw gain looks better than adjusted]"
+        lines.append(
+            f"- {row.technique}: n={row.n}, commit={row.commit}, "
+            f"adjx={row.adjx}, log-share={row.log_share}, EV={row.ev}{tag}"
+        )
+    return "\n".join(lines)
+
+
+def render_position_guidance(kb: KnowledgeBase) -> str:
+    rows = kb.position_rows()
+    if not rows:
+        return ""
+    levers = sorted(
+        (row for row in rows if row.adjx_value >= 1.02),
+        key=lambda row: row.adjx_value,
+        reverse=True,
+    )[:8]
+    traps = sorted(
+        (
+            row
+            for row in rows
+            if row.adjx_value < 1.0 and _raw_value(row.raw) > 1.05
+        ),
+        key=lambda row: row.adjx_value,
+    )[:6]
+    lines = [
+        "POSITION GUIDANCE (measured): the same technique can gain or lose "
+        "depending on when it is applied. Prefer true levers (adjx >= 1.02); "
+        "treat raw-gain/negative-adjx pairs as position traps."
+    ]
+    if levers:
+        lines.append(
+            "True levers: "
+            + "; ".join(
+                f"{row.bottleneck} x {row.technique} (adjx {row.adjx}, EV {row.ev})"
+                for row in levers
+            )
+        )
+    if traps:
+        lines.append(
+            "Position traps (raw gain > 1.05x but adjx < 1.00; do NOT pick "
+            "them early): "
+            + "; ".join(
+                f"{row.bottleneck} x {row.technique} (raw {row.raw}, adjx {row.adjx})"
+                for row in traps
+            )
+        )
+    return "\n".join(lines)
+
+
+def render_bind_priors(kb: KnowledgeBase) -> str:
+    rules = kb.bind_rules()
+    type_priors = kb.type_priors()
+    if not (rules or type_priors):
+        return ""
+    parts = [
+        "HISTORICAL STATISTICS ANCHOR (company backtest, advisory): strong "
+        "signatures BIND the choice inside their validated regions; outside "
+        "them these rules only rank candidates."
+    ]
+    if rules:
+        parts.append(
+            "BIND RULES:\n"
+            + "\n".join(
+                f"- {rule.rule}: IF {rule.threshold} THEN {rule.verdict} "
+                f"(validated recall {rule.recall}; {rule.evidence})"
+                for rule in rules
+            )
+        )
+    if type_priors:
+        parts.append(
+            "OPERATOR-TYPE DIAGNOSIS MIX (reference only; the NCU metrics "
+            "already carry most of this signal):\n" + type_priors
+        )
+    return "\n\n".join(parts)
+
+
+def _test_harness_text(driver_code: str) -> str:
+    return (
+        "TEST HARNESS (driver.cpp — the exact calling convention, input "
+        "shapes and data types your kernel must satisfy):\n"
+        f"```cpp\n{driver_code}\n```"
+    )
+
+
+def _kernel_text(code: str, title: str = "CURRENT KERNEL (complete file)") -> str:
+    return f"{title}:\n```cuda\n{code}\n```"
+
+
+def build_bottleneck_prompt(
+    kb: KnowledgeBase,
+    *,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    ncu_summary: str = "",
+    evidence: str = "",
+    history="",
+) -> Prompt:
+    """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU)."""
+    history_text = _history_text(history)
+    sections = [
+        _section(
+            "ROLE",
+            "You are a GPU performance analyst diagnosing a KERNEL bottleneck. "
+            "The kernel dominates end-to-end time; a detailed NCU profile of "
+            "the most time-consuming kernel is provided when available.",
+        ),
+        _section(
+            "STEP 1 — READ THE CODE FIRST",
+            "Before trusting any metric, look for high-level inefficiency, "
+            "instruction-mix problems, and thread divergence in the source. "
+            "If the code itself explains the cost (work that need not exist, "
+            "an obviously wrong instruction mix, a divergent hot path), "
+            "diagnose from the code and cite the exact pattern.",
+        ),
+        _section(
+            "STEP 2 — IF THE CODE IS CLEAN, DIAGNOSE WITH NCU",
+            "If the source is clean, use the NCU metrics below. Identify the "
+            "dominant stall or saturation signal that explains the measured "
+            "kernel time. Do not choose an NCU-required category when the "
+            "profile is empty or does not show its metrics.",
+        ),
+        _section(
+            "OPERATOR TYPE",
+            "Classify the operator as exactly one of: gemm, conv, elementwise, "
+            "reduction, scan, transpose, other. The type selects the relevant "
+            "historical priors; state it in OPERATOR_TYPE.",
+        ),
+        _section("MEASURED EVIDENCE", evidence),
+        _section(
+            "NCU PROFILE",
+            f"```\n{ncu_summary}\n```" if ncu_summary else "",
+        ),
+        _section("HISTORICAL STATISTICS ANCHOR", render_bind_priors(kb)),
+        _section("CURRENT KERNEL CODE", _kernel_text(code)),
+        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
+        _section("HISTORY", history_text),
+        _section(
+            "TARGET GPU",
+            f"```\n{gpu_info}\n```" if gpu_info else "",
+        ),
+        _section(
+            "AVAILABLE BOTTLENECK CATEGORIES",
+            render_bottleneck_menu(kb, Route.KERNEL),
+        ),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "OPERATOR_TYPE: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
+            "SELECTED_BOTTLENECK: <exact name from the menu>\n"
+            "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
+            "KERNEL_OPTIMAL: <true|false>",
+        ),
+    ]
+    return _make_prompt("bottleneck_kernel", sections)
+
+
+def build_launcher_prompt(
+    kb: KnowledgeBase,
+    *,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    evidence: str = "",
+    history="",
+) -> Prompt:
+    """Launcher-route diagnosis: measured split + host code, no NCU."""
+    history_text = _history_text(history)
+    launcher = {b.name: b for b in kb.bottlenecks_for_route(Route.LAUNCHER)}
+    category_a = launcher.get("transfer_bandwidth_limited")
+    category_b = launcher.get("api_overhead_dominant")
+    sections = [
+        _section(
+            "ROLE",
+            "You are a GPU performance analyst diagnosing HOST-SIDE overhead. "
+            "The kernel accounts for a small share of end-to-end time, so the "
+            "optimization target is the launcher / host call path, not the "
+            "kernel. NCU is not used for this route.",
+        ),
+        _section(
+            "MEASURED TIME SPLIT",
+            evidence or "- (measured split not provided)",
+        ),
+        _section(
+            "CATEGORY A — TRANSFER_BANDWIDTH_LIMITED",
+            "\n".join(_render_bottleneck_lines([category_a]))
+            if category_a
+            else "- transfer_bandwidth_limited: host/device transfer is the "
+            "dominant non-kernel cost.",
+        ),
+        _section(
+            "CATEGORY B — API_OVERHEAD_DOMINANT",
+            "\n".join(_render_bottleneck_lines([category_b]))
+            if category_b
+            else "- api_overhead_dominant: launch/API/setup overhead is the "
+            "dominant non-kernel cost.",
+        ),
+        _section(
+            "LAUNCHER CODE",
+            "The host-side launch path lives in this file; inspect the body "
+            "of launch_gpu_implementation and its setup:\n"
+            f"```cuda\n{code}\n```",
+        ),
+        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
+        _section("HISTORY", history_text),
+        _section(
+            "TARGET GPU",
+            f"```\n{gpu_info}\n```" if gpu_info else "",
+        ),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "BOTTLENECK: <transfer_bandwidth_limited|api_overhead_dominant>\n"
+            "OPERATOR: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
+            "REASON: <2-4 sentences citing the measured split and host code>",
+        ),
+    ]
+    return _make_prompt("bottleneck_launcher", sections)
+
+
+def build_technique_prompt(
+    kb: KnowledgeBase,
+    *,
+    bottleneck: str,
+    operator_type: str,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    ncu_summary: str = "",
+    evidence: str = "",
+    history="",
+    include_combinations: bool = True,
+) -> Prompt:
+    """Strategy selection within one diagnosed bottleneck."""
+    info = kb.bottleneck(bottleneck)
+    history_text = _history_text(history)
+    combinations = kb.all_combinations() if include_combinations else []
+    sections = [
+        _section(
+            "ROLE",
+            "You are choosing ONE optimization strategy for a CUDA operator. "
+            "The diagnosis has already been made; pick the single most "
+            "promising entry from the strategy menu.",
+        ),
+        _section(
+            "BOTTLENECK",
+            f"- Bottleneck: {info.name}\n"
+            f"- Definition: {info.definition}\n"
+            f"- Route: kernel\n"
+            f"- Operator type: {operator_type or 'unknown'}",
+        ),
+        _section(
+            "NEVER-TRIED PREFERENCE",
+            "A strategy not yet tried on this kernel has a higher success rate "
+            "than retrying a failed one. Prefer an untried entry unless the "
+            "code has changed in a way that removes the previous failure cause.",
+        ),
+        _section("MEASURED EVIDENCE", evidence),
+        _section(
+            "NCU PROFILE",
+            f"```\n{ncu_summary}\n```" if ncu_summary else "",
+        ),
+        _section("CURRENT KERNEL CODE", _kernel_text(code)),
+        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
+        _section("HISTORY", history_text),
+        _section(
+            "TARGET GPU",
+            f"```\n{gpu_info}\n```" if gpu_info else "",
+        ),
+        _section(
+            "MEASURED SYNERGY",
+            render_synergy(kb, bottleneck),
+        ),
+        _section(
+            "POSITION GUIDANCE",
+            render_position_guidance(kb),
+        ),
+        _section(
+            "AVAILABLE OPTIMIZATIONS",
+            "Strategies that target this bottleneck:\n"
+            + render_strategy_menu(kb, bottleneck),
+        ),
+        _section(
+            "COMBINED OPTIMIZATIONS",
+            (
+                "Multi-technique recipes, equal candidates:\n"
+                + render_combination_menu(kb)
+            )
+            if combinations
+            else "",
+        ),
+        _section(
+            "PICK ONLY FROM MENUS",
+            "Pick exactly ONE entry from the menus above (a single technique "
+            "or a combined recipe). Match the entry's applicability conditions "
+            "to the measured evidence and code. Cross-bottleneck strategies "
+            "are valid when their applicability conditions match. Return the "
+            "name exactly as listed.\n\n"
+            "If none of the listed strategies is suitable, propose a new one:\n"
+            "PROPOSED_STRATEGY: <short snake_case name>\n"
+            "PROPOSED_STRATEGY_DESCRIPTION: <self-contained: principle, "
+            "applicability, implementation steps, code sketch, pitfalls>",
+        ),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "SELECTED_OPTIMIZATION: <technique name or combined strategy name>\n"
+            "REASON: <2-4 sentences tying the choice to the evidence>",
+        ),
+    ]
+    return _make_prompt("technique", sections)
+
+
+def build_generation_prompt(
+    kb: KnowledgeBase,
+    *,
+    bottleneck: str,
+    route: str,
+    evidence: str,
+    technique_name: str,
+    generation_excerpt: str,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    ncu_summary: str = "",
+    precision_note: str = "",
+) -> Prompt:
+    """Generate one candidate. Anti-cheat history is injected here only."""
+    cheating = kb.match_cheating(technique_name)
+    sections = [
+        _section(
+            "ROLE",
+            "You are an expert CUDA optimization engineer. Apply exactly the "
+            "following optimization strategy to the current kernel. The "
+            "diagnosis and measured evidence tell you what to optimize; the "
+            "strategy document tells you how.",
+        ),
+        _section(
+            "DIAGNOSIS",
+            f"- Bottleneck: {bottleneck}\n"
+            f"- Route: {route}\n\n"
+            f"MEASURED EVIDENCE:\n{evidence or '- (not provided)'}",
+        ),
+        _section(
+            "APPLY THIS TECHNIQUE",
+            f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
+        ),
+        _section(
+            "EXAMPLE WARNING",
+            "Any code example inside the technique document is a WHOLE-KERNEL "
+            "illustration for context only — adapt only the technique's idea "
+            "to this file; do not copy example scaffolding (entry functions, "
+            "harness setup) into the file.",
+        ),
+        _section(
+            "PARAMETERIZE FOR THIS OPERATOR",
+            "Choose block size, tile depth, unroll factor and launch geometry "
+            "for THIS operator's dimensions and precision, not for a generic "
+            "example.",
+        ),
+        _section(
+            "NCU PROFILE",
+            f"```\n{ncu_summary}\n```" if ncu_summary else "",
+        ),
+        _section("CURRENT KERNEL", _kernel_text(code)),
+        _section("TEST HARNESS", _test_harness_text(driver_code)),
+        _section(
+            "TARGET GPU",
+            f"```\n{gpu_info}\n```" if gpu_info else "",
+        ),
+        _section("INPUT PRECISION", precision_note),
+        _section(
+            "CODE CONTRACT",
+            "HARD CONSTRAINTS:\n"
+            "- Keep the exact launch_gpu_implementation signature and "
+            "parameter types.\n"
+            "- Return the COMPLETE kernel file in one ```cuda code block, no "
+            "extra text.\n"
+            "- Do not modify the driver or the test harness.\n"
+            "- Preserve fp32 semantics; do not trade correctness for speed "
+            "beyond the 1e-2 tolerance.\n"
+            "- Apply only changes motivated by the strategy and measured "
+            "evidence; keep unrelated code intact.\n"
+            "- Put kernel, __device__ and template definitions at file scope, "
+            "outside launch_gpu_implementation.",
+        ),
+        _section("ANTI-CHEAT", cheating),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond with ONLY one complete ```cuda code block — nothing else, "
+            "no explanations.",
+        ),
+    ]
+    return _make_prompt("generation", sections)
+
+
+def build_repair_prompt(
+    *,
+    error_type: str,
+    error_report: str,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    attempt: int,
+    defect_guidance: str,
+    pitfalls: str = "",
+    max_attempts: int = 10,
+) -> Prompt:
+    """Repair one failing candidate.
+
+    The signature deliberately has no strategy, bottleneck, NCU, history, or
+    anti-cheat parameter: those cannot leak into the repair prompt.
+    """
+    repair_contract = (
+        "Your job is to fix the defect ONLY:\n"
+        "- Do NOT rewrite, restructure, or 'improve' the implementation.\n"
+        "- Do NOT revert optimizations to a simpler, unoptimized version just "
+        "to make it compile or pass.\n"
+        "- Do NOT change WHAT the kernel computes to clear a numerics error: "
+        "the output must stay the exact function of the input values for "
+        "arbitrary values. Banned shortcuts that can still pass the accuracy "
+        "check: expected-value constants, sampling/subsampling of reduction "
+        "inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work "
+        "to a private stream outside the timed window. Fix the real defect "
+        "instead.\n"
+        "- Change the minimum necessary to clear the error and pass "
+        "validation. The rest of the code is presumed correct — leave it "
+        "byte-for-byte identical where it is not implicated in the error.\n"
+        "- Budget your analysis: reason about the code directly, settle on the "
+        "most probable defect, fix it, and answer. Do NOT hand-simulate every "
+        "thread/block interleaving or enumerate every alternative hypothesis. "
+        "Keep the thinking short so the full corrected code fits the output "
+        "limit."
+    )
+    sections = [
+        _section(
+            "ROLE",
+            "You are an expert CUDA kernel optimization engineer. A kernel you "
+            "are working on needs a correction — this is a normal part of the "
+            "iterative optimization process. Everything you need to produce "
+            "the corrected version is provided below.",
+        ),
+        _section(
+            "ERROR TYPE",
+            f"{error_type} (repair attempt {attempt}/{max_attempts})",
+        ),
+        _section("ERROR REPORT", f"```\n{error_report}\n```"),
+        _section(
+            "EXECUTION HARNESS / CONTRACT",
+            "This is the fixed test side; DO NOT modify it. It defines the "
+            "input precision, the real dimensions, the "
+            "launch_gpu_implementation entry signature (argument "
+            "count/types/order) and the numerical verification:\n"
+            f"```cpp\n{driver_code}\n```",
+        ),
+        _section(
+            "CURRENT KERNEL IMPLEMENTATION",
+            f"```cuda\n{code}\n```",
+        ),
+        _section(
+            "TARGET GPU",
+            f"```\n{gpu_info}\n```" if gpu_info else "",
+        ),
+        _section("REPAIR CONTRACT", repair_contract),
+        _section("DEFECT GUIDANCE", defect_guidance),
+        _section("RELEVANT CODE PITFALLS", pitfalls),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond with ONLY the corrected, complete init.cu code in one "
+            "```cuda code block — nothing else, no explanations. Keep comments "
+            "minimal: at most one short line per non-obvious algorithm point; "
+            "no file headers, no banner lines.",
+        ),
+    ]
+    return _make_prompt("repair", sections)
+
+
+def build_reformat_prompt(
+    *,
+    code: str,
+    reason: str = "missing_code_block",
+) -> Prompt:
+    """Ask for a complete code block again; this is not a repair attempt."""
+    if reason == "truncated":
+        intro = (
+            "RESPONSE FORMAT RETRY: Your previous reply was CUT OFF by the "
+            "output-length limit before it finished. Nothing was compiled or "
+            "validated — there is NO new error to fix. Regenerate the "
+            "COMPLETE kernel code from the current kernel below. Keep your "
+            "reasoning short so the full code fits."
+        )
+    else:
+        intro = (
+            "RESPONSE FORMAT RETRY: Your previous reply did not contain the "
+            "kernel code in a ```cuda code block. Nothing was compiled or "
+            "validated — there is NO new error to fix. Regenerate the "
+            "COMPLETE kernel code from the current kernel below."
+        )
+    sections = [
+        _section("ROLE", intro),
+        _section("CURRENT KERNEL", _kernel_text(code)),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond with ONLY the COMPLETE kernel code in one ```cuda code "
+            "block — nothing else, no explanations. The kernel entry signature "
+            "must match the test harness byte-for-byte.",
+        ),
+    ]
+    return _make_prompt("reformat", sections)
+
+
+

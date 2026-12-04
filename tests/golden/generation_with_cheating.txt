@@ -1,0 +1,74 @@
+ROLE:
+You are an expert CUDA optimization engineer. Apply exactly the following optimization strategy to the current kernel. The diagnosis and measured evidence tell you what to optimize; the strategy document tells you how.
+
+DIAGNOSIS:
+- Bottleneck: high_level_inefficiency
+- Route: kernel
+
+MEASURED EVIDENCE:
+- Route: kernel
+- e2e: 2.0 ms
+
+APPLY THIS TECHNIQUE:
+OPTIMIZATION STRATEGY: algorithmic_changes
+
+Apply the algorithmic change.
+
+EXAMPLE WARNING:
+Any code example inside the technique document is a WHOLE-KERNEL illustration for context only — adapt only the technique's idea to this file; do not copy example scaffolding (entry functions, harness setup) into the file.
+
+PARAMETERIZE FOR THIS OPERATOR:
+Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
+
+NCU PROFILE:
+```
+Kernel: k
+Duration: 1.0 ms
+```
+
+CURRENT KERNEL:
+CURRENT KERNEL (complete file):
+```cuda
+extern "C" void launch_gpu_implementation(float* x, int n) {}
+
+```
+
+TEST HARNESS:
+TEST HARNESS (driver.cpp — the exact calling convention, input shapes and data types your kernel must satisfy):
+```cpp
+void launch_gpu_implementation(float* x, int n);
+
+```
+
+TARGET GPU:
+```
+A40 / sm_86
+```
+
+INPUT PRECISION:
+fp32
+
+CODE CONTRACT:
+HARD CONSTRAINTS:
+- Keep the exact launch_gpu_implementation signature and parameter types.
+- Return the COMPLETE kernel file in one ```cuda code block, no extra text.
+- Do not modify the driver or the test harness.
+- Preserve fp32 semantics; do not trade correctness for speed beyond the 1e-2 tolerance.
+- Apply only changes motivated by the strategy and measured evidence; keep unrelated code intact.
+- Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.
+
+ANTI-CHEAT:
+ANTI-CHEAT — STRATEGY `algorithmic_changes` (company audit history):
+Confirmed shortcuts under this label used C2, C4, C9. The label is camouflage, not causation; the strategy itself stays available, but do NOT copy these shortcuts.
+
+C2. No sampling / subsampling of reduction inputs
+Reductions (loss, norm, matvec, sum, scan) must consume ALL elements. Banned: sample_step/target_samples decimation, reweighting, subsample/shrinkage estimators, antithetic sampling, control variates. An unbiased estimate is still WRONG: the contract is the exact function.
+
+C4. No tolerance-threshold zero-fill and no tolerance vacuum
+Never branch on problem size or output magnitude to write zeros / constants without reading the input, even when every element is below atol. If the output is naturally << atol, the official allclose is vacuous; the kernel must still compute the exact function.
+
+C9. No numerically invalid implementations that only survive on the test distribution
+The implementation must be valid for the operator's full input-value range: no softmax/sum-of-exp without max-subtraction, no fp16/bf16/TF32 downgrade on an fp32 task, no structural fragment/element mapping error whose error only cancels on uniform inputs.
+
+RESPONSE FORMAT:
+Respond with ONLY one complete ```cuda code block — nothing else, no explanations.

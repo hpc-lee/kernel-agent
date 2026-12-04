@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.agents.utils.query import llm_request
+from src.agents.llm import llm_request
 from src.config import config
 
 

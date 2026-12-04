@@ -1,0 +1,110 @@
+import unittest
+
+from src.agents.knowledge import (
+    COMBINATION_SECTIONS,
+    STRATEGY_SECTIONS,
+    KnowledgeBase,
+    Route,
+)
+
+
+class KnowledgeLoadTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def test_counts(self):
+        expected = {
+            "bottlenecks": 19,
+            "optimizations": 147,
+            "unique_techniques": 102,
+            "strategy_docs": 102,
+            "combination_docs": 30,
+            "synergy": 39,
+            "strategy_risks": 85,
+            "combination_risks": 21,
+            "bind_rules": 3,
+            "type_priors": 6,
+            "constraints": 10,
+            "cheat_mappings": 19,
+            "pitfalls": 12,
+        }
+        self.assertEqual(self.kb.stats(), expected)
+
+    def test_strategy_document_shape(self):
+        doc = self.kb.strategy_doc("access_pattern_swizzling")
+        self.assertIsNotNone(doc)
+        self.assertEqual(tuple(doc.sections), STRATEGY_SECTIONS)
+        self.assertTrue(doc.selection_excerpt)
+        self.assertTrue(doc.generation_excerpt)
+        self.assertIn("Implementation Notes", doc.generation_excerpt)
+
+    def test_combination_document_shape(self):
+        combo = self.kb.combination_doc("sm80_gemm_cpasync_multistage")
+        self.assertIsNotNone(combo)
+        self.assertEqual(tuple(combo.sections), COMBINATION_SECTIONS)
+        self.assertIn("cp_async_pipelining", combo.members)
+        self.assertTrue(combo.generation_excerpt)
+
+    def test_routes_and_diagnosis(self):
+        self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
+        self.assertEqual(len(self.kb.bottlenecks_for_route(Route.KERNEL)), 17)
+        self.assertEqual(
+            self.kb.bottleneck("thread_divergence_high").diagnosis_method,
+            "code+ncu",
+        )
+        self.assertEqual(
+            self.kb.bottleneck("instruction_mix_suboptimal").diagnosis_method,
+            "ncu",
+        )
+
+    def test_measured_stats(self):
+        self.assertIsNotNone(self.kb.risk("algorithmic_changes"))
+        self.assertTrue(self.kb.synergy_for("compute_throughput_saturated"))
+        self.assertEqual(len(self.kb.bind_rules()), 3)
+        self.assertTrue(self.kb.type_priors())
+
+
+class MatcherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def test_single_strategy_cheat(self):
+        text = self.kb.match_cheating("algorithmic_changes")
+        self.assertIn("C2.", text)
+        self.assertIn("C4.", text)
+        self.assertIn("C9.", text)
+        self.assertNotIn("C1.", text)
+
+    def test_combination_cheat_union(self):
+        text = self.kb.match_cheating("splitk_reduction")
+        self.assertIn("inherited", text.lower())
+        self.assertIn("not separately audited", text)
+        self.assertIn("C1.", text)
+        self.assertIn("C2.", text)
+        self.assertIn("C9.", text)
+
+    def test_unknown_strategy_cheat_is_empty(self):
+        self.assertEqual(self.kb.match_cheating("not_a_strategy"), "")
+
+    def test_four_pitfall_examples(self):
+        cases = [
+            ("error: expression must have a constant value", "Pitfall 1"),
+            ("CUDA error: misaligned address", "Pitfall 10"),
+            (
+                "error: Arguments mismatch for instruction 'wgmma.mma_async'",
+                "Pitfall 12",
+            ),
+            ("ptxas error: ... uses too much shared data", "Pitfall 9"),
+        ]
+        for error_text, expected in cases:
+            with self.subTest(error_text=error_text):
+                self.assertIn(expected, self.kb.match_pitfall(error_text))
+
+    def test_unknown_pitfall_is_empty(self):
+        self.assertEqual(self.kb.match_pitfall("everything is fine"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

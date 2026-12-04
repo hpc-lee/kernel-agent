@@ -1,21 +1,39 @@
-from copy import deepcopy
-import openai
-import re
-import time
+"""LLM client, retries, and structured-response parsing.
+
+This is the only module that talks to the model service. Business code uses
+the ``ChatModel`` protocol so tests can supply a fake.
+"""
+from __future__ import annotations
+
 import asyncio
 import random
-from loguru import logger
-from dataclasses import dataclass, asdict
+import re
+import time
+from copy import deepcopy
+from dataclasses import asdict, dataclass
+from typing import Protocol, runtime_checkable
 
-from ...config import config
+import openai
+from loguru import logger
+
+from ..config import config
 
 __all__ = [
-    "llm_request_openai",
-    "llm_request",
-    "llm_request_retry",
+    "ChatModel",
+    "OpenAIChatModel",
+    "ParseError",
     "LLMResponse",
-    "to_dict_recursive",
+    "NoResponseError",
+    "llm_request",
+    "llm_request_openai",
+    "llm_request_retry",
     "extract_code_from_response",
+    "parse_field",
+    "parse_block",
+    "parse_code_fence",
+    "parse_operator_type",
+    "parse_optimal",
+    "to_dict_recursive",
 ]
 
 # Per-call LLM timeout. Max-effort thinking with long strategy prompts can
@@ -29,6 +47,33 @@ if config.API_KEY and config.LLM_BASE_URL:
         api_key=config.API_KEY,
         timeout=TIMEOUT,
     )
+
+
+class ParseError(ValueError):
+    """The model response did not contain the required field or code block."""
+
+
+@runtime_checkable
+class ChatModel(Protocol):
+    async def complete(self, prompt: str, *, purpose: str = "") -> str: ...
+
+
+class OpenAIChatModel:
+    """``ChatModel`` backed by the shared OpenAI-compatible client."""
+
+    def __init__(self, model: str | None = None, logger=None, max_retries: int = 3):
+        self.model = model or config.MODEL
+        self.logger = logger
+        self.max_retries = max_retries
+
+    async def complete(self, prompt: str, *, purpose: str = "") -> str:
+        response = await llm_request_retry(
+            [{"role": "user", "content": prompt}],
+            model=self.model,
+            logger=self.logger,
+            max_retries=self.max_retries,
+        )
+        return response.generations[0] if response.generations else ""
 
 
 class NoResponseError(Exception):
@@ -76,7 +121,7 @@ def to_dict_recursive(obj):
 def extract_code_from_response(response_text, tags=("cuda", "cu", "cpp")) -> str | None:
     # First remove any content inside <think></think> tags if they exist
     # to avoid picking up any code content within the reasoning process.
-    cleaned_text = re.sub(r".*?</think>", "", response_text, flags=re.DOTALL)
+    cleaned_text = re.sub(r".*?</think>", "", response_text or "", flags=re.DOTALL)
     # Accept cuda / cu / cpp code fences, in order of preference.
     for tag in tags:
         code_blocks = re.findall(f"```{tag}\n(.*?)```", cleaned_text, re.DOTALL)
@@ -235,3 +280,53 @@ async def llm_request_retry(
         logger.error("Failed to get an LLM response after max retries.")
         raise RuntimeError("Exceeded max retries")
     return response
+
+
+# ---------------------------------------------------------------------------
+# Structured response parsing
+# ---------------------------------------------------------------------------
+def parse_field(text: str, field: str) -> str | None:
+    """Parse a single-line ``<FIELD>: value`` field."""
+    for line in (text or "").splitlines():
+        if line.strip().startswith(field + ":"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+def parse_block(text: str, field: str) -> str | None:
+    """Parse a possibly multi-line ``<FIELD>: value`` block."""
+    lines = (text or "").splitlines()
+    marker = field + ":"
+    for i, line in enumerate(lines):
+        if line.strip().startswith(marker):
+            first = line.split(":", 1)[1].strip()
+            body = [first] if first else []
+            for nxt in lines[i + 1:]:
+                if re.match(r"^[A-Z][A-Z0-9_]*\s*:", nxt.strip()):
+                    break
+                body.append(nxt)
+            value = "\n".join(body).strip()
+            return value or None
+    return None
+
+
+def parse_code_fence(text: str) -> str:
+    """Extract the first cuda/cu/cpp code block, or raise ``ParseError``."""
+    code = extract_code_from_response(text)
+    if code is None:
+        raise ParseError(
+            "The response did not contain a ```cuda/```cu/```cpp code block."
+        )
+    return code
+
+
+def parse_operator_type(text: str) -> str | None:
+    """Parse OPERATOR_TYPE / OPERATOR, normalized to a lowercase token."""
+    value = parse_field(text, "OPERATOR_TYPE") or parse_field(text, "OPERATOR")
+    return value.strip().lower() if value else None
+
+
+def parse_optimal(text: str) -> bool:
+    """Parse KERNEL_OPTIMAL; missing field means not optimal."""
+    value = parse_field(text, "KERNEL_OPTIMAL")
+    return bool(value) and value.strip().lower() in ("true", "yes", "1")

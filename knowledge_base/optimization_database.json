@@ -368,7 +368,7 @@
         "description": "Sort/bucket data by branch outcome or split kernels per branch class so each warp is divergence-free"
       }
     ],
-    "diagnosis_method": "ncu",
+    "diagnosis_method": "code+ncu",
     "route": "kernel"
   },
   "low_occupancy_register_pressure": {
