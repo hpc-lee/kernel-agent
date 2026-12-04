@@ -1,0 +1,565 @@
+"""Measurement, routing, diagnosis, strategy selection, generation, repair."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from . import artifacts
+from .adapters import compile_cu, lint_cu
+from .errors import FeedbackError
+from .execution import (
+    KernelEvaluator,
+    classify_error,
+    extract_error_report,
+    repair_guidance,
+)
+from .knowledge import KnowledgeBase, Route
+from .llm import (
+    ChatModel,
+    ParseError,
+    parse_code_fence,
+    parse_field,
+    parse_optimal,
+    parse_operator_type,
+)
+from .prompts import (
+    build_bottleneck_prompt,
+    build_generation_prompt,
+    build_launcher_prompt,
+    build_reformat_prompt,
+    build_repair_prompt,
+    build_technique_prompt,
+)
+from .profiling import KernelProfiler
+
+__all__ = [
+    "LAUNCHER_ROUTE_SHARE",
+    "MAX_FIX_ATTEMPTS",
+    "Measurement",
+    "Diagnosis",
+    "TechniqueChoice",
+    "Validation",
+    "match_name",
+    "measure_and_route",
+    "diagnose",
+    "choose_technique",
+    "generate",
+    "repair_until_valid",
+]
+
+LAUNCHER_ROUTE_SHARE = 0.20
+MAX_FIX_ATTEMPTS = 10
+
+
+@dataclass
+class Measurement:
+    e2e_ms: float
+    kernel_ms: float
+    non_kernel_ms: float
+    share: float
+    durations: dict
+    top_kernel: Optional[str]
+    route: Route
+    ncu_summary: str
+    probe_ok: bool
+    evidence: str
+
+
+@dataclass
+class Diagnosis:
+    bottleneck: str
+    route: Route
+    reason: str
+    operator_type: Optional[str]
+    evidence: str
+    ncu_summary: str
+    optimal: bool = False
+
+
+@dataclass
+class TechniqueChoice:
+    name: str
+    kind: str
+    reason: str
+    selection_excerpt: str
+    generation_excerpt: str
+
+
+@dataclass
+class Validation:
+    code: str
+    binary_path: Path
+    e2e_ms: float
+    shape_bench: dict
+    attempt: int
+
+
+def _normalize_token(value: str) -> str:
+    return re.sub(r"[\s_\-]+", "", (value or "").lower())
+
+
+def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
+    """Match an LLM-returned name to a canonical candidate name."""
+    if not name:
+        return None
+    name = name.strip().strip("`\"'")
+    if not name:
+        return None
+    variants = [name, _normalize_token(name)]
+    if name.split():
+        variants.append(_normalize_token(name.split()[0].strip(":,;.")))
+    normalized = {_normalize_token(candidate): candidate for candidate in candidates}
+    for variant in variants:
+        if variant in candidates:
+            return variant
+        if variant in normalized:
+            return normalized[variant]
+    return None
+
+
+async def measure_and_route(
+    *,
+    current_code: str,
+    current_e2e: float,
+    folder: Path,
+    driver_path: Path,
+    ncu_driver_path: Optional[Path],
+    gpu_sm: str,
+    profiler: KernelProfiler,
+    logger,
+) -> Measurement:
+    """Step-start duration probe, launcher/kernel routing, top-1 detail."""
+    step_input = artifacts.write_step_input(folder, current_code)
+    profile_driver = ncu_driver_path or driver_path
+    binary_path = await compile_cu(
+        profile_driver,
+        step_input,
+        gpu_sm,
+        timeout=600,
+        job_name=f"{step_input} (step-start)",
+    )
+
+    durations: dict = {}
+    probe_ok = True
+    try:
+        durations = await profiler.profile_kernel_durations(binary_path, step_input)
+    except Exception as exc:
+        probe_ok = False
+        logger.warning(f"NCU duration probe failed: {exc}")
+
+    kernel_ms = sum(durations.values())
+    non_kernel_ms = max(0.0, current_e2e - kernel_ms)
+    share = non_kernel_ms / current_e2e if current_e2e > 0 else 0.0
+
+    top1 = None
+    ncu_summary = ""
+    if not durations:
+        logger.warning(
+            "No kernel durations collected; defaulting to kernel route"
+        )
+        route = Route.KERNEL
+        try:
+            ncu_summary, _ = await profiler.profile_details(
+                binary_path, step_input, kernel_names=None
+            )
+        except Exception as exc:
+            logger.warning(
+                f"Fallback NCU details failed (diagnosing from code only): {exc}"
+            )
+    elif share > LAUNCHER_ROUTE_SHARE:
+        route = Route.LAUNCHER
+    else:
+        route = Route.KERNEL
+        top1 = max(durations, key=durations.get)
+        try:
+            ncu_summary, _ = await profiler.profile_details(
+                binary_path,
+                step_input,
+                kernel_names=[top1] if probe_ok else None,
+                durations=durations,
+            )
+        except Exception as exc:
+            logger.warning(
+                f"Detailed NCU for {top1} failed (diagnosing from code only): {exc}"
+            )
+
+    evidence = (
+        f"- Route: {route.value}\n"
+        f"- e2e: {current_e2e:.6f} ms\n"
+        f"- kernel (NCU): {kernel_ms:.6f} ms\n"
+        f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
+    )
+    if top1 is not None:
+        evidence += f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms)\n"
+    else:
+        evidence += (
+            "- note: kernel duration collection failed; diagnose from code.\n"
+        )
+
+    return Measurement(
+        e2e_ms=current_e2e,
+        kernel_ms=kernel_ms,
+        non_kernel_ms=non_kernel_ms,
+        share=share,
+        durations=durations,
+        top_kernel=top1,
+        route=route,
+        ncu_summary=ncu_summary,
+        probe_ok=probe_ok,
+        evidence=evidence,
+    )
+
+
+async def diagnose(
+    *,
+    kb: KnowledgeBase,
+    chat: ChatModel,
+    measurement: Measurement,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    history,
+    folder: Path,
+    logger,
+    model: str = "",
+) -> Diagnosis:
+    """Ask the LLM for one bottleneck, with deterministic fallback."""
+    if measurement.route == Route.LAUNCHER:
+        prompt = build_launcher_prompt(
+            kb,
+            code=code,
+            driver_code=driver_code,
+            gpu_info=gpu_info,
+            evidence=measurement.evidence,
+            history=history,
+        )
+    else:
+        prompt = build_bottleneck_prompt(
+            kb,
+            code=code,
+            driver_code=driver_code,
+            gpu_info=gpu_info,
+            ncu_summary=measurement.ncu_summary,
+            evidence=measurement.evidence,
+            history=history,
+        )
+    artifacts.append_prompt_trace(folder, prompt)
+
+    candidates = kb.bottlenecks_for_route(measurement.route)
+    names = [bottleneck.name for bottleneck in candidates]
+    if not names:
+        raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
+
+    try:
+        text = await chat.complete(prompt.text, purpose="diagnose")
+    except Exception as exc:
+        logger.warning(f"LLM bottleneck selection failed: {exc}")
+        return Diagnosis(
+            bottleneck=names[0],
+            route=measurement.route,
+            reason=f"LLM diagnosis failed: {exc}",
+            operator_type=None,
+            evidence=measurement.evidence,
+            ncu_summary=measurement.ncu_summary,
+        )
+
+    selected = parse_field(text, "SELECTED_BOTTLENECK") or parse_field(
+        text, "BOTTLENECK"
+    )
+    matched = match_name(names, selected)
+    operator_type = parse_operator_type(text)
+    reason = parse_field(text, "REASON") or ""
+
+    if matched:
+        return Diagnosis(
+            bottleneck=matched,
+            route=measurement.route,
+            reason=reason,
+            operator_type=operator_type,
+            evidence=measurement.evidence,
+            ncu_summary=measurement.ncu_summary,
+            optimal=parse_optimal(text),
+        )
+
+    proposed = (parse_field(text, "PROPOSED_BOTTLENECK") or "").strip()
+    if proposed:
+        artifacts.save_proposal(
+            folder,
+            "bottlenecks",
+            {
+                "name": proposed,
+                "reason": parse_field(text, "PROPOSAL_REASON") or reason,
+                "route": measurement.route.value,
+                "evidence": measurement.evidence,
+                "code_head": code[:4000],
+            },
+            model,
+        )
+        logger.info(f"Saved proposed bottleneck: {proposed}")
+
+    logger.warning(
+        f"LLM bottleneck {selected!r} is not in the routed menu; "
+        f"using {names[0]}"
+    )
+    return Diagnosis(
+        bottleneck=names[0],
+        route=measurement.route,
+        reason=reason,
+        operator_type=operator_type,
+        evidence=measurement.evidence,
+        ncu_summary=measurement.ncu_summary,
+    )
+
+
+async def choose_technique(
+    *,
+    kb: KnowledgeBase,
+    chat: ChatModel,
+    diagnosis: Diagnosis,
+    measurement: Measurement,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    history,
+    folder: Path,
+    logger,
+    model: str = "",
+) -> Optional[TechniqueChoice]:
+    """Pick one technique or combination; None means the menu is exhausted."""
+    info = kb.bottleneck(diagnosis.bottleneck)
+    techniques = []
+    seen = set()
+    for technique in info.techniques:
+        if technique.name in seen:
+            continue
+        seen.add(technique.name)
+        techniques.append(technique)
+    if not techniques:
+        return None
+
+    prompt = build_technique_prompt(
+        kb,
+        bottleneck=info.name,
+        operator_type=diagnosis.operator_type or "other",
+        code=code,
+        driver_code=driver_code,
+        gpu_info=gpu_info,
+        ncu_summary=measurement.ncu_summary,
+        evidence=measurement.evidence,
+        history=history,
+        include_combinations=(diagnosis.route == Route.KERNEL),
+    )
+    artifacts.append_prompt_trace(folder, prompt)
+
+    try:
+        text = await chat.complete(prompt.text, purpose="technique")
+    except Exception as exc:
+        logger.warning(f"LLM technique selection failed: {exc}")
+        text = ""
+
+    reason = parse_field(text, "REASON") or ""
+    selected = parse_field(text, "SELECTED_OPTIMIZATION")
+    matched = match_name([technique.name for technique in techniques], selected)
+    if matched:
+        description = next(
+            t.description for t in techniques if t.name == matched
+        )
+        doc = kb.strategy_doc(matched)
+        return TechniqueChoice(
+            name=matched,
+            kind="single",
+            reason=reason,
+            selection_excerpt=doc.selection_excerpt if doc else description,
+            generation_excerpt=(
+                doc.generation_excerpt if doc else description
+            ),
+        )
+
+    combinations = (
+        kb.all_combinations() if diagnosis.route == Route.KERNEL else []
+    )
+    combination_name = match_name(
+        [combination.name for combination in combinations], selected
+    )
+    if combination_name:
+        doc = kb.combination_doc(combination_name)
+        return TechniqueChoice(
+            name=combination_name,
+            kind="combination",
+            reason=reason,
+            selection_excerpt=(
+                doc.selection_excerpt if doc else ""
+            ),
+            generation_excerpt=(
+                doc.generation_excerpt if doc else ""
+            ),
+        )
+
+    proposed = (parse_field(text, "PROPOSED_STRATEGY") or "").strip()
+    if proposed:
+        description = (
+            parse_field(text, "PROPOSED_STRATEGY_DESCRIPTION")
+            or f"Apply the proposed strategy '{proposed}'."
+        )
+        artifacts.save_proposal(
+            folder,
+            "strategies",
+            {
+                "name": proposed,
+                "description": description,
+                "bottleneck": diagnosis.bottleneck,
+                "route": diagnosis.route.value,
+                "evidence": measurement.evidence,
+                "code_head": code[:4000],
+            },
+            model,
+        )
+        logger.info(f"Saved proposed strategy: {proposed}")
+        return TechniqueChoice(
+            name=proposed,
+            kind="proposed",
+            reason=reason,
+            selection_excerpt="",
+            generation_excerpt=description,
+        )
+
+    logger.warning(
+        f"LLM selected unknown technique {selected!r}; using deterministic fallback"
+    )
+    first = techniques[0]
+    doc = kb.strategy_doc(first.name)
+    return TechniqueChoice(
+        name=first.name,
+        kind="single",
+        reason=reason,
+        selection_excerpt=doc.selection_excerpt if doc else first.description,
+        generation_excerpt=(
+            doc.generation_excerpt if doc else first.description
+        ),
+    )
+
+
+async def generate(
+    *,
+    kb: KnowledgeBase,
+    chat: ChatModel,
+    diagnosis: Diagnosis,
+    measurement: Measurement,
+    choice: TechniqueChoice,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    folder: Path,
+    logger,
+) -> str:
+    """Generate one candidate; one format retry is not a repair attempt."""
+    prompt = build_generation_prompt(
+        kb,
+        bottleneck=diagnosis.bottleneck,
+        route=diagnosis.route.value,
+        evidence=diagnosis.evidence,
+        technique_name=choice.name,
+        generation_excerpt=choice.generation_excerpt,
+        code=code,
+        driver_code=driver_code,
+        gpu_info=gpu_info,
+        ncu_summary=measurement.ncu_summary,
+    )
+    artifacts.append_prompt_trace(folder, prompt)
+    text = await chat.complete(prompt.text, purpose="generate")
+    try:
+        return parse_code_fence(text)
+    except ParseError:
+        logger.warning(
+            "Generation response had no code block; sending one format retry"
+        )
+    reformat = build_reformat_prompt(code=code)
+    artifacts.append_prompt_trace(folder, reformat)
+    text = await chat.complete(reformat.text, purpose="reformat")
+    try:
+        return parse_code_fence(text)
+    except ParseError as exc:
+        raise FeedbackError(str(exc)) from exc
+
+
+async def repair_until_valid(
+    *,
+    evaluator: KernelEvaluator,
+    chat: ChatModel,
+    kb: KnowledgeBase,
+    driver_path: Path,
+    gpu_sm: str,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    folder: Path,
+    step: int,
+    bottleneck,
+    technique,
+    logger,
+    max_attempts: int = MAX_FIX_ATTEMPTS,
+) -> Validation:
+    """Lint + compile + run + numerics + stability, repairing on failure."""
+    for attempt in range(1, max_attempts + 1):
+        current = artifacts.write_current(folder, code)
+        try:
+            await lint_cu(
+                driver_path,
+                current,
+                gpu_sm,
+                timeout=120,
+                job_name=f"{current} (lint)",
+            )
+            binary_path = await evaluator.compile_and_validate(current)
+            return Validation(
+                code=code,
+                binary_path=Path(binary_path),
+                e2e_ms=getattr(evaluator, "last_e2e_geomean", 0.0),
+                shape_bench=getattr(evaluator, "last_shape_bench", {}),
+                attempt=attempt,
+            )
+        except Exception as exc:
+            report = extract_error_report(exc)
+            error_type = classify_error(exc)
+            artifacts.log_step(
+                folder,
+                step=step,
+                bottleneck=bottleneck,
+                technique=technique,
+                success=False,
+                e2e_ms=None,
+                message=(
+                    f"step {step}, retry {attempt}/{max_attempts}: "
+                    f"{error_type}"
+                ),
+                retry=attempt,
+                retry_max=max_attempts,
+            )
+            if attempt >= max_attempts:
+                raise
+            logger.warning(
+                f"Step {step}, retry {attempt}/{max_attempts} failed: {report}"
+            )
+            prompt = build_repair_prompt(
+                error_type=error_type,
+                error_report=report,
+                code=code,
+                driver_code=driver_code,
+                gpu_info=gpu_info,
+                attempt=attempt,
+                defect_guidance=repair_guidance(
+                    error_type, attempt, code, report
+                ),
+                pitfalls=kb.match_pitfall(report),
+                max_attempts=max_attempts,
+            )
+            artifacts.append_prompt_trace(folder, prompt)
+            text = await chat.complete(prompt.text, purpose="repair")
+            try:
+                code = parse_code_fence(text)
+            except ParseError as parse_exc:
+                raise FeedbackError(str(parse_exc)) from parse_exc
+    raise RuntimeError("unreachable")
+

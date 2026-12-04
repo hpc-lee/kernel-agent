@@ -1,0 +1,515 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from src.agents.errors import CompileError
+from src.agents.knowledge import KnowledgeBase, Route
+from src.agents.selection import (
+    Diagnosis,
+    Measurement,
+    TechniqueChoice,
+    choose_technique,
+    diagnose,
+    generate,
+    match_name,
+    measure_and_route,
+    repair_until_valid,
+)
+
+
+class DummyLogger:
+    def info(self, *args, **kwargs):
+        pass
+
+    def warning(self, *args, **kwargs):
+        pass
+
+    def error(self, *args, **kwargs):
+        pass
+
+
+class FakeChat:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def complete(self, prompt, *, purpose=""):
+        self.calls.append(purpose)
+        return self.responses.pop(0)
+
+
+class FakeProfiler:
+    def __init__(self, durations, summary="NCU"):
+        self.durations = durations
+        self.summary = summary
+        self.detail_calls = []
+
+    async def profile_kernel_durations(self, binary_path, source):
+        return self.durations
+
+    async def profile_details(
+        self, binary_path, source, kernel_names=None, durations=None
+    ):
+        self.detail_calls.append(kernel_names)
+        return self.summary, kernel_names or []
+
+
+def measurement(route=Route.KERNEL):
+    return Measurement(
+        e2e_ms=1.0,
+        kernel_ms=0.9,
+        non_kernel_ms=0.1,
+        share=0.1,
+        durations={"k": 0.9},
+        top_kernel="k",
+        route=route,
+        ncu_summary="NCU PROFILE BODY",
+        probe_ok=True,
+        evidence="- Route: kernel\n- e2e: 1.0 ms",
+    )
+
+
+def diagnosis(bottleneck="high_level_inefficiency", route=Route.KERNEL):
+    return Diagnosis(
+        bottleneck=bottleneck,
+        route=route,
+        reason="because",
+        operator_type="gemm",
+        evidence="- evidence",
+        ncu_summary="NCU PROFILE BODY",
+    )
+
+
+class MatchNameTests(unittest.TestCase):
+    def test_variants(self):
+        candidates = ["memory_bandwidth_saturated", "high_level_inefficiency"]
+        self.assertEqual(
+            match_name(candidates, "memory_bandwidth_saturated"),
+            "memory_bandwidth_saturated",
+        )
+        self.assertEqual(
+            match_name(candidates, "Memory Bandwidth Saturated"),
+            "memory_bandwidth_saturated",
+        )
+        self.assertEqual(
+            match_name(candidates, "high_level_inefficiency: because"),
+            "high_level_inefficiency",
+        )
+        self.assertIsNone(match_name(candidates, "nope"))
+
+
+class MeasureTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_kernel_route(self):
+        profiler = FakeProfiler({"k": 0.9})
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code="code",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.top_kernel, "k")
+        self.assertAlmostEqual(result.share, 0.1)
+        self.assertEqual(result.ncu_summary, "NCU")
+        self.assertEqual(profiler.detail_calls, [["k"]])
+
+    async def test_launcher_route(self):
+        profiler = FakeProfiler({"k": 0.5})
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code="code",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(result.route, Route.LAUNCHER)
+        self.assertEqual(result.ncu_summary, "")
+        self.assertEqual(profiler.detail_calls, [])
+
+    async def test_probe_failure_falls_back_to_details_without_filter(self):
+        profiler = FakeProfiler({}, summary="fallback")
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code="code",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.top_kernel, None)
+        self.assertEqual(result.ncu_summary, "fallback")
+        self.assertEqual(profiler.detail_calls, [None])
+
+
+class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_kernel_diagnosis(self):
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "KERNEL_OPTIMAL: false\n"
+                "OPERATOR_TYPE: GEMM\n"
+                "REASON: DRAM bound"
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history=[],
+            folder=self.folder,
+            logger=DummyLogger(),
+            model="m",
+        )
+        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
+        self.assertEqual(result.operator_type, "gemm")
+        self.assertFalse(result.optimal)
+        self.assertTrue((self.folder / "prompts.jsonl").exists())
+
+    async def test_optimal(self):
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "KERNEL_OPTIMAL: true\nREASON: optimal"
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertTrue(result.optimal)
+
+    async def test_unknown_falls_back_to_first(self):
+        chat = FakeChat(["SELECTED_BOTTLENECK: not_a_category\nREASON: x"])
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(result.bottleneck, "high_level_inefficiency")
+
+    async def test_proposal_is_saved_then_falls_back(self):
+        chat = FakeChat(
+            [
+                "PROPOSED_BOTTLENECK: my_bottleneck\n"
+                "PROPOSAL_REASON: new pattern"
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+            model="m",
+        )
+        self.assertEqual(result.bottleneck, "high_level_inefficiency")
+        self.assertTrue(
+            (self.folder / "proposals" / "bottlenecks.jsonl").exists()
+        )
+
+    async def test_launcher_diagnosis(self):
+        chat = FakeChat(
+            ["BOTTLENECK: api_overhead_dominant\nOPERATOR: elementwise"]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(Route.LAUNCHER),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(result.bottleneck, "api_overhead_dominant")
+
+
+class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_single_technique(self):
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: cheaper"]
+        )
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(choice.name, "algorithmic_changes")
+        self.assertEqual(choice.kind, "single")
+        self.assertIn("Implementation Notes", choice.generation_excerpt)
+
+    async def test_combination(self):
+        chat = FakeChat(["SELECTED_OPTIMIZATION: splitk_reduction\nREASON: split"])
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis("memory_bandwidth_saturated"),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(choice.name, "splitk_reduction")
+        self.assertEqual(choice.kind, "combination")
+
+    async def test_unknown_falls_back_to_first(self):
+        chat = FakeChat(["SELECTED_OPTIMIZATION: nope\nREASON: x"])
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(choice.name, "algorithmic_changes")
+
+    async def test_proposal_is_saved(self):
+        chat = FakeChat(
+            [
+                "PROPOSED_STRATEGY: my_idea\n"
+                "PROPOSED_STRATEGY_DESCRIPTION: do the thing"
+            ]
+        )
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            history="",
+            folder=self.folder,
+            logger=DummyLogger(),
+            model="m",
+        )
+        self.assertEqual(choice.kind, "proposed")
+        self.assertTrue(
+            (self.folder / "proposals" / "strategies.jsonl").exists()
+        )
+
+
+class GenerateTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_code_fence(self):
+        chat = FakeChat(["```cuda\nint x;\n```"])
+        code = await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            choice=TechniqueChoice(
+                "algorithmic_changes", "single", "", "", "do it"
+            ),
+            code="old",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(code, "int x;\n")
+        self.assertEqual(chat.calls, ["generate"])
+
+    async def test_one_format_retry(self):
+        chat = FakeChat(["no code", "```cuda\nint y;\n```"])
+        code = await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            choice=TechniqueChoice(
+                "algorithmic_changes", "single", "", "", "do it"
+            ),
+            code="old",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(code, "int y;\n")
+        self.assertEqual(chat.calls, ["generate", "reformat"])
+
+
+class FakeEvaluator:
+    def __init__(self, fail_times=0, e2e=0.8):
+        self.fail_times = fail_times
+        self.e2e = e2e
+        self.calls = 0
+        self.last_e2e_geomean = 1.0
+        self.last_shape_bench = {}
+
+    async def compile_and_validate(self, path):
+        self.calls += 1
+        if self.calls <= self.fail_times:
+            raise CompileError("error: bad thing")
+        self.last_e2e_geomean = self.e2e
+        self.last_shape_bench = {"s": self.e2e}
+        return "/tmp/bin"
+
+
+class RepairTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def test_succeeds_after_repair(self):
+        chat = FakeChat(["```cuda\nfixed;\n```"])
+        evaluator = FakeEvaluator(fail_times=1, e2e=0.8)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code="broken",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                bottleneck="b",
+                technique="t",
+                logger=DummyLogger(),
+                max_attempts=3,
+            )
+        self.assertEqual(validation.e2e_ms, 0.8)
+        self.assertEqual(validation.attempt, 2)
+        lines = (
+            self.folder / "optimization_log.jsonl"
+        ).read_text(encoding="utf-8").splitlines()
+        entry = json.loads(lines[0])
+        self.assertEqual(entry["retry"], 1)
+        self.assertFalse(entry["success"])
+
+    async def test_exhausts_budget(self):
+        chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])
+        evaluator = FakeEvaluator(fail_times=2)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            with self.assertRaises(CompileError):
+                await repair_until_valid(
+                    evaluator=evaluator,
+                    chat=chat,
+                    kb=self.kb,
+                    driver_path=Path("driver.cpp"),
+                    gpu_sm="sm_86",
+                    code="broken",
+                    driver_code="driver",
+                    gpu_info="gpu",
+                    folder=self.folder,
+                    step=1,
+                    bottleneck="b",
+                    technique="t",
+                    logger=DummyLogger(),
+                    max_attempts=2,
+                )
+        self.assertEqual(evaluator.calls, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

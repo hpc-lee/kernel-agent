@@ -1,0 +1,249 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from src.agents.agent import KernelAgent
+from src.agents.knowledge import KnowledgeBase, Route
+from src.agents.selection import (
+    Diagnosis,
+    Measurement,
+    TechniqueChoice,
+    Validation,
+)
+
+
+class DummyLogger:
+    def bind(self, **kwargs):
+        return self
+
+    def info(self, *args, **kwargs):
+        pass
+
+    def warning(self, *args, **kwargs):
+        pass
+
+    def error(self, *args, **kwargs):
+        pass
+
+
+def measurement():
+    return Measurement(
+        e2e_ms=1.0,
+        kernel_ms=0.9,
+        non_kernel_ms=0.1,
+        share=0.1,
+        durations={"k": 0.9},
+        top_kernel="k",
+        route=Route.KERNEL,
+        ncu_summary="NCU",
+        probe_ok=True,
+        evidence="- evidence",
+    )
+
+
+def diagnosis(optimal=False):
+    return Diagnosis(
+        bottleneck="high_level_inefficiency",
+        route=Route.KERNEL,
+        reason="because",
+        operator_type="gemm",
+        evidence="- evidence",
+        ncu_summary="NCU",
+        optimal=optimal,
+    )
+
+
+def choice():
+    return TechniqueChoice(
+        name="algorithmic_changes",
+        kind="single",
+        reason="cheaper",
+        selection_excerpt="selection",
+        generation_excerpt="generation",
+    )
+
+
+def validation(code, e2e, attempt=1):
+    return Validation(
+        code=code,
+        binary_path=Path("/tmp/fake.bin"),
+        e2e_ms=e2e,
+        shape_bench={"s": e2e},
+        attempt=attempt,
+    )
+
+
+class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        (self.folder / "driver.cpp").write_text(
+            "void launch_gpu_implementation(float*, int);\n"
+        )
+        (self.folder / "init.cu").write_text("__global__ void k(){}\n")
+        self.agent = KernelAgent(
+            agent_name="test",
+            base_folder=self.folder,
+            logger=DummyLogger(),
+            model="m",
+            gpu_model="__none__",
+            gpu_sm="sm_86",
+            test_code_path=self.folder / "driver.cpp",
+            init_code_path=self.folder / "init.cu",
+            knowledge=self.kb,
+            chat=AsyncMock(),
+            profiler=AsyncMock(),
+            evaluator=AsyncMock(),
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def _initialize(self, code="__global__ void k(){}\n", e2e=1.0):
+        with patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation(code, e2e)),
+        ):
+            await self.agent.initialize()
+
+    async def test_initialize_commits_v0(self):
+        await self._initialize(code="repaired", e2e=1.5)
+        self.assertTrue((self.folder / "V0" / "init.cu").exists())
+        self.assertEqual(
+            (self.folder / "V0" / "init.cu").read_text(encoding="utf-8"),
+            "repaired",
+        )
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertEqual(self.agent.initial_e2e, 1.5)
+
+    async def test_run_commits_improvements(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(
+                side_effect=[
+                    validation("candidate1", 0.5),
+                    validation("candidate2", 0.4),
+                ]
+            ),
+        ):
+            best = await self.agent.run()
+        self.assertEqual(self.agent.version_count, 3)
+        self.assertTrue((self.folder / "V1" / "init.cu").exists())
+        self.assertTrue((self.folder / "V2" / "init.cu").exists())
+        self.assertEqual(best, self.folder / "V2" / "init.cu")
+
+    async def test_run_no_commit_below_threshold(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.99)),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertFalse((self.folder / "V1").exists())
+
+    async def test_optimal_stops(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis(optimal=True)),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ) as choose, patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 1)
+        choose.assert_not_awaited()
+
+    async def test_repair_failure_continues_to_next_step(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(
+                side_effect=[RuntimeError("repair exhausted"), validation("c", 0.5)]
+            ),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 2)
+        self.assertTrue((self.folder / "V1" / "init.cu").exists())
+
+    async def test_no_technique_stops(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=None),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
