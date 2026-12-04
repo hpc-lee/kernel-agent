@@ -1,0 +1,107 @@
+"""Typed execution failures shared by the business and adapter layers.
+
+The existing exception hierarchy is preserved (callers catch specific
+subclasses); ``kind`` makes the seven failure classes explicit and keeps the
+repair loop from re-sniffing exception messages.
+"""
+from __future__ import annotations
+
+from enum import Enum
+
+__all__ = [
+    "FailureKind",
+    "Failure",
+    "FeedbackError",
+    "LintError",
+    "CompileError",
+    "ExecutionError",
+    "NumericsError",
+    "ProtocolError",
+    "StabilityError",
+    "classify_failure",
+]
+
+
+class FailureKind(str, Enum):
+    LINT = "lint"
+    COMPILE = "compile"
+    HANG = "hang"
+    NUMERICS = "numerics"
+    RUNTIME = "runtime"
+    PROTOCOL = "protocol"
+    STABILITY = "stability"
+
+
+class Failure(Exception):
+    """Base class for a classified execution failure."""
+
+    kind: FailureKind
+
+    def __init__(self, feedback: str, logging_message: str | None = None):
+        self.feedback = feedback
+        self.logging_message = feedback if logging_message is None else logging_message
+        super().__init__(feedback)
+
+    @property
+    def report(self) -> str:
+        return self.feedback
+
+
+class FeedbackError(Failure):
+    """Base for errors whose text is fed back to the LLM."""
+
+
+class LintError(FeedbackError):
+    kind = FailureKind.LINT
+
+
+class CompileError(FeedbackError):
+    kind = FailureKind.COMPILE
+
+
+class ExecutionError(FeedbackError):
+    kind = FailureKind.RUNTIME
+
+
+class NumericsError(FeedbackError):
+    kind = FailureKind.NUMERICS
+
+
+class ProtocolError(FeedbackError):
+    kind = FailureKind.PROTOCOL
+
+
+class StabilityError(FeedbackError):
+    kind = FailureKind.STABILITY
+
+
+_HANG_MARKERS = ("timeout", "timed out", "time-out", "hang", "deadlock")
+
+
+def classify_failure(error: BaseException) -> FailureKind:
+    """Map an exception to one of the seven failure kinds."""
+    msg = str(error).lower()
+    if isinstance(error, ExecutionError) and any(m in msg for m in _HANG_MARKERS):
+        return FailureKind.HANG
+    if isinstance(error, Failure):
+        kind = getattr(error, "kind", None)
+        if kind is not None:
+            return kind
+    if isinstance(error, LintError) or "lint failed" in msg:
+        return FailureKind.LINT
+    if (
+        isinstance(error, NumericsError)
+        or "numerics" in msg
+        or "verification failed" in msg
+    ):
+        return FailureKind.NUMERICS
+    if any(m in msg for m in _HANG_MARKERS):
+        return FailureKind.HANG
+    if (
+        isinstance(error, ExecutionError)
+        or "execution failed" in msg
+        or "cuda error" in msg
+        or "illegal memory" in msg
+    ):
+        return FailureKind.RUNTIME
+    return FailureKind.COMPILE

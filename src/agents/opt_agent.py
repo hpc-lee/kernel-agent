@@ -20,12 +20,11 @@ from pathlib import Path
 from typing import Tuple, Optional
 
 from ..config import config
+from .adapters import compile_cu, lint_cu, load_gpu_info
 from .anti_cheat import anti_cheat_section
 from .code_pitfalls import pitfalls_for_error, pitfalls_for_technique
 from .database import OptimizationDatabase
-from .evaluator import KernelEvaluator
-from .ncu_profiler import KernelProfiler
-from .utils import (
+from .errors import (
     CompileError,
     ExecutionError,
     FeedbackError,
@@ -33,12 +32,10 @@ from .utils import (
     NumericsError,
     ProtocolError,
     StabilityError,
-    compile_cu,
-    extract_code_from_response,
-    extract_error_report,
-    lint_cu,
-    llm_request_retry,
 )
+from .execution import KernelEvaluator, extract_error_report
+from .profiling import KernelProfiler
+from .utils import extract_code_from_response, llm_request_retry
 
 # Repair budget, hard-coded and shared by initialization and every iteration step.
 MAX_FIX_ATTEMPTS = 10
@@ -190,7 +187,7 @@ class SimpleOptimizationAgent:
 
         # Target GPU hardware document (knowledge_base/gpu/<gpu>.md) injected
         # into prompts so the LLM knows the target architecture.
-        self.gpu_info: str = self._load_gpu_info(gpu_model)
+        self.gpu_info: str = load_gpu_info(gpu_model)
 
         self.initial_e2e: Optional[float] = None
 
@@ -269,15 +266,6 @@ class SimpleOptimizationAgent:
     # ------------------------------------------------------------------
     # GPU info / repair helpers
     # ------------------------------------------------------------------
-    @staticmethod
-    def _load_gpu_info(gpu_model: str) -> str:
-        """Load the target GPU hardware document, or "" if unavailable."""
-        repo_root = Path(__file__).resolve().parents[2]
-        gpu_path = repo_root / "knowledge_base" / "gpu" / f"{gpu_model}.md"
-        if gpu_path.exists():
-            return gpu_path.read_text(encoding="utf-8")
-        return ""
-
     @staticmethod
     def _classify_error(error) -> str:
         """Classify an exception or message for the repair prompt."""

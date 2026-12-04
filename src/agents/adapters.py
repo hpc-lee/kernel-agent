@@ -1,19 +1,60 @@
-"""HTTP clients for the shared compile and GPU services."""
+"""HTTP clients for the shared compile and GPU services.
+
+This is the external boundary: the only module that posts sources to the
+compile service and binaries to the GPU service. Business code depends on
+the ``Compiler`` / ``GpuRunner`` protocols, so tests use fakes.
+"""
+from __future__ import annotations
+
 import asyncio
 import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Protocol, runtime_checkable
 
 import aiohttp
 from loguru import logger
 
-from ...config import config
-from ...resources import TCPClient
-from .error import CompileError, ExecutionError, LintError
+from ..config import config
+from ..resources import TCPClient
+from .errors import CompileError, ExecutionError, LintError
 
-__all__ = ["run_gpu_executable", "compile_cu", "lint_cu"]
+__all__ = [
+    "Compiler",
+    "GpuRunner",
+    "run_gpu_executable",
+    "compile_cu",
+    "lint_cu",
+    "load_gpu_info",
+]
+
+
+@runtime_checkable
+class Compiler(Protocol):
+    async def lint(self, driver: Path, kernel: Path) -> None: ...
+
+    async def compile(self, driver: Path, kernel: Path) -> Path: ...
+
+
+@runtime_checkable
+class GpuRunner(Protocol):
+    async def run(
+        self,
+        binary: Path,
+        *,
+        timeout: int,
+        env: dict[str, str] | None = None,
+    ) -> tuple[str, str]: ...
+
+
+def load_gpu_info(gpu_model: str) -> str:
+    """Load the target GPU hardware document, or "" if unavailable."""
+    repo_root = Path(__file__).resolve().parents[2]
+    gpu_path = repo_root / "knowledge_base" / "gpu" / f"{gpu_model}.md"
+    if gpu_path.exists():
+        return gpu_path.read_text(encoding="utf-8")
+    return ""
 
 
 def _binary_info(binary_path):

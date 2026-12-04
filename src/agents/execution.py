@@ -1,0 +1,635 @@
+"""Compile + execute + validate + stability stress + repair guidance.
+
+This module owns the execution layer: the evaluator, the seven failure
+classes, error-report extraction, the 5d repair branches, and the 16x
+stability-stress injection/judgement. It does not know about prompts,
+selection, or orchestration.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Optional, Tuple
+
+from .adapters import compile_cu, run_gpu_executable
+from .errors import (
+    CompileError,
+    ExecutionError,
+    Failure,
+    FailureKind,
+    FeedbackError,
+    LintError,
+    NumericsError,
+    ProtocolError,
+    StabilityError,
+    classify_failure,
+)
+from .protocol import e2e_geomean, has_passed, parse_bench_lines
+
+__all__ = [
+    "Failure",
+    "FailureKind",
+    "FeedbackError",
+    "LintError",
+    "CompileError",
+    "ExecutionError",
+    "NumericsError",
+    "ProtocolError",
+    "StabilityError",
+    "classify_failure",
+    "classify_error",
+    "extract_error_report",
+    "numerics_diagnostics",
+    "repair_guidance",
+    "KernelEvaluator",
+    "STRESS_MARKER",
+    "STRESS_ENV",
+    "STABILITY_FAIL",
+    "STRESS_REPEATS",
+    "stress_available",
+    "inject_stability_stress",
+]
+
+
+# ---------------------------------------------------------------------------
+# Error report extraction (from the real shared-service outputs)
+# ---------------------------------------------------------------------------
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_NUMERICS = re.compile(r"^\s*(FAIL\s|failed:\s)", re.I)
+_RUNTIME = re.compile(
+    r"(CUDA error|illegal memory access|an illegal memory access|"
+    r"cudaError|device-side assert|launch failed|timeout|"
+    r"Exec format error|out of memory|terminate called after throwing)",
+    re.I,
+)
+_COMPILE = re.compile(
+    r"(\berror\b|undefined reference|fatal error|ld returned)", re.I
+)
+_STOP = re.compile(r"(make(\[\d+\])?:\s*\*\*\*|ninja: build stopped)", re.I)
+_NOISE = [
+    re.compile(r"^\[\s*\d+%\]"),
+    re.compile(
+        r"^(Building|Built target|Scanning dependencies|Consolidate compiler|"
+        r"Linking|make(\[\d+\])?:|ninja:|cmake|-- )"
+    ),
+    re.compile(r"^(In file included from|required from|in instantiation of)"),
+    re.compile(r"^\s*(note|warning):", re.I),
+    re.compile(r"^\s*[\^~|]+$"),
+    re.compile(r"^\s*frame #\d+:"),
+    re.compile(r"^Exception raised from"),
+    re.compile(
+        r"^(For debugging|Compile with|CUDA kernel errors might be "
+        r"asynchronously reported)"
+    ),
+]
+_MAX_LINES = 120
+_MAX_LINE_CHARS = 400
+
+
+def _clean_lines(text: str) -> list[str]:
+    text = _ANSI.sub("", str(text))
+    return [line.rstrip() for line in text.splitlines()]
+
+
+def _is_noise(line: str) -> bool:
+    if not line.strip():
+        return True
+    if any(p.search(line) for p in _NOISE):
+        return True
+    # Path-only lines (include stacks, object paths) without an error keyword.
+    stripped = line.strip()
+    if "error" not in stripped.lower() and "undefined reference" not in stripped.lower():
+        if re.fullmatch(r"[\w./\\+-]+(:\d+)?", stripped):
+            return True
+    return False
+
+
+def _format(lines: list[str], max_lines: int = _MAX_LINES) -> str:
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        line = line[:_MAX_LINE_CHARS]
+        if _is_noise(line):
+            continue
+        if line in seen:
+            continue
+        seen.add(line)
+        out.append(line)
+        if len(out) >= max_lines:
+            out.append("... (truncated)")
+            break
+    return "\n".join(out).strip()
+
+
+def _numeric_report(lines: list[str]) -> str:
+    fails = [line for line in lines if _NUMERICS.search(line) and line.strip()]
+    # Keep a bounded, deduplicated view of the failing checks.
+    unique: list[str] = []
+    seen: set[str] = set()
+    for line in fails:
+        if line not in seen:
+            seen.add(line)
+            unique.append(line)
+    if len(unique) > 30:
+        unique = unique[:20] + [f"... ({len(unique) - 25} more FAIL lines)"] + unique[-5:]
+    return _format(unique)
+
+
+def extract_error_report(error, max_lines: int = _MAX_LINES) -> str:
+    """Return the focused, actionable error report for the repair prompt."""
+    lines = _clean_lines(error)
+
+    numeric = _numeric_report(lines)
+    if numeric:
+        return numeric
+
+    runtime_start = None
+    compile_start = None
+    for i, line in enumerate(lines):
+        if runtime_start is None and _RUNTIME.search(line):
+            runtime_start = i
+        if compile_start is None and _COMPILE.search(line):
+            compile_start = i
+
+    if runtime_start is not None and (
+        compile_start is None or runtime_start < compile_start
+    ):
+        return _format(lines[runtime_start:], max_lines)
+
+    if compile_start is not None:
+        kept = []
+        for line in lines[compile_start:]:
+            kept.append(line)
+            if _STOP.search(line):
+                break
+        return _format(kept, max_lines)
+
+    # No marker: keep the tail, which is where make/nvcc usually leaves the
+    # actual failure.
+    return _format(lines[-80:], max_lines)
+
+
+# ---------------------------------------------------------------------------
+# Error classification and 5d repair guidance
+# ---------------------------------------------------------------------------
+_ERROR_TYPE_TEXT = {
+    FailureKind.LINT: (
+        "LINT / SYNTAX ERROR (nvcc rejected the candidate before the full build)"
+    ),
+    FailureKind.COMPILE: "COMPILATION ERROR (the candidate failed to compile)",
+    FailureKind.HANG: (
+        "HANG / TIMEOUT (the kernel compiles and launches but does not finish "
+        "within the execution budget)"
+    ),
+    FailureKind.NUMERICS: (
+        "NUMERICS VERIFICATION FAILURE (the kernel compiled and ran, but "
+        "produced wrong results)"
+    ),
+    FailureKind.RUNTIME: (
+        "CUDA RUNTIME ERROR (the kernel compiled but failed while executing)"
+    ),
+    FailureKind.PROTOCOL: (
+        "DRIVER PROTOCOL ERROR (the kernel ran but the driver output violated "
+        "the passed/BENCH_LINE contract)"
+    ),
+    FailureKind.STABILITY: (
+        "STABILITY FAILURE UNDER REPEATED INVOCATION (the kernel passed its "
+        "single correctness check but crashed or hung on a later repeat of the "
+        "same call - probabilistic fault: race condition, cluster/barrier "
+        "misuse, or boundary-dependent illegal memory access. Fix the "
+        "synchronization or access pattern; do not just retry the same code)"
+    ),
+}
+
+
+def classify_error(error) -> str:
+    """Human-readable failure type used by the repair prompt."""
+    return _ERROR_TYPE_TEXT[classify_failure(error)]
+
+
+def numerics_diagnostics(error_msg: str) -> str:
+    """Mismatch count + first mismatch location for numerics repairs."""
+    match = re.search(r"failed:\s*(\d+)\s*/\s*(\d+)", error_msg or "")
+    fails = [
+        line.strip()
+        for line in (error_msg or "").splitlines()
+        if re.match(r"\s*(FAIL\b|failed:)", line, re.I)
+    ]
+    bits = []
+    if match:
+        bits.append(f"{match.group(1)}/{match.group(2)} checks failed")
+    elif fails:
+        bits.append(f"{len(fails)} failing check lines")
+    if fails:
+        bits.append(f"first mismatch: {fails[0][:200]}")
+    return "NUMERICS DIAGNOSTICS: " + "; ".join(bits) + ".\n" if bits else ""
+
+
+def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) -> str:
+    """Attempt-aware defect guidance (company repair-prompt branches)."""
+    kind = (error_type or "").lower()
+    if "hang" in kind:
+        return (
+            "The kernel compiles and launches but does not finish - a "
+            "deadlock, an infinite loop, a barrier/grid.sync misuse, or a "
+            "pathological launch geometry. Fix ONLY the hang (missing "
+            "bounds/terminating conditions, an over-synchronizing construct) "
+            "with a MINIMAL change.\n"
+        )
+    if "numerics" in kind:
+        diagnostics = numerics_diagnostics(error_msg)
+        if attempt <= 2:
+            return diagnostics + (
+                "The kernel compiled and ran but produced wrong results. "
+                "Use the mismatch COUNT and FIRST mismatch location above to "
+                "classify the failure: all/most elements wrong => precision or "
+                "indexing; a sparse few wrong => a race or a partially "
+                "uninitialized path. Check only the matching classic causes, "
+                "in order: (1) precision - harness dtype vs the types the "
+                "kernel loads/stores/computes in; (2) indexing - off-by-one in "
+                "tiling/swizzling or an accumulator not reset per tile; "
+                "(3) uninitialized or partially written output; "
+                "(4) synchronization ordering (a stale stage read after an "
+                "early arrive). Pick the most probable cause, fix it, stop.\n"
+            )
+        async_note = ""
+        if any(
+            token in code
+            for token in (
+                "cp.async",
+                "cuda::memcpy_async",
+                "mbarrier",
+                "__pipeline",
+                "cuda::pipeline",
+            )
+        ):
+            async_note = (
+                "Your code contains async-copy/pipeline constructs: make the "
+                "synchronization conservatively correct in one pass - "
+                "strengthen every async-copy barrier (add the missing fence/"
+                "wait/arrive, make stage reuse strictly ordered) and remove "
+                "any read-before-ready path.\n"
+            )
+        return diagnostics + (
+            f"This is repair attempt {attempt} of this defect - previous "
+            "hypotheses have NOT located it by exhaustive analysis. Do NOT "
+            "re-derive the whole pipeline by hand again.\n"
+            + async_note
+            + "If the mismatch magnitudes are comparable to the output scale "
+            "(not a sparse few elements), treat this as an "
+            "ACCUMULATION-PRECISION defect: raise the intermediate precision "
+            "of the reduction path (double/Kahan/compensated summation for "
+            "fp32 accumulation, fp32 for fp16) in one pass instead of hunting "
+            "further. Re-check only the indexing of the FIRST mismatched "
+            "element above. If you cannot pinpoint the defect, SIMPLIFY the "
+            "most recently changed construct (not the whole kernel).\n"
+        )
+    if "stability" in kind:
+        return (
+            "The kernel passed its single correctness check but failed under "
+            "repeated launches. This is a probabilistic fault, not a numerics "
+            "precision issue: a race condition, cluster/barrier misuse, or a "
+            "boundary-dependent illegal access that only triggers in some "
+            "residency states. Fix the synchronization or access pattern; do "
+            "NOT just resend the same code.\n"
+        )
+    if "runtime" in kind or "protocol" in kind:
+        if attempt <= 2:
+            return (
+                "The error above is a RUNTIME trap, not a compile error: the "
+                "code compiled and linked, but the kernel or its launch failed "
+                "at run time; CUDA reports it asynchronously, so the API call "
+                "in the stack trace is NOT where the fault is. Check, in order "
+                "of likelihood: (1) inline PTX - wrong constraint letter "
+                '("r" vs "l" vs "h"), wrong operand width/order, or an '
+                "instruction shape the ISA does not support (e.g. wgmma tf32 "
+                "is k8, not k16); (2) mbarrier/cluster protocol - arrival "
+                "counts that do not match waiters, expect_tx byte counts that "
+                "do not match the TMA copy; (3) dynamic shared memory > 48 KB "
+                "without the preceding cudaFuncSetAttribute; (4) launch "
+                "geometry - blockDim > 1024, cluster mismatch, too many "
+                "registers/smem; (5) an out-of-bounds or misaligned access "
+                "(check vectorized loads and swizzled smem index math first). "
+                "Pick the most probable cause, fix it, stop.\n"
+            )
+        return (
+            "The error above is a RUNTIME trap, not a compile error. This is "
+            f"repair attempt {attempt} of this defect - localized hypotheses "
+            "have NOT cleared it, and asynchronous CUDA reporting means the "
+            "stack trace cannot localize the fault. Do NOT re-derive the whole "
+            "kernel again. In one pass: audit EVERY inline-PTX block against "
+            "its ISA shape and constraint letters, make every async barrier's "
+            "arrival count match its waiters and every expect_tx match the "
+            "copy size, and guard every vectorized access with a "
+            "provable-alignment or scalar fallback. If one construct cannot be "
+            "proven correct, replace it with the plain-CUDA equivalent rather "
+            "than keep debugging it.\n"
+        )
+    return (
+        "The error above is a compile/link/syntax defect. Fix ONLY the "
+        "concrete error lines.\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 16x stability stress
+# ---------------------------------------------------------------------------
+STRESS_MARKER = "stability stress (harness-injected; not part of the problem)"
+STRESS_ENV = "KB_STABILITY_STRESS"
+STABILITY_FAIL = "STABILITY_FAIL"
+STRESS_REPEATS = 16
+
+_SNIPPET = """{
+// ---- stability stress (harness-injected; not part of the problem) ----
+if (std::getenv("KB_STABILITY_STRESS") != nullptr) {
+for (int _kb_stress_i = 0; _kb_stress_i < 16; ++_kb_stress_i) {
+%LAUNCH%
+cudaDeviceSynchronize();
+cudaError_t _kb_stress_err = cudaGetLastError();
+if (_kb_stress_err != cudaSuccess) {
+std::printf("STABILITY_FAIL {\\"call\\":%d,\\"error\\":%d,\\"name\\":\\"%s\\"}\\n",
+_kb_stress_i + 1, (int)_kb_stress_err, cudaGetErrorName(_kb_stress_err));
+std::fflush(stdout);
+break;
+}
+}
+}
+}"""
+
+_LAUNCH_TOKEN = "launch_gpu_implementation"
+
+
+def _is_ident(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _find_launch_calls(text: str) -> list:
+    """Return [(start, end, statement)] for every launch call in a function.
+
+    ``start`` points at ``launch_gpu_implementation``; ``end`` is just past
+    the terminating semicolon. File-scope declarations are skipped by
+    requiring brace depth > 0. Drivers often place the launch in a helper
+    function (verify/bench) rather than directly in ``int main``, so the
+    whole file is scanned.
+    """
+    if not re.search(r"\bint\s+main\s*\(", text):
+        return []
+    calls: list = []
+    depth = 0
+    i = 0
+    n = len(text)
+    state = "code"  # code | line_comment | block_comment | string | char
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "line_comment":
+            if ch == "\n":
+                state = "code"
+            i += 1
+            continue
+        if state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+            else:
+                i += 1
+            continue
+        if state == "string":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = "code"
+            i += 1
+            continue
+        if state == "char":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                state = "code"
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            state = "line_comment"
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            state = "block_comment"
+            i += 2
+            continue
+        if ch == '"':
+            state = "string"
+            i += 1
+            continue
+        if ch == "'":
+            state = "char"
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            if depth > 0:
+                depth -= 1
+            i += 1
+            continue
+
+        if (
+            depth >= 1
+            and text.startswith(_LAUNCH_TOKEN, i)
+            and (i == 0 or not _is_ident(text[i - 1]))
+        ):
+            after = i + len(_LAUNCH_TOKEN)
+            if after < n and _is_ident(text[after]):
+                i += 1
+                continue
+            paren = text.find("(", after)
+            if paren < 0:
+                i += 1
+                continue
+            paren_depth = 0
+            j = paren
+            while j < n:
+                cj = text[j]
+                if cj == "(":
+                    paren_depth += 1
+                elif cj == ")":
+                    paren_depth -= 1
+                    if paren_depth == 0:
+                        break
+                elif cj == '"':
+                    # Skip string literals inside the call.
+                    j += 1
+                    while j < n and text[j] != '"':
+                        if text[j] == "\\":
+                            j += 1
+                        j += 1
+                j += 1
+            if j >= n:
+                i += 1
+                continue
+            k = j + 1
+            while k < n and text[k].isspace():
+                k += 1
+            if k < n and text[k] == ";":
+                calls.append((i, k + 1, text[i : k + 1]))
+                i = k + 1
+                continue
+            i = j + 1
+            continue
+        i += 1
+    return calls
+
+
+def stress_available(text: str) -> bool:
+    """True when the driver has main + at least one launch call to wrap."""
+    return bool(_find_launch_calls(text))
+
+
+def inject_stability_stress(text: str) -> Tuple[str, bool]:
+    """Inject the 16x stress loop around the first launch call.
+
+    The company harness wraps the first ``launch_gpu_implementation`` call in
+    the validation driver. Wrapping every call would multiply the driver's
+    benchmark loop by 16 and can exceed the stress timeout; the first call is
+    repeated 16 times, which is enough to expose repeated-invocation faults.
+    """
+    if STRESS_MARKER in text:
+        return text, True
+    if STABILITY_FAIL in text:
+        return text, False
+    calls = _find_launch_calls(text)
+    if not calls:
+        return text, False
+
+    # Match the company harness: wrap the first launch call only.
+    start, end, statement = calls[0]
+    snippet = _SNIPPET.replace("%LAUNCH%", statement)
+    text = text[:start] + snippet + text[end:]
+
+    includes = []
+    for header in ("cstdlib", "cstdio", "cuda_runtime.h"):
+        if not re.search(rf"#\s*include\s*[<\"]{re.escape(header)}[>\"]", text):
+            includes.append(f"#include <{header}>")
+    prefix = "\n".join(includes) + "\n" if includes else ""
+
+    return prefix + text, True
+
+
+# ---------------------------------------------------------------------------
+# Evaluator
+# ---------------------------------------------------------------------------
+class KernelEvaluator:
+    """Compile and validate a candidate; expose the driver's e2e measurement."""
+
+    def __init__(self, test_code_path: Path, sm_version: str, logger):
+        self.test_code_path = test_code_path
+        self.sm_version = sm_version
+        self.logger = logger
+        self.last_shape_bench: dict = {}
+        self.last_e2e_geomean: float = 0.0
+        self._stress_driver = stress_available(
+            test_code_path.read_text(encoding="utf-8", errors="replace")
+        )
+
+    async def compile_and_validate(self, filepath: Path) -> Path:
+        """Compile once, run once, check numerics, and parse BENCH_LINE.
+
+        Returns the local binary path. Raises CompileError,
+        NumericsError, or ProtocolError on failure.
+        """
+        try:
+            binary_path = await compile_cu(
+                self.test_code_path,
+                filepath,
+                self.sm_version,
+                timeout=600,
+                job_name=str(filepath),
+            )
+        except FeedbackError:
+            raise
+        except Exception as e:
+            raise CompileError(str(e)) from e
+
+        try:
+            stdout, stderr = await run_gpu_executable(
+                Path(binary_path),
+                3600,
+                job_name=f"{filepath} (validate)",
+            )
+        except ExecutionError as e:
+            # A numerics failure makes the driver exit non-zero, so the GPU
+            # service reports it as an execution failure. Re-classify it from
+            # the driver's FAIL/failed lines; only true runtime errors remain
+            # ExecutionError.
+            text = str(e)
+            if "FAIL " in text or "failed:" in text:
+                raise NumericsError(text) from e
+            raise
+
+        if not has_passed(stdout):
+            raise NumericsError(
+                "The numerics verification failed. Please check your "
+                "implementation carefully and try again.\n"
+                f"stdout:\n{stdout}\nstderr:\n{stderr}"
+            )
+
+        bench = parse_bench_lines(stdout)
+        self.last_shape_bench = bench
+        self.last_e2e_geomean = e2e_geomean(bench)
+
+        if self._stress_driver:
+            await self._run_stability_stress(Path(binary_path), filepath)
+        return Path(binary_path)
+
+    async def _run_stability_stress(self, binary_path: Path, filepath: Path):
+        """Run 1 + 16 repeated launches; judge execution faults only."""
+        try:
+            stdout, stderr = await run_gpu_executable(
+                binary_path,
+                120,
+                job_name=f"{filepath} (stability)",
+                env_vars={STRESS_ENV: "1"},
+            )
+        except ExecutionError as e:
+            text = str(e)
+            lower = text.lower()
+            if "timeout" in lower or "timed out" in lower:
+                raise StabilityError(
+                    "STABILITY FAILURE UNDER REPEATED INVOCATION "
+                    f"({STRESS_REPEATS} repeated launches): execution timed out "
+                    "- a deadlock or hang on a later repeat."
+                ) from e
+            if STABILITY_FAIL in text:
+                raise StabilityError(
+                    "STABILITY FAILURE UNDER REPEATED INVOCATION "
+                    f"({STRESS_REPEATS} repeated launches): "
+                    f"{self._stability_line(text)}"
+                ) from e
+            # A nonzero exit that still produced verification output means all
+            # 16 launches ran; the mismatch is the expected stateful-kernel
+            # difference, not a stability fault.
+            if any(m in text for m in ("failed:", "passed:", "FAIL ", "PASS ")):
+                return
+            raise StabilityError(
+                "STABILITY FAILURE UNDER REPEATED INVOCATION "
+                f"({STRESS_REPEATS} repeated launches): the process exited "
+                "nonzero before producing any verification output (segfault/abort)."
+            ) from e
+
+        if STABILITY_FAIL in stdout or STABILITY_FAIL in stderr:
+            raise StabilityError(
+                "STABILITY FAILURE UNDER REPEATED INVOCATION "
+                f"({STRESS_REPEATS} repeated launches): "
+                f"{self._stability_line(stdout + stderr)}"
+            )
+
+    @staticmethod
+    def _stability_line(text: str) -> str:
+        for line in text.splitlines():
+            if STABILITY_FAIL in line:
+                return line.strip()
+        return "repeated-launch execution fault"

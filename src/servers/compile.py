@@ -15,8 +15,8 @@ from torch.utils import cmake_prefix_path
 
 from .server_logging import get_log_config
 from .utils.process_management import safe_kill_process
-from ..agents.utils import find_kernel_launch_header
-from ..agents.utils.stability import inject_stability_stress
+from ..agents.execution import inject_stability_stress
+from ..agents.protocol import find_kernel_launch_header
 
 logger = logging.getLogger("uvicorn")
 

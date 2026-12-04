@@ -1,0 +1,238 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from src.agents.errors import (
+    CompileError,
+    ExecutionError,
+    FailureKind,
+    LintError,
+    NumericsError,
+    ProtocolError,
+    StabilityError,
+    classify_failure,
+)
+from src.agents.execution import (
+    STRESS_MARKER,
+    KernelEvaluator,
+    classify_error,
+    extract_error_report,
+    inject_stability_stress,
+    numerics_diagnostics,
+    repair_guidance,
+    stress_available,
+)
+
+
+class FailureClassificationTests(unittest.TestCase):
+    def test_all_seven_kinds(self):
+        cases = [
+            (LintError("lint failed"), FailureKind.LINT),
+            (CompileError("error: bad"), FailureKind.COMPILE),
+            (NumericsError("failed: 2/10"), FailureKind.NUMERICS),
+            (
+                ExecutionError("CUDA error: illegal memory access"),
+                FailureKind.RUNTIME,
+            ),
+            (ExecutionError("Timeout: /validate after 3600 seconds"), FailureKind.HANG),
+            (ProtocolError("no BENCH_LINE"), FailureKind.PROTOCOL),
+            (StabilityError("STABILITY_FAIL call=2"), FailureKind.STABILITY),
+        ]
+        for error, kind in cases:
+            self.assertEqual(classify_failure(error), kind, repr(error))
+
+    def test_message_fallback(self):
+        self.assertEqual(
+            classify_failure("error: undefined reference to `x'"),
+            FailureKind.COMPILE,
+        )
+        self.assertEqual(classify_failure(RuntimeError("timed out")), FailureKind.HANG)
+        self.assertEqual(
+            classify_failure("cuda error: illegal memory access"),
+            FailureKind.RUNTIME,
+        )
+
+    def test_classify_error_text(self):
+        self.assertIn("NUMERICS", classify_error(NumericsError("x")))
+        self.assertIn("STABILITY", classify_error(StabilityError("x")))
+        self.assertIn("RUNTIME", classify_error(ExecutionError("x")))
+        self.assertIn("HANG", classify_error(ExecutionError("timeout")))
+
+
+class ErrorReportTests(unittest.TestCase):
+    def test_numerics_preferred(self):
+        text = "noise\nFAIL x 1\nfailed: 2/10\nBENCH_LINE {}\n"
+        report = extract_error_report(text)
+        self.assertIn("FAIL x 1", report)
+        self.assertIn("failed: 2/10", report)
+        self.assertNotIn("BENCH_LINE", report)
+
+    def test_runtime_preferred_when_first(self):
+        text = (
+            "CUDA error: illegal memory access\n"
+            "error: unrelated later line\n"
+            "frame #0\n"
+        )
+        report = extract_error_report(text)
+        self.assertIn("CUDA error", report)
+
+    def test_compile_branch_drops_noise(self):
+        text = (
+            "Building...\n"
+            "src/a.cu:12: error: bad thing\n"
+            "note: noise\n"
+            "make: *** [all] Error 1\n"
+        )
+        report = extract_error_report(text)
+        self.assertIn("error: bad thing", report)
+        self.assertNotIn("note:", report)
+
+    def test_tail_fallback(self):
+        text = "some failure detail here\nmore detail follows\n"
+        self.assertEqual(extract_error_report(text), text.strip())
+
+
+class StabilityInjectionTests(unittest.TestCase):
+    DRIVER = (
+        "int main() {\n"
+        "    launch_gpu_implementation(a, b);\n"
+        "    launch_gpu_implementation(c, d);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    def test_first_call_only_is_wrapped(self):
+        text, injected = inject_stability_stress(self.DRIVER)
+        self.assertTrue(injected)
+        self.assertEqual(text.count("for (int _kb_stress_i"), 1)
+        self.assertEqual(text.count("launch_gpu_implementation(a, b)"), 1)
+        self.assertEqual(text.count("launch_gpu_implementation(c, d)"), 1)
+        # The second call must sit outside the injected block.
+        self.assertGreater(
+            text.index("launch_gpu_implementation(c, d)"),
+            text.index("cudaGetErrorName"),
+        )
+
+    def test_idempotent(self):
+        once, _ = inject_stability_stress(self.DRIVER)
+        twice, injected = inject_stability_stress(once)
+        self.assertTrue(injected)
+        self.assertEqual(once, twice)
+        self.assertEqual(once.count(STRESS_MARKER), 1)
+
+    def test_stress_available(self):
+        self.assertTrue(stress_available(self.DRIVER))
+        self.assertFalse(stress_available("int main() { return 0; }\n"))
+        self.assertFalse(
+            stress_available(
+                "void launch_gpu_implementation(int);\nint main() { return 0; }\n"
+            )
+        )
+
+
+class RepairGuidanceTests(unittest.TestCase):
+    def test_hang(self):
+        self.assertIn(
+            "Fix ONLY the hang", repair_guidance("HANG / TIMEOUT", 1, "", "")
+        )
+
+    def test_numerics_attempts(self):
+        early = repair_guidance(
+            "NUMERICS VERIFICATION FAILURE", 1, "", "failed: 2/10\nFAIL x"
+        )
+        self.assertIn("NUMERICS DIAGNOSTICS", early)
+        self.assertIn("mismatch COUNT", early)
+        late = repair_guidance(
+            "NUMERICS VERIFICATION FAILURE", 3, "", "failed: 2/10\nFAIL x"
+        )
+        self.assertIn("repair attempt 3", late)
+        async_late = repair_guidance(
+            "NUMERICS VERIFICATION FAILURE", 3, "cp.async", "failed: 1/2"
+        )
+        self.assertIn("async-copy", async_late)
+
+    def test_runtime_attempts(self):
+        early = repair_guidance("CUDA RUNTIME ERROR", 1, "", "")
+        self.assertIn("RUNTIME trap", early)
+        late = repair_guidance("CUDA RUNTIME ERROR", 3, "", "")
+        self.assertIn("audit EVERY inline-PTX", late)
+
+    def test_other_branches(self):
+        self.assertIn(
+            "compile/link/syntax", repair_guidance("COMPILATION ERROR", 1, "", "")
+        )
+        self.assertIn(
+            "repeated launches",
+            repair_guidance("STABILITY FAILURE", 1, "", ""),
+        )
+        self.assertIn(
+            "RUNTIME trap", repair_guidance("DRIVER PROTOCOL ERROR", 1, "", "")
+        )
+
+    def test_numerics_diagnostics(self):
+        text = numerics_diagnostics("FAIL a\nFAIL b\nfailed: 3/18")
+        self.assertIn("3/18 checks failed", text)
+        self.assertIn("first mismatch: FAIL a", text)
+
+
+class _DummyLogger:
+    def info(self, *args, **kwargs):
+        pass
+
+    def warning(self, *args, **kwargs):
+        pass
+
+
+class StabilityJudgementTests(unittest.IsolatedAsyncioTestCase):
+    def _evaluator(self):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False)
+        handle.write("int main() { launch_gpu_implementation(1); return 0; }\n")
+        handle.close()
+        self.addCleanup(Path(handle.name).unlink, missing_ok=True)
+        return KernelEvaluator(Path(handle.name), "sm_86", _DummyLogger())
+
+    async def test_stability_fail_marker(self):
+        evaluator = self._evaluator()
+        fake = AsyncMock(return_value=('STABILITY_FAIL {"call": 2}', ""))
+        with patch("src.agents.execution.run_gpu_executable", new=fake):
+            with self.assertRaises(StabilityError):
+                await evaluator._run_stability_stress(
+                    Path("/tmp/fake.bin"), Path("current.cu")
+                )
+
+    async def test_timeout_is_failure(self):
+        evaluator = self._evaluator()
+        fake = AsyncMock(side_effect=ExecutionError("Timeout: stability run"))
+        with patch("src.agents.execution.run_gpu_executable", new=fake):
+            with self.assertRaises(StabilityError):
+                await evaluator._run_stability_stress(
+                    Path("/tmp/fake.bin"), Path("current.cu")
+                )
+
+    async def test_nonzero_with_verification_output_passes(self):
+        evaluator = self._evaluator()
+        fake = AsyncMock(
+            side_effect=ExecutionError("Execution failed: failed: 3/18 checks")
+        )
+        with patch("src.agents.execution.run_gpu_executable", new=fake):
+            await evaluator._run_stability_stress(
+                Path("/tmp/fake.bin"), Path("current.cu")
+            )
+
+    async def test_nonzero_without_verification_output_fails(self):
+        evaluator = self._evaluator()
+        fake = AsyncMock(
+            side_effect=ExecutionError(
+                "Execution failed for current.cu (stability): segfault"
+            )
+        )
+        with patch("src.agents.execution.run_gpu_executable", new=fake):
+            with self.assertRaises(StabilityError):
+                await evaluator._run_stability_stress(
+                    Path("/tmp/fake.bin"), Path("current.cu")
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

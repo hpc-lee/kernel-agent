@@ -4,7 +4,7 @@ import math
 import re
 from pathlib import Path
 
-from .error import ProtocolError
+from .errors import ProtocolError
 
 __all__ = [
     "find_kernel_names",
