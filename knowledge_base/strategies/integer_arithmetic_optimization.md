@@ -1,7 +1,6 @@
 # integer_arithmetic_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / integer instruction efficiency
 

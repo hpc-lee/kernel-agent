@@ -1,7 +1,6 @@
 # warp_level_synchronization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_5.0+ for warp shuffle functions (Programming Guide §10.22); on Volta (sm_70) and later, Independent Thread Scheduling makes explicit `_sync` variants and `__syncwarp()` mandatory; Cooperative Groups requires CUDA 9+
 - Bottleneck type: synchronization overhead (replacing block-level sync with warp-level sync)
 

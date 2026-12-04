@@ -1,7 +1,6 @@
 # occupancy_api_tuning
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (jointly limited by registers / shared memory / block size)
 
@@ -19,6 +18,8 @@ avoiding manual lookup tables. `cudaOccupancyMaxActiveBlocksPerMultiprocessor` r
 of resident blocks per SM for a given blockSize and dynamic smem size;
 `cudaOccupancyMaxPotentialBlockSize` and `cudaOccupancyMaxPotentialBlockSizeVariableSMem`
 heuristically search for the block size configuration with the highest occupancy.
+
+Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator".
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # cache_blocking_prefetch
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): cache_blocking_algorithms -> prefetching_strategies -> double_buffering
 - Target architecture: all
 - Bottleneck type: memory latency (repeated tile reads are not hidden by L1/L2)

@@ -1,7 +1,6 @@
 # splitk_reduction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): workload_balancing -> atomic_optimization -> block_reduction_pattern -> grid_size_optimization -> multiple_accumulators
 - Target architecture: all
 - Bottleneck type: insufficient parallelism (the K dimension is split across CTAs to fill the grid)

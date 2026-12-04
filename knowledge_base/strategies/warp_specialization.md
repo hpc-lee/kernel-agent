@@ -1,7 +1,6 @@
 # warp_specialization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
 - Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
 
@@ -27,6 +26,8 @@ The core benefit of warp specialization is **complete overlap of compute and loa
 consumers compute, the producers are already loading the next tile; the producers' load latency is
 fully hidden behind the consumers' compute. At the same time, each group's code path is simpler
 and shorter, which helps the compiler and the scheduler.
+
+Source anchor: CUDA C++ Programming Guide §10.26 "Asynchronous Barrier". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp`.
 
 ## Applicable Scenarios
 
@@ -67,91 +68,50 @@ and shorter, which helps the compiler and the scheduler.
 ## Code Example
 
 ```cuda
-// Warp-specialized GEMM skeleton (sm_90+, mbarrier + TMA sketch)
-#include <cuda_pipeline_primitives.h>
-#include <cuda_barrier.h>
+// Warp-specialized producer/consumer pipeline. Warp 0 drives the cp.async
+// copies; the remaining warps consume the stages. Stage readiness and buffer
+// reuse are tracked by the pipeline mbarriers - no __syncthreads() is used in
+// the role branches. Compile with -arch=sm_80 or higher (cp.async + mbarrier).
+#include <cuda/pipeline>
+#include <cooperative_groups.h>
 
-#define NUM_STAGES 4
-#define BLOCK_M 128
-#define BLOCK_N 128
-#define BLOCK_K 64
-#define PRODUCER_WARPS 1
-#define CONSUMER_WARPS 7
+namespace cg = cooperative_groups;
 
-__global__ void warp_specialized_gemm(
-    const half* __restrict__ A,
-    const half* __restrict__ B,
-    float* __restrict__ C,
-    int M, int N, int K
-) {
-    __shared__ half sA[NUM_STAGES][BLOCK_K][BLOCK_M];
-    __shared__ half sB[NUM_STAGES][BLOCK_K][BLOCK_N];
+constexpr int STAGES           = 4;
+constexpr int TILE             = 1024; // floats per stage
+constexpr int PRODUCER_THREADS = 32;   // warp 0 produces, the rest consume
 
-    // one mbarrier per stage tracking data readiness
-    __shared__ __mbarrier_t ready_bar[NUM_STAGES];
+// Launch with a block size that is a multiple of 32 and > PRODUCER_THREADS.
+// out[] receives one partial sum per consumer thread.
+__global__ void warp_specialized_stream(const float* __restrict__ in,
+                                        float* __restrict__ out,
+                                        int num_tiles) {
+    __shared__ __align__(16) float buf[STAGES][TILE];
+    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
 
-    int warp_id = threadIdx.x / 32;
-    bool is_producer = (warp_id < PRODUCER_WARPS);
-    bool is_consumer = !is_producer;
+    auto block = cg::this_thread_block();
+    // Partition: PRODUCER_THREADS producers, blockDim.x - 32 consumers.
+    auto pipe  = cuda::make_pipeline(block, &state, size_t(PRODUCER_THREADS));
 
-    // initialize the mbarriers
-    if (threadIdx.x == 0) {
-        #pragma unroll
-        for (int s = 0; s < NUM_STAGES; s++) {
-            __mbarrier_init(&ready_bar[s], PRODUCER_WARPS * 32);
+    if (threadIdx.x < PRODUCER_THREADS) {
+        auto producers = cg::tiled_partition<PRODUCER_THREADS>(block);
+        for (int t = 0; t < num_tiles; ++t) {
+            pipe.producer_acquire();   // wait until consumers released the stage
+            cuda::memcpy_async(producers, buf[t % STAGES], in + t * TILE,
+                               sizeof(float) * TILE, pipe);
+            pipe.producer_commit();    // arrive on the stage mbarrier
         }
-    }
-    __syncthreads();
-
-    int k_tiles = (K + BLOCK_K - 1) / BLOCK_K;
-
-    if (is_producer) {
-        // === Producer warps: issue TMA loads ===
-        int stage = 0;
-        for (int k = 0; k < k_tiles; k++) {
-            // Wait for the consumer to release this stage
-            // (sketch: in practice another barrier set is needed)
-            // wait_for_empty(stage);
-
-            // Asynchronously load the A tile into sA[stage] via TMA
-            // cp.async.bulk.tensor with mbarrier completion
-            // asm volatile("cp.async.bulk.tensor...");
-            // ... a real TMA operation needs a tensor map descriptor
-
-            // The TMA hardware arrives on the ready barrier when done
-            // (TMA can write the mbarrier directly; no software arrive needed)
-            // __mbarrier_arrive(&ready_bar[stage]);
-
-            stage = (stage + 1) % NUM_STAGES;
+    } else {
+        float total = 0.f;
+        for (int t = 0; t < num_tiles; ++t) {
+            pipe.consumer_wait();      // mbarrier phase wait: stage data ready
+            const float* s = buf[t % STAGES];
+            for (int i = threadIdx.x - PRODUCER_THREADS; i < TILE;
+                 i += blockDim.x - PRODUCER_THREADS)
+                total += s[i] * s[i];
+            pipe.consumer_release();   // stage is free for the producer
         }
-        // leave barrier participation early
-        if (threadIdx.x == 0) {
-            #pragma unroll
-            for (int s = 0; s < NUM_STAGES; s++) {
-                // notify consumers that no more data is coming
-            }
-        }
-    }
-
-    if (is_consumer) {
-        // === Consumer warps: dedicated Tensor Core computation ===
-        int stage = 0;
-        for (int k = 0; k < k_tiles; k++) {
-            // wait for the current stage's data to be ready
-            __mbarrier_token_t token = __mbarrier_arrive(&ready_bar[stage]);
-            while (!__mbarrier_test_wait(&ready_bar[stage], token)) {
-                // busy-wait or do other useful work
-            }
-            // __syncthreads() or block-level synchronization
-
-            // run the MMA on sA[stage] / sB[stage]
-            compute_mma(sA[stage], sB[stage], ...);
-
-            // notify the producer that this stage is consumed (sketch)
-            // signal_empty(stage);
-
-            stage = (stage + 1) % NUM_STAGES;
-        }
+        out[threadIdx.x - PRODUCER_THREADS] = total;
     }
 }
 ```

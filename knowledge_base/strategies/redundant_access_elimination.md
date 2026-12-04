@@ -1,7 +1,6 @@
 # redundant_access_elimination
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (repeated reads of the same data)
 
@@ -32,6 +31,8 @@ Main techniques:
 - **Loop-invariant hoisting**: move invariant loads inside loops to outside the loop
 - **Shared memory staging**: data read by multiple threads within a block is loaded into
   shared memory once
+
+Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

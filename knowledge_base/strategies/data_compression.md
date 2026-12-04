@@ -1,7 +1,6 @@
 # data_compression
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores)
 - Bottleneck type: memory bandwidth / transfer bandwidth (PCIe/HBM)
 
@@ -40,38 +39,32 @@ The gain comes from: fewer DRAM/PCIe transfers and better cache utilization (the
 ## Code Example
 
 ```cuda
-// Example 1: FP32 -> FP16 quantization, halving the bandwidth
-// Pre-conversion (host side or a preprocessing kernel)
-__global__ void quantize_fp16(const float* input, half* output, int N) {
-    int idx = blockIdx.x * 256 + threadIdx.x;
-    for (int i = idx; i < N; i += gridDim.x * 256) {
-        output[i] = __float2half(input[i]);
-    }
-}
+// Compression: CSR stores only the non-zero values plus their column
+// indices, so traffic scales with nnz instead of M*N. One warp per row;
+// host contract: row_ptr[0] == 0, row_ptr[rows] == nnz, and values/col_idx
+// hold exactly nnz entries. Launch with blockDim.x = 256 (8 warps/block).
+#include <cuda_runtime.h>
 
-// Consumer kernel: read half, convert to float during compute
-__global__ void compute_fp16(const half* data, float* result, int N) {
-    int idx = blockIdx.x * 256 + threadIdx.x;
-    for (int i = idx; i < N; i += gridDim.x * 256) {
-        // half data uses half the bandwidth of float
-        float val = __half2float(data[i]);
-        result[i] = val * 2.0f + 1.0f;
-    }
-}
+__global__ void csr_spmv(const float* __restrict__ values,
+                         const int*   __restrict__ col_idx,
+                         const int*   __restrict__ row_ptr,
+                         const float* __restrict__ x,
+                         float*       __restrict__ y, int rows) {
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int row  = blockIdx.x * (blockDim.x >> 5) + warp;
+    if (row >= rows) return;  // warp-uniform: the whole warp exits together
 
-// Example 2: 2:4 structured sparsity (Ampere+ Sparse MMA)
-// The weights are first pruned with the 2:4 pattern and packed with metadata,
-// then computed directly with the sparse nvcuda::wmma API (roughly 2x throughput)
-#include <mma.h>
-using namespace nvcuda;
+    float sum = 0.0f;
+    for (int k = row_ptr[row] + lane; k < row_ptr[row + 1]; k += 32)
+        sum += values[k] * __ldg(&x[col_idx[k]]);
 
-__global__ void sparse_gemm_kernel(...) {
-    wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::col_major> a_frag;
-    wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b_frag;
-    wmma::fragment<wmma::accumulator, 16, 16, 16, float> c_frag;
-    // Metadata fragment describing the 2:4 sparsity pattern of A
-    wmma::fragment<wmma::meta, 16, 16, 16, unsigned, wmma::col_major> meta_frag;
-    // ... use the sparse variants of wmma::load_matrix_sync + wmma::mma_sync
+    // All 32 lanes are still active, so the full mask is valid.
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1)
+        sum += __shfl_down_sync(0xffffffffu, sum, off);
+
+    if (lane == 0) y[row] = sum;
 }
 ```
 

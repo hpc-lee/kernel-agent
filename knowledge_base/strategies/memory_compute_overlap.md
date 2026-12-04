@@ -1,7 +1,6 @@
 # memory_compute_overlap
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (hardware-accelerated `cp.async`); all (software pipelining)
 - Bottleneck type: mixed compute + memory (hybrid bound)
 
@@ -25,6 +24,8 @@ Common implementation approaches:
    independent load instructions.
 
 This overlap is most effective when the arithmetic intensity (FLOPs / Byte) is near the balance point.
+
+Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.
 
 ## Applicable Scenarios
 
@@ -53,73 +54,53 @@ This overlap is most effective when the arithmetic intensity (FLOPs / Byte) is n
 ## Code Example
 
 ```cuda
-// Double buffering + cp.async pipeline (sm_80+)
+// Double-buffered copy/compute overlap with cp.async (sm_80+).
+// Compile with: nvcc -arch=sm_80 (or higher)
 #include <cuda_pipeline.h>
 
-#define TILE_M 128
-#define TILE_N 128
-#define TILE_K 32
-#define STAGES 4
+constexpr int THREADS = 256;
+constexpr int VEC = 4;               // one 16-byte chunk per thread
+constexpr int TILE = THREADS * VEC;  // floats per stage buffer
+constexpr int TILES_PER_BLOCK = 8;
 
-// Cooperative 16-byte cp.async copy of a [ROWS][COLS] tile with leading dimension LD.
-template <typename T, int ROWS, int COLS>
-__device__ __forceinline__ void cp_async_tile(T* dst, const T* src, int ld) {
-    constexpr int VEC = 16 / sizeof(T);
-    for (int r = 0; r < ROWS; ++r) {
-        for (int c = threadIdx.x * VEC; c < COLS; c += blockDim.x * VEC) {
-            __pipeline_memcpy_async(dst + r * COLS + c, src + r * ld + c,
-                                    sizeof(T) * VEC);
-        }
+__global__ void __launch_bounds__(THREADS) overlap_transform(
+    const float* __restrict__ in, float* __restrict__ out, int n) {
+    __shared__ __align__(16) float buf[2][TILE];
+
+    const int n_tiles = n / TILE;  // assumes n is a multiple of TILE
+    const int first = blockIdx.x * TILES_PER_BLOCK;
+    const int last = (first + TILES_PER_BLOCK < n_tiles)
+                         ? first + TILES_PER_BLOCK : n_tiles;
+    if (first >= n_tiles) return;
+
+    const int off = threadIdx.x * VEC;
+
+    // Prologue: start the first copy and commit it as group 0.
+    __pipeline_memcpy_async(&buf[0][off], &in[first * TILE + off], 16);
+    __pipeline_commit();
+
+    for (int t = first; t < last; ++t) {
+        const int cur = (t - first) & 1;  // buffer being computed
+        const int nxt = cur ^ 1;          // buffer being filled
+
+        // Start the next tile's copy before computing: the copy engine runs
+        // while the ALUs process the current buffer.
+        if (t + 1 < last)
+            __pipeline_memcpy_async(&buf[nxt][off], &in[(t + 1) * TILE + off], 16);
+        __pipeline_commit();       // one commit per tile, also in the drain phase
+        __pipeline_wait_prior(1);  // the current tile's copy has landed
+        __syncthreads();           // wait_prior is per-thread; expose the tile
+
+        // Compute on buf[cur] while the copy into buf[nxt] is still in flight.
+        float4 v = *reinterpret_cast<const float4*>(&buf[cur][off]);
+        v.x = v.x * v.x + 1.0f;
+        v.y = v.y * v.y + 1.0f;
+        v.z = v.z * v.z + 1.0f;
+        v.w = v.w * v.w + 1.0f;
+        *reinterpret_cast<float4*>(&out[t * TILE + off]) = v;
+
+        __syncthreads();  // buf[cur] may now be refilled on the next iteration
     }
-}
-
-__global__ void gemm_pipelined(float* C, const float* A, const float* B,
-                               int M, int N, int K) {
-    __shared__ float sA[STAGES][TILE_M][TILE_K];
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
-
-    // Prologue: preload the first STAGES-1 tiles
-    #pragma unroll
-    for (int s = 0; s < STAGES - 1; s++) {
-        int k = s;
-        cp_async_tile<float, TILE_M, TILE_K>(
-            &sA[s][0][0], A + (blockIdx.x * TILE_M) * K + k * TILE_K, K);
-        cp_async_tile<float, TILE_K, TILE_N>(
-            &sB[s][0][0], B + (k * TILE_K) * N + blockIdx.y * TILE_N, N);
-        __pipeline_commit();
-    }
-
-    float acc[TILE_M / 32][TILE_N / 32] = {0};
-
-    for (int k = 0; k < K / TILE_K; k++) {
-        // Preload the next tile (advance the pipeline)
-        if (k + STAGES - 1 < K / TILE_K) {
-            int s_next = (k + STAGES - 1) % STAGES;
-            int k_next = k + STAGES - 1;
-            cp_async_tile<float, TILE_M, TILE_K>(
-                &sA[s_next][0][0],
-                A + (blockIdx.x * TILE_M) * K + k_next * TILE_K, K);
-            cp_async_tile<float, TILE_K, TILE_N>(
-                &sB[s_next][0][0],
-                B + (k_next * TILE_K) * N + blockIdx.y * TILE_N, N);
-        }
-        // Always commit: keeps exactly STAGES groups in flight, so the wait below
-        // always blocks until the current tile is ready, including in the drain
-        // phase (a group with no copies completes immediately)
-        __pipeline_commit();
-
-        // Wait for the current tile to be ready
-        __pipeline_wait_prior(STAGES - 2);  // tile k is the oldest in flight
-        __syncthreads();
-
-        // Compute the current tile (overlaps with loading the next tile)
-        int s_cur = k % STAGES;
-        mma_compute(acc, sA[s_cur], sB[s_cur]);
-
-        __syncthreads();
-    }
-
-    // Write back the results...
 }
 ```
 

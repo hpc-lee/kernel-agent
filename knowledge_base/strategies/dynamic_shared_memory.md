@@ -1,7 +1,6 @@
 # dynamic_shared_memory
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy / flexibility (shared memory size determined at runtime)
 
@@ -17,6 +16,8 @@ Dynamic smem is also a **prerequisite for using more than 48 KB of shared memory
 large shared memory (e.g., 164 KB/SM on sm_80, 228 KB/SM on sm_90) can only be used through dynamic
 allocation plus the `cudaFuncAttributeMaxDynamicSharedMemorySize` opt-in (see dynamic_smem_opt_in).
 Multiple dynamic arrays can be laid out in the same dynamic smem region using pointer offsets.
+
+Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory".
 
 ## Applicable Scenarios
 

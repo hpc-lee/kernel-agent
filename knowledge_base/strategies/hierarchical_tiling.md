@@ -1,7 +1,6 @@
 # hierarchical_tiling
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (underused memory hierarchy)
 
@@ -18,6 +17,8 @@ A typical three-level tiling scheme:
 3. **L2 / Global tiling**: grid-level tiling; each block processes one global tile, reusing overlapping data between neighboring blocks through the L2 cache.
 
 The core of hierarchical tiling is the locality principle of compute vs. memory access: the more inner (smaller) a tile is, the higher its data reuse rate and the faster the storage should be; outer tiles handle the interaction with the next memory level.
+
+Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

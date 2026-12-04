@@ -1,7 +1,6 @@
 # branch_reduction_techniques
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp branch divergence / control flow
 

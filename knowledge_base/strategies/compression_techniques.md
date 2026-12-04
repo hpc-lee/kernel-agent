@@ -1,7 +1,6 @@
 # compression_techniques
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements)
 - Bottleneck type: memory bandwidth (the data volume itself is too large; moving bytes is the bottleneck)
 
@@ -31,6 +30,8 @@ Main compression approaches:
 The essence of compression is **trading precision or sparsity for bandwidth**. When the precision loss
 is within acceptable bounds, this is one of the highest-return optimizations for bandwidth-bound
 kernels — it directly reduces the number of bytes that must be moved.
+
+Source anchor: CUDA C++ Programming Guide §20.2 "Features and Technical Specifications". CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.
 
 ## Applicable Scenarios
 
@@ -73,52 +74,33 @@ kernels — it directly reduces the number of bytes that must be moved.
 ## Code Example
 
 ```cuda
-// ========== Vectorized FP16 element-wise ==========
+// Compression: FP32 -> FP16 storage halves the bytes moved; the consumer
+// widens to FP32 before doing arithmetic. Requires sm_53+ for native
+// FP16 conversion instructions (all current targets).
 #include <cuda_fp16.h>
 
-__global__ void scale_fp16(half* __restrict__ out,
-                           const half* __restrict__ in,
-                           float alpha, int n) {
+// Producer: four FP32 values -> two half2 words (16 B in, 8 B out per thread).
+// Host contract: in points to 16-byte-aligned memory and holds n4 float4s.
+__global__ void quantize_fp16(const float4* __restrict__ in,
+                              half2* __restrict__ out, int n4) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i * 2 + 1 < n) {
-        // half2 vectorization: one instruction processes 2 halves
-        half2 v = *reinterpret_cast<const half2*>(in + i * 2);
-        half2 s = __float2half2_rn(alpha);
-        half2 result = __hmul2(v, s);
-        *reinterpret_cast<half2*>(out + i * 2) = result;
+    if (i < n4) {
+        float4 v = in[i];                              // 16-byte load
+        out[2 * i]     = __floats2half2_rn(v.x, v.y);  // 4-byte store
+        out[2 * i + 1] = __floats2half2_rn(v.z, v.w);  // 4-byte store
     }
 }
 
-// ========== Tensor Core TF32 GEMM (sm_80+) ==========
-// Just compile with -arch=sm_80 and use mma.sync.m8n8k4.f32.tf32,
-// or use cuBLAS TF32 mode: cublasSetMathMode(handle, CUBLAS_TF32_TENSOR_OP_MATH)
-
-// ========== INT8 quantized dot product ==========
-__global__ void dot_int8(const int8_t* A, const int8_t* B,
-                         int* C, int M, int N, int K,
-                         float scale_a, float scale_b) {
-    // Note: this shows the concept; in practice use the tensor core WMMA / MMA instructions
-    // The dp4a instruction can do 4-way INT8 dot-product accumulation (sm_61+)
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    // Use the __dp4a intrinsic for the INT8 vector dot product
+// Consumer: read the compressed data, widen to FP32, compute in FP32
+// (never accumulate hundreds of values in half precision).
+__global__ void scale_fp16(const half2* __restrict__ in,
+                           float2* __restrict__ out, int n2) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n2) {
+        float2 f = __half22float2(in[i]);
+        out[i] = make_float2(f.x * 2.0f + 1.0f, f.y * 2.0f + 1.0f);
+    }
 }
-
-// ========== 2:4 sparse matrix multiply (using cuSPARSELt) ==========
-/*  Pseudocode (host side):
-    #include <cusparseLt.h>
-    cusparseLtHandle_t handle;
-    cusparseLtMatDescriptor_t matA;  // 2:4 sparse matrix
-    cusparseLtDenseDescriptor_t matB, matC;
-    // Initialize, compress the matrix, execute SpMM
-    cusparseLtMatmul(handle, &matA, &matB, &matC, ...);
-*/
-
-// ========== FP8 GEMM (sm_89+) ==========
-/*  Use the cuBLAS FP8 interface:
-    cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH);
-    cublasLtMatmul(..., CUDA_R_8F_E4M3, ...);  // forward
-    cublasLtMatmul(..., CUDA_R_8F_E5M2, ...);  // gradients
-*/
 ```
 
 ## Caveats

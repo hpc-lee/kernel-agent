@@ -1,6 +1,5 @@
 # sm80_gemm_cpasync_multistage
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): cp_async_pipelining -> multi_stage_software_pipeline -> mma_sync_instructions -> register_tiling_gemm -> double_buffering -> register_blocking
 - Target architecture: sm_80+ (Ampere and newer; cp.async hardware instructions require sm_80)
 - Bottleneck type: compute throughput (GEMM mainloop on pre-Hopper GPUs: global-load serialization starves `mma.sync`)

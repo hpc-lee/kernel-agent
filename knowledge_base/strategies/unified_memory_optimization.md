@@ -1,7 +1,6 @@
 # unified_memory_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (full Unified Memory support requires the device properties in Programming Guide §24.1.1, e.g., pageableMemoryAccess = 1, typically Pascal sm_60+ on 64-bit Linux; other platforms support managed memory with reduced features)
 - Bottleneck type: memory bandwidth (on-demand migration latency caused by page faults)
 
@@ -17,6 +16,8 @@ Two core APIs steer migration explicitly and drastically cut page-fault overhead
   - `cudaMemAdviseSetAccessedBy`: lets a device establish its page table mappings ahead of time, avoiding faults on first access
 
 A sensible combination of prefetch + advise brings Unified Memory close to the performance of manually managed explicit copies while keeping its programming convenience.
+
+Source anchor: CUDA C++ Programming Guide §24.1 "Unified Memory".
 
 ## Applicable Scenarios
 

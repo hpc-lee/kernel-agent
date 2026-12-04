@@ -1,7 +1,6 @@
 # cache_access_hints
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later; some features available on sm_35+)
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 hit rate, cache pollution)
 
@@ -27,6 +26,8 @@ Main hint mechanisms:
 3. **`cudaMemAdvise`**: set memory-region property hints (read-mostly, preferred location, etc.)
 4. **L2 access policy windows**: sm_80+; set the caching policy for an address range
 5. **`prefetch` / `mem_advise`**: hint that data will be accessed soon, load it ahead of time
+
+Source anchor: PTX ISA §9.7.9.1 "Cache Operators". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/memory.h`.
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # prefetching_strategies
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (software prefetch); sm_80+ has hardware-accelerated cp.async
 - Bottleneck type: memory latency
 
@@ -24,6 +23,8 @@ overlaps with computation**:
 
 Prefetching does not reduce the total amount of memory traffic; it moves latency to the front
 and overlaps it with useful computation, thereby reducing stalls from long-latency memory access.
+
+Source anchor: CUDA C++ Best Practices Guide §10.2.2 "L2 Cache". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.
 
 ## Applicable Scenarios
 

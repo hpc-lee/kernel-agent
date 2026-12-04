@@ -1,7 +1,6 @@
 # api_overhead_stack
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): kernel_fusion -> cuda_graphs -> stream_ordered_allocation
 - Target architecture: all
 - Bottleneck type: API overhead (launcher-side: launch latency and allocation churn dominate)

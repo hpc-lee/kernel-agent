@@ -1,7 +1,6 @@
 # atomic_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)
 - Bottleneck type: parallelism / latency (high-contention atomics)
 
@@ -21,6 +20,8 @@ Warp-level atomic aggregation exploits cooperation among the threads of a warp t
    and each warp issues only one atomic per distinct address
 
 This warp-aggregation pattern is very effective for histograms, sparse matrix accumulation, particle simulation, and similar workloads.
+
+Source anchor: CUDA C++ Programming Guide §10.20 "Warp Match Functions" and §10.22 "Warp Shuffle Functions".
 
 ## Applicable Scenarios
 

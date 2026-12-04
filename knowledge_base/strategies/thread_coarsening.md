@@ -1,7 +1,6 @@
 # thread_coarsening
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / synchronization overhead / occupancy
 

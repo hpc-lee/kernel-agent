@@ -1,7 +1,6 @@
 # wgmma_async
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)
 - Bottleneck type: compute throughput (warp-level MMA cannot saturate the Tensor Cores, or MMA latency blocks instruction issue)
 
@@ -63,75 +62,83 @@ Core) modes are supported, with precisions covering FP16, BF16, TF32, FP8 (e4m3/
 ## Code Example
 
 ```cuda
-// wgmma.mma_async inline-PTX example (sm_90a+, FP16, m64n128k16)
-// one warpgroup (4 warps) completes a 64x128 D += A * B
+// wgmma.mma_async SS example, FP16, shape m64n16k16: one warpgroup
+// (128 consecutive threads = 4 warps) computes D(64x16) += A(64x16) * B(16x16).
+// A: row-major M x K; B stored N-major (N x K, K contiguous), i.e. B[n*K + k];
+// D: row-major M x N. Requires -arch=sm_90a (wgmma needs the sm_90a target).
+#include <cuda_fp16.h>
 
-// Note: conceptual example; a real implementation must fill registers per the
-// fragment layouts in the PTX ISA
-__device__ void wgmma_example(
-    const half* __restrict__ smem_A,   // A in shared memory: 64x16
-    const half* __restrict__ smem_B,   // B in shared memory: 16x128
-    float* accumulator_regs            // D accumulator in registers
-) {
-    int warp_rank = (threadIdx.x + threadIdx.y * blockDim.x) / 32;
-    int warp_in_group = warp_rank % 4;  // 0, 1, 2, 3
-    int lane = threadIdx.x % 32;
-
-    // === Issue the wgmma.mma_async instruction ===
-    // Instruction format (simplified):
-    // wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 d, a-desc, b-desc,
-    //     scale-d, imm-scale-a, imm-scale-b, imm-trans-a, imm-trans-b;
-    //
-    // a-desc / b-desc are shared memory descriptors (address + stride + layout)
-    // d is the accumulator fragment in registers
-    // imm-trans-a / imm-trans-b encode whether A/B are transposed
-
-    // A's shared memory descriptor (sketch)
-    uint64_t a_desc = reinterpret_cast<uint64_t>(smem_A);
-    // B's shared memory descriptor (sketch)
-    uint64_t b_desc = reinterpret_cast<uint64_t>(smem_B);
-
-    // Issue wgmma.mma_async (asynchronous; returns immediately)
-    // A real instruction needs the correct descriptor format and register layout
-    asm volatile(
-        "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 "
-        "%%d0, %%d2, %%d4, %%d6, 1.0, 1.0, 0, 0;"
-        // d (accumulator), a-desc, b-desc, scale-d, imm-scale-a,
-        // imm-scale-b, imm-trans-a, imm-trans-b
-        : /* outputs */
-        : /* inputs: d registers, a/b descriptors */
-        : "memory"
-    );
-
-    // === Commit the group ===
-    asm volatile("wgmma.commit_group.sync.aligned;");
-
-    // === While waiting, do other work (e.g., load the next tile) ===
-    // ... load next tile ...
-
-    // === Wait for the group to complete ===
-    // wait_group 0 = wait for all committed groups
-    asm volatile("wgmma.wait_group.sync.aligned 0;");
+// Shared-memory matrix descriptor (PTX ISA: start address, leading-dimension
+// byte offset, stride-dimension byte offset; here base offset = 0, no swizzle).
+// For a K-major tile, leading_bytes is the distance between adjacent 8x8 core
+// matrices along K and stride_bytes is the distance along M/N.
+__device__ __forceinline__ uint64_t make_smem_desc(const void* ptr,
+                                                   uint32_t leading_bytes,
+                                                   uint32_t stride_bytes) {
+    uint64_t addr = static_cast<uint64_t>(__cvta_generic_to_shared(ptr));
+    return ((addr >> 4) & 0x3FFFu)
+         | (static_cast<uint64_t>((leading_bytes >> 4) & 0x3FFFu) << 16)
+         | (static_cast<uint64_t>((stride_bytes  >> 4) & 0x3FFFu) << 32);
 }
 
-// multi-stage in-flight wgmma pipeline sketch
-__device__ void wgmma_pipeline() {
-    // Issue group 1
-    // wgmma.mma_async ...  (tile k=0)
-    // wgmma.commit_group   (group 0)
+__global__ void wgmma_example(const half* __restrict__ A,
+                              const half* __restrict__ B,
+                              float* __restrict__ D) {
+    // Each 8x8 f16 core matrix is 128 contiguous bytes (8 rows of 8 halfs).
+    // A: 8 cores along M, 2 along K. B (N x K): 2 along N, 2 along K.
+    // This makes LBO = 128 bytes (K step) and SBO = 256 bytes (M/N step).
+    __shared__ __align__(128) half sA[8][2][8][8];
+    __shared__ __align__(128) half sB[2][2][8][8];
 
-    // Issue group 2
-    // wgmma.mma_async ...  (tile k=1)
-    // wgmma.commit_group   (group 1)
+    const int tid = threadIdx.x; // blockDim.x == 128 (one warpgroup)
 
-    // Issue group 3
-    // wgmma.mma_async ...  (tile k=2)
-    // wgmma.commit_group   (group 2)
+    for (int idx = tid; idx < 64 * 16; idx += 128) {
+        const int m = idx / 16, k = idx % 16;
+        sA[m / 8][k / 8][m % 8][k % 8] = A[m * 16 + k];
+    }
+    for (int idx = tid; idx < 16 * 16; idx += 128) {
+        const int n = idx / 16, k = idx % 16;
+        sB[n / 8][k / 8][n % 8][k % 8] = B[n * 16 + k];
+    }
+    __syncthreads();
 
-    // Wait for group 0 to finish (i.e., everything except the most recent 2 groups)
-    // wgmma.wait_group 2;
+    const uint64_t desc_a = make_smem_desc(&sA[0][0][0][0], 128, 256);
+    const uint64_t desc_b = make_smem_desc(&sB[0][0][0][0], 128, 256);
 
-    // group 0's accumulator / buffers can now be reused
+    float d[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    // Make the generic-proxy shared-memory writes visible to the async proxy.
+    asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+    asm volatile("wgmma.fence.sync.aligned;" ::: "memory");
+
+    // F16 SS form: the d-list has N/2 = 8 f32 registers; the operand tail is
+    // a-desc, b-desc, predicate, scale-d, scale-a, scale-b, trans-a, trans-b.
+    asm volatile(
+        "{\n"
+        ".reg .pred p;\n"
+        "setp.ne.b32 p, %10, 0;\n"
+        "wgmma.mma_async.sync.aligned.m64n16k16.f32.f16.f16 "
+        "{%0, %1, %2, %3, %4, %5, %6, %7}, %8, %9, p, 1, 1, 1, 0, 0;\n"
+        "}\n"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]),
+          "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7])
+        : "l"(desc_a), "l"(desc_b), "r"(1));
+
+    asm volatile("wgmma.commit_group.sync.aligned;" ::: "memory");
+    asm volatile("wgmma.wait_group.sync.aligned 0;" ::: "memory");
+
+    // Accumulator fragment: rows {r, r+8}; d[0..3] cover columns {c, c+1}
+    // of the first eight columns, d[4..7] cover the columns at +8.
+    const int r = (tid / 32) * 16 + (tid & 31) / 4;
+    const int c = (tid & 3) * 2;
+    D[r * 16 + c]           = d[0];
+    D[r * 16 + c + 1]       = d[1];
+    D[(r + 8) * 16 + c]     = d[2];
+    D[(r + 8) * 16 + c + 1] = d[3];
+    D[r * 16 + c + 8]       = d[4];
+    D[r * 16 + c + 9]       = d[5];
+    D[(r + 8) * 16 + c + 8]     = d[6];
+    D[(r + 8) * 16 + c + 9]     = d[7];
 }
 ```
 

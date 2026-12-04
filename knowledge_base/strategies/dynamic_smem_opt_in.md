@@ -1,7 +1,6 @@
 # dynamic_smem_opt_in
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later)
 - Bottleneck type: capacity (shared memory beyond the 48KB limit)
 
@@ -26,6 +25,8 @@ Total shared memory capacity per SM (carved out of the unified cache) by archite
 In addition, `cudaFuncAttributePreferredSharedMemoryCarveout` sets the preferred L1/smem split
 (percentage or enum value): when shared memory demand is high, the hardware reserves more for smem
 and less for L1.
+
+Source anchor: CUDA C++ Programming Guide §20.6.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/gemm.h`.
 
 ## Applicable Scenarios
 

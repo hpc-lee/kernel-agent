@@ -1,7 +1,6 @@
 # cuda_graphs
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (introduced in CUDA 10.0; mature in CUDA 11+)
 - Bottleneck type: API launch overhead (many small kernels)
 

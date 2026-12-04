@@ -1,7 +1,6 @@
 # cluster_geometry_tuning
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Thread Block Clusters)
 - Bottleneck type: parallelism / data locality
 
@@ -24,6 +23,8 @@ Typical cluster size choices:
 - 1D clusters: suitable for 1D domain decomposition and sequential processing
 - 2D clusters (e.g., 2×2, 4×2): suitable for 2D matrix/image-like algorithms
 - 3D clusters (e.g., 2×2×2): suitable for 3D volumetric data and 3D stencils
+
+Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.
 
 ## Applicable Scenarios
 

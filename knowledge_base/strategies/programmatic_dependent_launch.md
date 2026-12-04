@@ -1,7 +1,6 @@
 # programmatic_dependent_launch
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 / H200 / B100 / B200)
 - Bottleneck type: API overhead / cross-kernel dependency latency
 

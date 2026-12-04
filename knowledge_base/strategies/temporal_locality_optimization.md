@@ -1,7 +1,6 @@
 # temporal_locality_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / cache efficiency (low L1/L2 cache hit rate)
 
@@ -29,6 +28,8 @@ On a GPU, temporal locality involves three cache levels:
 - **Registers** (fastest, thread-private, up to ~255 32-bit registers / thread)
 - **Shared memory / L1** (~16-128 KB / SM, shared within a block)
 - **L2 cache** (~40-80 MB, shared across SMs)
+
+Source anchor: CUDA C++ Best Practices Guide "Memory Optimizations".
 
 ## Applicable Scenarios
 

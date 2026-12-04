@@ -1,7 +1,6 @@
 # resource_balanced_design
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / resource-limited
 
@@ -23,6 +22,8 @@ Key metrics:
 Ideal state: reducing the usage of any single resource cannot meaningfully increase occupancy,
 because the others are already saturated. In this state hardware resource utilization is
 maximized.
+
+Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.
 
 ## Applicable Scenarios
 

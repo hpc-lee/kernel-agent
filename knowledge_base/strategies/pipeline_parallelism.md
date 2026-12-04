@@ -1,7 +1,6 @@
 # pipeline_parallelism
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (requires a device with asyncEngineCount >= 1)
 - Bottleneck type: PCIe transfer / compute-transfer overlap
 

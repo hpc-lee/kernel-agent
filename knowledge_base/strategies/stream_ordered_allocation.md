@@ -1,7 +1,6 @@
 # stream_ordered_allocation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (introduced in CUDA 11.2+)
 - Bottleneck type: API overhead (frequent memory allocation/deallocation)
 

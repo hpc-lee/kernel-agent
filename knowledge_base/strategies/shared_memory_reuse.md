@@ -1,7 +1,6 @@
 # shared_memory_reuse
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (limited by shared memory)
 
@@ -20,6 +19,8 @@ Common reuse approaches:
   region (lifetimes do not overlap)
 - **Trade-off in double/multi buffering**: reducing the number of pipeline stages (3->2) saves
   1/3 of the smem but weakens latency hiding; weigh the trade-off
+
+Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 
@@ -48,42 +49,40 @@ Common reuse approaches:
 ## Code Example
 
 ```cuda
-// Original: three independent buffers, smem peak = s1 + s2 + s3
-__shared__ float s_input[256];   // stage 1: input buffer
-__shared__ float s_filter[128];  // stage 2: filter coefficients
-__shared__ float s_output[256];  // stage 3: output buffer
-// Total smem ~= (256+128+256)*4B = 2.5KB (small here, but the difference is
-// significant for large kernels)
+// Two stages with disjoint lifetimes share one dynamic shared-memory region.
+// Stage 1 stages an input tile and transforms it; stage 2 reuses the same
+// bytes as reduction scratch. Peak smem = max(stage) = 256 floats = 1 KB,
+// instead of 2 KB if each stage owned its own buffer.
+constexpr int kBlock = 256;
 
-// Optimized: reuse one dynamic smem block
-__global__ void reuse_smem_kernel(...) {
-    extern __shared__ float smem[];
+__global__ void transform_then_reduce(const float* __restrict__ in,
+                                      float* __restrict__ out,
+                                      float* __restrict__ block_sums,
+                                      int n, float scale)
+{
+    extern __shared__ float smem[];  // kBlock floats; sized at launch
+    const int tid  = threadIdx.x;
+    const int base = blockIdx.x * kBlock;
 
-    // Stage 1: load input into smem (used as the input buffer)
-    float* s_input = smem;
-    s_input[threadIdx.x] = global_input[...];
+    // ---- Stage 1: smem acts as the input staging buffer ----
+    smem[tid] = (base + tid < n) ? in[base + tid] : 0.0f;
     __syncthreads();
+    const float y = smem[tid] * scale;   // last read of the stage-1 buffer
+    if (base + tid < n) out[base + tid] = y;
+    __syncthreads();                     // stage-1 reads finished everywhere
 
-    // Process the input...
-    process_input(s_input);
-    __syncthreads();  // ensure all threads finish stage 1
-
-    // Stage 2: load the filter (reuse the first 128 elements of the same smem)
-    float* s_filter = smem;  // same address as s_input, directly overwritten
-    if (threadIdx.x < 128) {
-        s_filter[threadIdx.x] = filter_coeff[threadIdx.x];
+    // ---- Stage 2: reuse the same region as reduction scratch ----
+    smem[tid] = y;                       // safe: stage-1 lifetimes have ended
+    __syncthreads();
+    for (int stride = kBlock / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) smem[tid] += smem[tid + stride];
+        __syncthreads();
     }
-    __syncthreads();
-
-    // Stage 3: compute results and stage them (reuse smem as the output buffer)
-    float* s_output = smem;  // aliased again
-    s_output[threadIdx.x] = compute_result(s_input, s_filter, threadIdx.x);
-    __syncthreads();
-
-    // Write back to global
-    global_output[...] = s_output[threadIdx.x];
+    if (tid == 0) block_sums[blockIdx.x] = smem[0];
 }
-// Total smem peak ~= 256 * 4B = 1KB (saves 60%)
+
+// Host launch: transform_then_reduce<<<grid, kBlock, kBlock * sizeof(float)>>>
+//   (in, out, block_sums, n, scale);
 ```
 
 ## Caveats

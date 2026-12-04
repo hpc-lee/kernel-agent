@@ -1,7 +1,6 @@
 # sm100_gemm_mixed_tma_cpasync
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> cp_async_pipelining -> mbarrier_pipeline_synchronization -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning
 - Target architecture: sm_100a, sm_101a
 - Bottleneck type: compute throughput (Blackwell GEMM mixing TMA and cp.async producer paths)

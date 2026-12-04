@@ -1,7 +1,6 @@
 # sm90_gemm_cpasync_warpspecialized
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): cp_async_pipelining -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM with a cp.async producer and a warp-specialized wgmma consumer)

@@ -1,7 +1,6 @@
 # cp_async_pipelining
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (cp.async hardware-accelerated instructions)
 - Bottleneck type: memory latency / memory bandwidth (global→shared copy path)
 
@@ -50,35 +49,82 @@ For A100/A40 (sm_80/86) and newer architectures, this is an essential technique 
 ## Code Example
 
 ```cuda
-// Multi-stage cp.async pipeline GEMM (sm_80+, 16-byte copies)
+// Three-stage cp.async GEMM pipeline (sm_80+; compile with -arch=sm_80 or higher)
 #include <cuda_pipeline.h>
 
-#define STAGES 3
-__shared__ float sA[STAGES][BLK_M][BLK_K];
-__shared__ float sB[STAGES][BLK_K][BLK_N];
+constexpr int BM = 64, BN = 64, BK = 16, STAGES = 3, NT = 256;
+constexpr int ROW_STRIDE = NT / BN;               // output rows computed per pass
+constexpr int ROWS_PER_THREAD = BM / ROW_STRIDE;  // accumulators per thread
 
-// Prefetch the first STAGES tiles
-#pragma unroll
-for (int s = 0; s < STAGES; s++) {
-    __pipeline_memcpy_async(&sA[s][0][0], &A_gmem[s * BLK_M * BLK_K],
-                            sizeof(float) * BLK_M * BLK_K);
-    __pipeline_commit();
+// Cooperative 16-byte cp.async copy of a [rows][cols] tile from a row-major
+// matrix with leading dimension ld; cols and ld are multiples of 4 floats and
+// the base pointers are 16-byte aligned.
+__device__ __forceinline__ void cp_async_tile(float* dst, const float* src,
+                                              int ld, int rows, int cols) {
+    const int chunks_per_row = cols / 4;
+    for (int i = threadIdx.x; i < rows * chunks_per_row; i += blockDim.x) {
+        const int r = i / chunks_per_row;
+        const int c = (i % chunks_per_row) * 4;
+        __pipeline_memcpy_async(dst + r * cols + c, src + r * ld + c, 16);
+    }
 }
 
-for (int k = 0; k < K_TILES; k++) {
-    // Start the asynchronous load of the next tile
-    if (k + STAGES < K_TILES) {
-        __pipeline_memcpy_async(&sA[(k + STAGES) % STAGES][0][0],
-                                &A_gmem[(k + STAGES) * BLK_M * BLK_K],
-                                sizeof(float) * BLK_M * BLK_K);
+__global__ void __launch_bounds__(NT) gemm_cp_async_pipeline(
+    const float* __restrict__ A, const float* __restrict__ B,
+    float* __restrict__ C, int N, int K) {
+    __shared__ __align__(16) float sA[STAGES][BM][BK];
+    __shared__ __align__(16) float sB[STAGES][BK][BN];
+
+    const int k_tiles = K / BK;  // M, N and K are assumed to be tile multiples
+
+    // Prologue: STAGES-1 tiles in flight, one commit group per tile. Always
+    // commit (even when the copy is skipped) so the group count stays fixed.
+    #pragma unroll
+    for (int s = 0; s < STAGES - 1; ++s) {
+        if (s < k_tiles) {
+            cp_async_tile(&sA[s][0][0], A + blockIdx.y * BM * K + s * BK, K, BM, BK);
+            cp_async_tile(&sB[s][0][0], B + s * BK * N + blockIdx.x * BN, N, BK, BN);
+        }
         __pipeline_commit();
     }
-    // Wait until the current tile is ready (the previous STAGES-1 groups may still be in flight)
-    __pipeline_wait_prior(STAGES - 1);
-    __syncthreads();
 
-    // Compute using sA[k % STAGES] / sB[k % STAGES]...
-    mma_compute(sA[k % STAGES], sB[k % STAGES]);
+    const int tx = threadIdx.x % BN;
+    const int ty = threadIdx.x / BN;
+    float acc[ROWS_PER_THREAD];
+    #pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i) acc[i] = 0.0f;
+
+    for (int k = 0; k < k_tiles; ++k) {
+        // Refill the slot freed by the previous iteration; commit once per
+        // iteration (an empty group completes immediately) in the drain too.
+        const int next = k + STAGES - 1;
+        if (next < k_tiles) {
+            const int ns = next % STAGES;
+            cp_async_tile(&sA[ns][0][0], A + blockIdx.y * BM * K + next * BK, K, BM, BK);
+            cp_async_tile(&sB[ns][0][0], B + next * BK * N + blockIdx.x * BN, N, BK, BN);
+        }
+        __pipeline_commit();
+
+        // Tile k is the oldest copy group in flight; the STAGES-1 newer
+        // groups (including the drain's empty ones) may stay pending.
+        __pipeline_wait_prior(STAGES - 1);
+        __syncthreads();  // wait_prior is per-thread; sync exposes the tile to the block
+
+        const int cs = k % STAGES;
+        #pragma unroll
+        for (int kk = 0; kk < BK; ++kk) {
+            const float b = sB[cs][kk][tx];
+            #pragma unroll
+            for (int i = 0; i < ROWS_PER_THREAD; ++i)
+                acc[i] += sA[cs][ty + ROW_STRIDE * i][kk] * b;
+        }
+
+        __syncthreads();  // every read of stage cs is done; it can be refilled
+    }
+
+    #pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i)
+        C[(blockIdx.y * BM + ty + ROW_STRIDE * i) * N + blockIdx.x * BN + tx] = acc[i];
 }
 ```
 

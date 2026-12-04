@@ -1,7 +1,6 @@
 # tiled_double_buffered_cpasync
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): shared_memory_tiling -> double_buffering -> cp_async_pipelining
 - Target architecture: sm_80
 - Bottleneck type: memory latency (tile loads are not overlapped with compute)

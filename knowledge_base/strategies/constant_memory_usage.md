@@ -1,7 +1,6 @@
 # constant_memory_usage
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / broadcast-style read-only access
 
@@ -22,6 +21,8 @@ designed for **efficient broadcast access**:
 The advantage of constant memory comes entirely from **broadcast behavior within a warp**. If threads
 in a warp access different addresses in constant memory, the access degenerates into multiple serialized
 requests and can be slower than ordinary global memory.
+
+Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".
 
 ## Applicable Scenarios
 

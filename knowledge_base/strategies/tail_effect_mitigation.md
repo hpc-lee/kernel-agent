@@ -1,7 +1,6 @@
 # tail_effect_mitigation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / tail effect (the last batch of work is unevenly distributed)
 
@@ -17,6 +16,8 @@ Mitigation strategies:
 2. **Grid-stride loop drain**: all threads loop over the data with a grid-stride pattern, naturally absorbing the tail (recommended; simple code)
 3. **Rebalance per-block work**: adjust the work distribution across blocks so the total workload is exactly distributed
 4. **Dynamic scheduling / work stealing**: (complex cases) use an atomic counter to assign work units dynamically
+
+Source anchor: CUDA C++ Programming Guide §8.2 "Maximize Utilization". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
 
 ## Applicable Scenarios
 

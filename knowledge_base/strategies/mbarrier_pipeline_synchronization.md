@@ -1,7 +1,6 @@
 # mbarrier_pipeline_synchronization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (Ampere and newer)
 - Bottleneck type: memory latency / synchronization overhead
 
@@ -29,6 +28,8 @@ lighter-weight, finer-grained synchronization mechanism:
 
 This greatly reduces the synchronization overhead of multi-stage pipelines and is the standard
 synchronization method in modern high-performance GEMM and convolution kernels.
+
+Source anchor: CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies using cuda::pipeline". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/pipeline/sm90_pipeline.hpp`.
 
 ## Applicable Scenarios
 
@@ -62,104 +63,56 @@ synchronization method in modern high-performance GEMM and convolution kernels.
 ## Code Example
 
 ```cuda
-// Example: multi-stage GEMM synchronization with cuda::pipeline + cp.async
+// Multi-stage cp.async pipeline synchronized with cuda::pipeline (mbarrier).
+// Compile with -arch=sm_80 or higher (cp.async + mbarrier).
 #include <cuda/pipeline>
-#include <cuda/barrier>
 #include <cooperative_groups.h>
 
-#define TILE_M 128
-#define TILE_N 128
-#define TILE_K 32
-#define STAGES 4
+namespace cg = cooperative_groups;
 
-// Simplified version: shows the core mbarrier / pipeline synchronization pattern
-__global__ void gemm_mbarrier_pipeline(float* C, const float* A, const float* B,
-                                       int M, int N, int K) {
-    __shared__ float sA[STAGES][TILE_M][TILE_K];
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
+constexpr int STAGES = 4;    // pipeline depth (stages in flight)
+constexpr int TILE   = 1024; // floats per stage
 
-    // One pipeline object per block, managing STAGES stages
-    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> pipe_state;
-    cuda::pipeline<cuda::thread_scope_block> pipe =
-        cuda::make_pipeline(cooperative_groups::this_thread_block(), &pipe_state);
+__global__ void staged_scale(float* __restrict__ out,
+                             const float* __restrict__ in,
+                             int num_tiles) {
+    __shared__ __align__(16) float buf[STAGES][TILE];
+    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
 
-    int tid = threadIdx.x;
-    int num_loading_threads = ...;  // number of threads responsible for loading
+    auto block = cg::this_thread_block();
+    auto pipe  = cuda::make_pipeline(block, &state);
 
-    // ===== Pipeline prologue: load the first STAGES tiles =====
-    #pragma unroll
-    for (int s = 0; s < STAGES; s++) {
-        // Producer phase: acquire a token, issue cp.async, commit
-        auto token = pipe.producer_acquire();
-        if (tid < num_loading_threads) {
-            cp_async_load_tile(sA[s], A, s * TILE_K);
-            cp_async_load_tile(sB[s], B, s * TILE_K);
-        }
-        // cp.async arrive at the pipeline's mbarrier automatically on completion
+    // Prologue: submit the first STAGES tiles; every block thread participates.
+    for (int s = 0; s < STAGES && s < num_tiles; ++s) {
+        pipe.producer_acquire();
+        cuda::memcpy_async(block, buf[s], in + s * TILE,
+                           sizeof(float) * TILE, pipe);
         pipe.producer_commit();
     }
 
-    int k_tiles = K / TILE_K;
-    for (int k = 0; k < k_tiles; k++) {
-        // ===== Consumer: wait for stage k to be ready =====
-        // cuda::pipeline tracks the completion state of each stage internally via mbarrier
-        auto token = pipe.consumer_wait();
+    for (int t = 0; t < num_tiles; ++t) {
+        const int s = t % STAGES;
 
-        // Compute tile k (sA[k % STAGES], sB[k % STAGES] are ready)
-        compute_tile(sA[k % STAGES], sB[k % STAGES]);
+        // Waits on the stage mbarrier: all cp.async copies of this stage are
+        // complete and visible to the block.
+        pipe.consumer_wait();
 
-        // Release the consumer token (this stage's shared memory can be overwritten now)
+        for (int i = threadIdx.x; i < TILE; i += blockDim.x)
+            out[t * TILE + i] = buf[s][i] * 2.0f;
+
+        // consumer_wait tracks copy completion only; this barrier ensures all
+        // threads finished reading before the stage is refilled.
+        __syncthreads();
         pipe.consumer_release();
 
-        // ===== Producer: start loading stage k + STAGES =====
-        if (k + STAGES < k_tiles) {
-            auto ptoken = pipe.producer_acquire();
-            if (tid < num_loading_threads) {
-                int next_stage = (k + STAGES) % STAGES;
-                cp_async_load_tile(sA[next_stage], A, (k + STAGES) * TILE_K);
-                cp_async_load_tile(sB[next_stage], B, (k + STAGES) * TILE_K);
-            }
+        const int next = t + STAGES;
+        if (next < num_tiles) {
+            pipe.producer_acquire();
+            cuda::memcpy_async(block, buf[next % STAGES], in + next * TILE,
+                               sizeof(float) * TILE, pipe);
             pipe.producer_commit();
         }
     }
-}
-
-// Example: direct low-level mbarrier usage
-// The mbarrier object is 8-byte aligned storage in shared memory
-__shared__ alignas(8) uint64_t bar;
-
-__device__ void init_mbarrier(int expected_count) {
-    // Shared-memory address of the mbarrier (32-bit)
-    uint32_t bar_addr = __cvta_generic_to_shared(&bar);
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;"
-                 :: "r"(bar_addr), "r"(expected_count));
-}
-
-__device__ void producer_phase() {
-    // The producer arrives after finishing its work (cp.async can also arrive
-    // automatically on completion; here the arrive is explicit)
-    uint32_t bar_addr = __cvta_generic_to_shared(&bar);
-    asm volatile(
-        "{\n"
-        ".reg .b64 state;\n"
-        "mbarrier.arrive.shared::cta.b64 state, [%0];\n"
-        "}\n"
-        :: "r"(bar_addr) : "memory");
-}
-
-__device__ void consumer_phase(int expected_parity) {
-    // The consumer polls the mbarrier phase counter until the expected parity
-    // is reached; while the phase is incomplete, the thread releases its
-    // execution slot
-    uint32_t bar_addr = __cvta_generic_to_shared(&bar);
-    asm volatile(
-        "{\n"
-        ".reg .pred p;\n"
-        "waitLoop:\n"
-        "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n"
-        "@!p bra waitLoop;\n"
-        "}\n"
-        :: "r"(bar_addr), "r"(expected_parity) : "memory");
 }
 ```
 

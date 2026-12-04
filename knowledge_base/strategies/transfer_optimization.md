@@ -1,7 +1,6 @@
 # transfer_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: PCIe transfer bandwidth / transfer overhead
 
@@ -14,6 +13,8 @@ Core strategies:
 - **Asynchronous transfers**: `cudaMemcpyAsync` + streams overlap transfers with kernel compute, hiding transfer latency
 - **Merging small transfers**: combine many small `cudaMemcpy` calls into one large transfer to amortize launch overhead (each transfer has a fixed overhead of roughly 1-10 microseconds)
 - **Reducing the total transfer volume**: transfer only what is necessary, reuse data already on the GPU, and compute in place
+
+Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # two_stage_reduction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): warp_reduction_pattern -> block_reduction_pattern
 - Target architecture: all
 - Bottleneck type: insufficient parallelism / reduction (warp-level then block-level reduction)

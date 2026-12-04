@@ -1,7 +1,6 @@
 # data_structure_optimizations
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / memory access efficiency / global memory coalescing
 
@@ -28,6 +27,8 @@ bottleneck of CUDA kernels. Optimizing the data structure can greatly improve me
 
 What these optimizations have in common: they change how data is laid out or represented in memory so
 that the hardware memory system (coalescing, caches, bandwidth) is used more effectively.
+
+Source anchor: CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
 
 ## Applicable Scenarios
 

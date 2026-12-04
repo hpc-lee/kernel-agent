@@ -1,7 +1,6 @@
 # block_size_adaptation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (shared memory / register limited; relieved by reshaping the block)
 
@@ -15,6 +14,8 @@ Typical strategies:
 - **Match hardware granularity**: the block size should be a multiple of 32 (warp size), and the total thread count should avoid landing on register-allocation boundaries
 
 Note: blocks that are too small have insufficient per-block work granularity, and too few warps can hurt latency hiding; blocks that are too large lower occupancy. The optimum is usually between 128-512 threads.
+
+Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.
 
 ## Applicable Scenarios
 

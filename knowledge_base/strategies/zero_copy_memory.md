@@ -1,7 +1,6 @@
 # zero_copy_memory
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (the device must support mapped page-locked memory, i.e., `cudaDeviceProp.canMapHostMemory == 1`)
 - Bottleneck type: transfer bandwidth / programming convenience (small-data scenarios)
 
@@ -16,6 +15,8 @@ Key points:
 - **Zero overhead on integrated GPUs**: on Tegra/SoC, CPU and GPU share physical memory, so zero-copy has no extra bandwidth cost
 
 On discrete GPUs, however, every zero-copy access traverses the PCIe bus: latency is far higher than device memory, and GPU caches cannot efficiently reuse the data. It pays off only when the accessed data volume is tiny (e.g., a scalar read once) or the reuse rate is extremely low.
+
+Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".
 
 ## Applicable Scenarios
 

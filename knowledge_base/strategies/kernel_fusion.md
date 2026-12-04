@@ -1,7 +1,6 @@
 # kernel_fusion
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API overhead / memory bandwidth (redundant reads/writes across kernels)
 
@@ -15,6 +14,8 @@ Typical fusion patterns:
 - Consecutive element-wise operations (scale -> bias -> activation)
 - Reduction + downstream element-wise operations (e.g. LayerNorm)
 - Multiple processing steps over the same data stream (preprocessing -> compute -> postprocessing)
+
+Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`.
 
 ## Applicable Scenarios
 

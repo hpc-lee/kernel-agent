@@ -1,7 +1,6 @@
 # thread_block_cluster
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 / H200 / B100 / B200)
 - Bottleneck type: parallelism / memory latency (sharing data across blocks)
 
@@ -23,6 +22,8 @@ Clusters provide two key capabilities:
 
 Clusters support 1D, 2D, and 3D shapes. The maximum portable cluster size in CUDA is 8 blocks;
 larger sizes are supported when the hardware allows.
+
+Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.
 
 ## Applicable Scenarios
 

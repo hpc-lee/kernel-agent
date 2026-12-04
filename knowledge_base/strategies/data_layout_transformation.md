@@ -1,7 +1,6 @@
 # data_layout_transformation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (bandwidth wasted when the access pattern does not match the data layout)
 
@@ -25,6 +24,8 @@ Common layout-access mismatches:
 Data layout transformation rearranges the storage order of the data before (or during) kernel
 execution so that the access pattern on the hot path matches the storage layout, achieving the best
 coalescing efficiency and bandwidth utilization.
+
+Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
 
 ## Applicable Scenarios
 

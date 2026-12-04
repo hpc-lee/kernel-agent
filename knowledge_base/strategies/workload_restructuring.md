@@ -1,7 +1,6 @@
 # workload_restructuring
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (poor access patterns)
 
@@ -23,6 +22,8 @@ computation order:
   consecutive memory
 - **Transpose optimization**: transpose through shared memory tiles to avoid non-sequential
   writes
+
+Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
 
 ## Applicable Scenarios
 

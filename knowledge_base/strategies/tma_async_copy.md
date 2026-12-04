@@ -1,7 +1,6 @@
 # tma_async_copy
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper's Tensor Memory Accelerator)
 - Bottleneck type: memory bandwidth / instruction throughput (global<->shared copies consume thread instructions)
 
@@ -32,6 +31,8 @@ Advantages of TMA over `cp.async`:
 
 For bandwidth-bound kernels that already use `cp.async`, TMA can squeeze further efficiency out
 of the copy path.
+
+Source anchor: CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using TMA". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/copy_sm90_tma.hpp`.
 
 ## Applicable Scenarios
 

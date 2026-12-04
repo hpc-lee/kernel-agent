@@ -1,7 +1,6 @@
 # sm100_gemm_blockscaled_fp8
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> cp_async_pipelining -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> tensor_core_precision_tuning
 - Target architecture: sm_100a, sm_101a
 - Bottleneck type: compute throughput (Blackwell block-scaled FP8 GEMM; tensor cores and TMEM must be fed continuously)

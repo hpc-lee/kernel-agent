@@ -1,7 +1,6 @@
 # texture_memory_usage
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (texture capabilities vary slightly across generations)
 - Bottleneck type: memory latency / irregular read-only access
 
@@ -21,6 +20,8 @@ On newer architectures (Kepler and later), for **read-only, sequential global me
 `__ldg()` (read-only data cache) is usually on par with or better than the texture path and is
 simpler to use. Texture memory wins mainly in: irregular accesses with 2D/3D spatial locality,
 hardware interpolation, and boundary handling.
+
+Source anchor: CUDA C++ Programming Guide §6.2.14 "Texture Memory".
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # mathematical_transformation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction count
 

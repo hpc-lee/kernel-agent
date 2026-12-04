@@ -1,7 +1,6 @@
 # fused_operations
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: mixed (redundant memory reads/writes between multi-step operations)
 
@@ -27,6 +26,8 @@ Common fusion scenarios:
 - Fusing normalization + activation (e.g. LayerNorm + ReLU)
 - GEMM / convolution + bias + activation (epilogue fusion)
 - Fusing a reduction with a downstream operation
+
+Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`.
 
 ## Applicable Scenarios
 

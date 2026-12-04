@@ -1,7 +1,6 @@
 # shared_memory_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (limited by shared memory)
 
@@ -18,6 +17,8 @@ Common ways to reduce smem usage: shrink the tile size (smaller data blocks mean
 buffers), use narrower data types (float->half/int8), trim unnecessary scratch buffers (remove
 debug/redundant intermediate caches), and redesign the algorithm so multiple stages share the
 same smem block (see shared_memory_reuse).
+
+Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

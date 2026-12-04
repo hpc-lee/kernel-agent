@@ -1,7 +1,6 @@
 # register_blocking
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / shared memory bandwidth
 
@@ -23,6 +22,8 @@ The idea of **register blocking / register tiling**:
 Register blocking is usually combined with shared memory blocking: shared memory solves data
 reuse at the thread block level, register blocking solves reuse within a single thread.
 Their combination is the standard recipe for high-performance GEMM/convolution.
+
+Source anchor: CUDA C++ Programming Guide §10.39 "Maximum Number of Registers per Thread". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

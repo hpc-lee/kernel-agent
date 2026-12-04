@@ -1,7 +1,6 @@
 # grid_size_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / occupancy
 
@@ -16,6 +15,8 @@ A good grid configuration should satisfy:
 - Block size is large enough to make full use of shared memory and register resources
 
 CUDA provides occupancy calculator APIs (e.g. `cudaOccupancyMaxPotentialBlockSize`) to compute the optimal configuration automatically.
+
+Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/device/gemm.h`.
 
 ## Applicable Scenarios
 

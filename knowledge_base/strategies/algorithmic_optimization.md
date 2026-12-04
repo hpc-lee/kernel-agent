@@ -1,7 +1,6 @@
 # algorithmic_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: hybrid / roofline (arithmetic intensity and total work)
 

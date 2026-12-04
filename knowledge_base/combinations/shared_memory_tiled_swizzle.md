@@ -1,7 +1,6 @@
 # shared_memory_tiled_swizzle
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): shared_memory_tiling -> bank_conflict_padding -> access_pattern_swizzling
 - Target architecture: all
 - Bottleneck type: shared-memory bandwidth (tile staging with bank conflicts)

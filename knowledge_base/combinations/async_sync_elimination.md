@@ -1,7 +1,6 @@
 # async_sync_elimination
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): async_pipeline_sync_reduction -> mbarrier_pipeline_synchronization -> warp_specialization
 - Target architecture: sm_90a
 - Bottleneck type: synchronization (block-wide barriers serialize the sm_90a pipeline)

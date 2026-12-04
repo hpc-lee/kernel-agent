@@ -1,7 +1,6 @@
 # sm90_gemm_tma_warpspecialized
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async -> register_tiling_gemm -> tma_swizzle_bank_conflicts
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper warp-specialized TMA GEMM mainloop)

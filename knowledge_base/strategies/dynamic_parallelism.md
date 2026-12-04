@@ -1,7 +1,6 @@
 # dynamic_parallelism
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_35+ (CDP1); sm_90+ (improved CDP2)
 - Bottleneck type: API overhead / CPU-GPU round-trip latency
 

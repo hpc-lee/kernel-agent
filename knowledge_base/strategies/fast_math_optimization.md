@@ -1,7 +1,6 @@
 # fast_math_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (all architectures provide fast math instructions, but the exact instruction set varies by architecture)
 - Bottleneck type: compute throughput (dense use of slow instructions such as special functions, division, and square root)
 
@@ -12,6 +11,8 @@ The CUDA math library provides two families of functions: full-precision version
 For example, on A100 (sm_80) the FP32 `__sinf`/`__cosf`/`__expf` intrinsics map to a single SFU (MUFU) instruction with a throughput of 16 per SM per cycle, whereas the full-precision `sinf`/`cosf`/`expf` have much lower throughput (for `sinf`/`cosf` the slow-path argument reduction for large arguments is roughly an order of magnitude slower than the fast path). Division and square root also have fast variants: `__fdividef(x,y)` is faster than `x/y`, and `rsqrtf(x)` is faster than `1.0f/sqrtf(x)`.
 
 The compiler flag `-use_fast_math` forces every `functionName()` call to be replaced with its `__functionName()` equivalent, and also enables flush-to-zero (FTZ) plus approximate division and square root; it is an aggressive performance tool.
+
+Source anchor: CUDA C++ Programming Guide §17.2 "Intrinsic Functions".
 
 ## Applicable Scenarios
 

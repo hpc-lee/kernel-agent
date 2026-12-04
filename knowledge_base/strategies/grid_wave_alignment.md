@@ -1,7 +1,6 @@
 # grid_wave_alignment
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / tail effect (the last wave is underfull)
 
@@ -15,6 +14,8 @@ Aligning the grid size to an integer multiple of the blocks-per-wave count (i.e.
 - Changing the tile size (indirectly adjusts the grid dimensions)
 
 When choosing the grid dimensions, make `gridDim.x * gridDim.y` an integer multiple of `num_SMs * blocks_per_SM`. For 2D grids, prefer aligning the y dimension (or the larger dimension).
+
+Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
 
 ## Applicable Scenarios
 

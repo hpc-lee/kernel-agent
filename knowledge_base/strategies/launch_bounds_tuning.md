@@ -1,7 +1,6 @@
 # launch_bounds_tuning
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy / register pressure
 

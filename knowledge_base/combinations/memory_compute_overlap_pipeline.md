@@ -1,7 +1,6 @@
 # memory_compute_overlap_pipeline
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): memory_compute_overlap -> cp_async_pipelining -> multi_stage_software_pipeline
 - Target architecture: sm_80
 - Bottleneck type: hybrid (memory and compute are both busy but are not overlapped)

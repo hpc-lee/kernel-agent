@@ -1,7 +1,6 @@
 # sm100_gemm_tcgen05_mainline
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> register_tiling_gemm
 - Target architecture: sm_100a, sm_101a
 - Bottleneck type: compute throughput (Blackwell tcgen05 mainloop; TMEM and tensor-core scheduling limit throughput)

@@ -1,7 +1,6 @@
 # memory_coalescing_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (inefficient global memory access)
 
@@ -21,6 +20,8 @@ If the access pattern is not contiguous (strided access, random indexing, AoS la
 
 Optimizing coalescing means making the warp's accesses fall within the same contiguous, aligned
 address range so that each memory transaction's bytes are maximally utilized.
+
+Source anchor: CUDA C++ Best Practices Guide §10.2.1 "Coalesced Access to Global Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.
 
 ## Applicable Scenarios
 

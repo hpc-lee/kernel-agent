@@ -1,7 +1,6 @@
 # tma_swizzle_bank_conflicts
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 Tensor Memory Accelerator)
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
@@ -23,6 +22,8 @@ Advantages of hardware swizzle:
 - **Fully transparent**: configured through the TMA descriptor; loads and stores using the same
   descriptor are automatically symmetric
 - **Combined with bulk copies**: loading and swizzle/permutation happen in one step
+
+Source anchor: CUDA C++ Programming Guide §10.29.3 "TMA Swizzle". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.
 
 ## Applicable Scenarios
 

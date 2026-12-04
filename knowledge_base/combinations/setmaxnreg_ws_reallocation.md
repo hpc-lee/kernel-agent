@@ -1,7 +1,6 @@
 # setmaxnreg_ws_reallocation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): setmaxnreg_register_reallocation -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
 - Bottleneck type: occupancy / register pressure (warp-specialized roles need different register budgets)

@@ -1,7 +1,6 @@
 # warp_level_primitives
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_50+ (warp shuffle supported since sm_50; the `*_sync` variants must be used on sm_70+)
 - Bottleneck type: warp divergence / shared memory latency / reduction performance
 

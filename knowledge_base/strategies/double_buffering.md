@@ -1,7 +1,6 @@
 # double_buffering
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (latency exposed by serialized load-then-compute)
 
@@ -20,6 +19,8 @@ in shared memory) to overlap loading and computing in time:
 
 Double buffering is a concrete form of prefetching (see prefetching_strategies); it differs in that it
 specifically targets tile loading at the shared memory level and needs space for two buffers.
+
+Source anchor: CUDA C++ Best Practices Guide §10.2.3 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.
 
 ## Applicable Scenarios
 

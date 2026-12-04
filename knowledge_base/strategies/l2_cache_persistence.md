@@ -1,7 +1,6 @@
 # l2_cache_persistence
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (Ampere and newer; some features available since sm_70)
 - Bottleneck type: memory bandwidth / L2 cache hit rate
 
@@ -26,6 +25,8 @@ giving it higher priority so it is less likely to be replaced. The main mechanis
 
 3. **`__ldg` / `const __restrict__`**: hint the compiler that the data is read-only,
    using the read-only data cache path (also called the texture cache / read-only cache)
+
+Source anchor: CUDA C++ Programming Guide §6.2.3 "Device Memory L2 Access Management".
 
 ## Applicable Scenarios
 

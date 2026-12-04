@@ -1,7 +1,6 @@
 # tcgen05_blackwell
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_100a / sm_101a (Blackwell B100/B200 and later, 5th-generation Tensor Cores)
 - Bottleneck type: compute throughput (the wgmma mode of 4th-generation Tensor Cores cannot saturate Blackwell peak throughput)
 
@@ -27,6 +26,8 @@ TMEM is the core innovation of tcgen05: it is storage dedicated to the Tensor Co
 high bandwidth, and the data layout is optimized directly by the hardware. Programs move data
 between registers and TMEM with the `tcgen05.ld` / `tcgen05.st` instructions and perform matrix
 multiplication with `tcgen05.mma`.
+
+Source anchor: PTX ISA §9.7.16 "TensorCore 5th Generation Family Instructions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp`.
 
 ## Applicable Scenarios
 

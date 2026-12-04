@@ -1,7 +1,6 @@
 # wave_quantization_fix
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): grid_wave_alignment -> tail_effect_mitigation
 - Target architecture: all
 - Bottleneck type: wave quantization (the last partial wave leaves SMs idle)

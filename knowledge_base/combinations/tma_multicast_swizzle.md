@@ -1,7 +1,6 @@
 # tma_multicast_swizzle
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): thread_block_cluster -> tma_async_copy -> tma_swizzle_bank_conflicts
 - Target architecture: sm_90
 - Bottleneck type: shared-memory bandwidth / L2 (TMA multicast removes redundant tile fetches; swizzle removes bank conflicts)

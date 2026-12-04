@@ -1,7 +1,6 @@
 # warp_reduction_pattern
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_50+ (`__shfl_down_sync` requires compute capability 5.0 and above)
 - Bottleneck type: parallelism / latency (reduction-style operations)
 
@@ -19,6 +18,8 @@ efficiently inside a single warp:
 
 The warp-level reduction can serve as the first stage of a block-level reduction, or stand alone
 when only warp-sized data needs reduction.
+
+Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # register_tiling_gemm
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (register tiling is a general technique for GEMM-like algorithms, applicable to all architectures)
 - Bottleneck type: compute throughput / memory bandwidth (too many shared memory loads; operands not reused enough)
 
@@ -25,6 +24,8 @@ memory traffic by 64x (about two orders of magnitude).
 
 Register tiling also brings natural ILP (instruction-level parallelism) benefits — multiple
 independent accumulators can be in flight in the pipeline at the same time.
+
+Source anchor: CUDA C++ Best Practices Guide §10.2.3 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.
 
 ## Applicable Scenarios
 
@@ -62,77 +63,80 @@ independent accumulators can be in flight in the pipeline at the same time.
 ## Code Example
 
 ```cuda
-// Scalar version: each warp computes an M_SUB x N_SUB subtile of C (illustrative)
-// Real high-performance implementations should use wmma/mma.sync
-#define M_SUB 8
-#define N_SUB 8
-#define K_SUB 1
+// Register-tiled GEMM: C = A * B with A (MxK) and B (KxN) row-major.
+// A 256-thread block computes a 64x64 output tile. Each thread keeps a 4x4
+// accumulator subtile in registers, so every K step needs only 4 A values +
+// 4 B values from shared memory for 16 FMAs (16x operand reuse per thread).
+constexpr int BM = 64;
+constexpr int BN = 64;
+constexpr int BK = 16;
+constexpr int TM = 4;
+constexpr int TN = 4;
+constexpr int THREADS = (BM / TM) * (BN / TN);  // 16 x 16 = 256
 
-__device__ void register_tiled_gemm(
-    const float* __restrict__ sA,   // shared mem A tile: M_TILE x K_TILE
-    const float* __restrict__ sB,   // shared mem B tile: K_TILE x N_TILE
-    float* C_reg,                    // M_SUB x N_SUB output in registers
-    int M_TILE, int N_TILE, int K_TILE
-) {
-    int warp_id = threadIdx.x / 32;
-    int lane_id = threadIdx.x % 32;
-    // Assume the warp starts at position (warp_m * M_SUB, warp_n * N_SUB)
+__global__ void __launch_bounds__(THREADS)
+gemm_register_tiled(const float* __restrict__ A,
+                    const float* __restrict__ B,
+                    float* __restrict__ C,
+                    int M, int N, int K)
+{
+    __shared__ float As[BM][BK];
+    __shared__ float Bs[BK][BN];
 
-    // K loop: each step reads 1 column of A and 1 row of B from shared memory,
-    // performing M_SUB * N_SUB FMAs
-    for (int k = 0; k < K_TILE; k++) {
-        // Load M_SUB elements of A (the column this warp is responsible for)
-        float a_reg[M_SUB];
-        #pragma unroll
-        for (int m = 0; m < M_SUB; m++) {
-            a_reg[m] = sA[(warp_m_base + m) * K_TILE + k];
-        }
+    const int tx = threadIdx.x % (BN / TN);   // thread column within the tile
+    const int ty = threadIdx.x / (BN / TN);   // thread row within the tile
+    const int row0 = blockIdx.y * BM + ty * TM;
+    const int col0 = blockIdx.x * BN + tx * TN;
 
-        // Load N_SUB elements of B (the row this warp is responsible for)
-        float b_reg[N_SUB];
-        #pragma unroll
-        for (int n = 0; n < N_SUB; n++) {
-            b_reg[n] = sB[k * N_TILE + (warp_n_base + n)];
-        }
-
-        // Outer product: C += outer(A, B)  (M_SUB * N_SUB FMAs, highly parallel)
-        #pragma unroll
-        for (int m = 0; m < M_SUB; m++) {
-            #pragma unroll
-            for (int n = 0; n < N_SUB; n++) {
-                C_reg[m * N_SUB + n] += a_reg[m] * b_reg[n];
-            }
-        }
-    }
-}
-
-// Tensor Core version (illustrative): each warp holds multiple wmma fragments
-// (corresponding to different output positions of the register tile)
-#include <mma.h>
-using namespace nvcuda;
-
-__device__ void wmma_register_tiled_gemm(...) {
-    // Each warp holds 2x2 = 4 accumulator fragments
-    // covering a 32x32 subtile of the output space (each MMA is 16x16)
-    wmma::fragment<wmma::accumulator, 16, 16, 16, float> c[2][2];
-
+    // Per-thread output subtile lives in registers for the whole K loop.
+    float acc[TM][TN];
     #pragma unroll
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < TM; ++i)
         #pragma unroll
-        for (int j = 0; j < 2; j++)
-            wmma::fill_fragment(c[i][j], 0.0f);
+        for (int j = 0; j < TN; ++j)
+            acc[i][j] = 0.0f;
 
-    for (int k = 0; k < K_TILES; k++) {
-        // Load 2 A fragments (2 steps in K, or 2 blocks in M)
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a[2];
-        wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> b[2];
-        // ... load a[0], a[1], b[0], b[1] from shared memory ...
+    for (int k0 = 0; k0 < K; k0 += BK) {
+        // Cooperative global -> shared staging of the K-slice.
+        for (int idx = threadIdx.x; idx < BM * BK; idx += THREADS) {
+            const int r = idx / BK, c = idx % BK;
+            const int gr = blockIdx.y * BM + r, gc = k0 + c;
+            As[r][c] = (gr < M && gc < K) ? A[gr * K + gc] : 0.0f;
+        }
+        for (int idx = threadIdx.x; idx < BK * BN; idx += THREADS) {
+            const int r = idx / BN, c = idx % BN;
+            const int gr = k0 + r, gc = blockIdx.x * BN + c;
+            Bs[r][c] = (gr < K && gc < N) ? B[gr * N + gc] : 0.0f;
+        }
+        __syncthreads();
 
-        // 4 independent mma_syncs: high ILP, and operands are fully reused
-        wmma::mma_sync(c[0][0], a[0], b[0], c[0][0]);
-        wmma::mma_sync(c[0][1], a[0], b[1], c[0][1]);
-        wmma::mma_sync(c[1][0], a[1], b[0], c[1][0]);
-        wmma::mma_sync(c[1][1], a[1], b[1], c[1][1]);
+        // Each K step: load TM + TN operands, issue TM*TN independent FMAs.
+        #pragma unroll
+        for (int k = 0; k < BK; ++k) {
+            float a_reg[TM], b_reg[TN];
+            #pragma unroll
+            for (int i = 0; i < TM; ++i) a_reg[i] = As[ty * TM + i][k];
+            #pragma unroll
+            for (int j = 0; j < TN; ++j) b_reg[j] = Bs[k][tx * TN + j];
+            #pragma unroll
+            for (int i = 0; i < TM; ++i)
+                #pragma unroll
+                for (int j = 0; j < TN; ++j)
+                    acc[i][j] += a_reg[i] * b_reg[j];
+        }
+        __syncthreads();  // tile can be overwritten on the next k0 iteration
+    }
+
+    // Write the register subtile back to global memory.
+    #pragma unroll
+    for (int i = 0; i < TM; ++i) {
+        const int row = row0 + i;
+        if (row >= M) continue;
+        #pragma unroll
+        for (int j = 0; j < TN; ++j) {
+            const int col = col0 + j;
+            if (col < N) C[row * N + col] = acc[i][j];
+        }
     }
 }
 ```

@@ -1,7 +1,6 @@
 # read_only_cache_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_35+ (Kepler and later, for the read-only cache path; the `__ldg`
 - Bottleneck type: memory bandwidth / L1 cache efficiency
 
@@ -29,6 +28,8 @@ Ways to trigger the read-only cache path:
 2. **The `__ldg(&ptr[i])` intrinsic**: explicitly load through the read-only cache
 3. **Texture references / texture objects**: the traditional approach, more powerful but more
    complex to use
+
+Source anchor: CUDA C++ Programming Guide §10.10 "Read-Only Data Cache Load Function".
 
 ## Applicable Scenarios
 

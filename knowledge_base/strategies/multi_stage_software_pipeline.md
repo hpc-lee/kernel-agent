@@ -1,7 +1,6 @@
 # multi_stage_software_pipeline
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software
 - Bottleneck type: memory latency / insufficient compute-load overlap (loads and compute are serial; pipeline depth too shallow)
 
@@ -63,78 +62,91 @@ controlled precisely.
 ## Code Example
 
 ```cuda
-// Multi-stage asynchronous copy pipeline GEMM (sm_80+, using __pipeline_* builtins)
-#include <cuda_pipeline.h>
+// Four-stage GEMM pipeline built on libcu++ cuda::pipeline (sm_80+).
+// Compile with: nvcc -arch=sm_80 (or higher)
+#include <cuda/pipeline>
+#include <cooperative_groups.h>
 
-#define BLOCK_M 128
-#define BLOCK_N 128
-#define BLOCK_K 32
-#define STAGES 3
+namespace cg = cooperative_groups;
 
-// Cooperative 16-byte cp.async copy of a [ROWS][COLS] tile with leading dimension LD.
-template <typename T, int ROWS, int COLS>
-__device__ __forceinline__ void cp_async_tile(T* dst, const T* src, int ld) {
-    constexpr int VEC = 16 / sizeof(T);
-    for (int r = 0; r < ROWS; ++r) {
-        for (int c = threadIdx.x * VEC; c < COLS; c += blockDim.x * VEC) {
-            __pipeline_memcpy_async(dst + r * COLS + c, src + r * ld + c,
-                                    sizeof(T) * VEC);
-        }
+constexpr int BM = 64, BN = 64, BK = 16, STAGES = 4, NT = 256;
+constexpr int ROW_STRIDE = NT / BN;
+constexpr int ROWS_PER_THREAD = BM / ROW_STRIDE;
+
+// Per-thread 16-byte cp.async chunk of a [rows][cols] tile; cols and ld are
+// multiples of 4 floats and the base pointers are 16-byte aligned.
+__device__ __forceinline__ void pipe_copy_tile(
+    float* dst, const float* src, int ld, int rows, int cols,
+    cuda::pipeline<cuda::thread_scope_block>& pipe) {
+    const int chunks_per_row = cols / 4;
+    for (int i = threadIdx.x; i < rows * chunks_per_row; i += blockDim.x) {
+        const int r = i / chunks_per_row;
+        const int c = (i % chunks_per_row) * 4;
+        cuda::memcpy_async(dst + r * cols + c, src + r * ld + c,
+                           cuda::aligned_size_t<16>(16), pipe);
     }
 }
 
-__global__ void multistage_pipelined_gemm(
-    const half* __restrict__ A,
-    const half* __restrict__ B,
-    float* __restrict__ C,
-    int M, int N, int K
-) {
-    __shared__ half sA[STAGES][BLOCK_K][BLOCK_M];
-    __shared__ half sB[STAGES][BLOCK_K][BLOCK_N];
+__global__ void __launch_bounds__(NT) gemm_multistage_pipeline(
+    const float* __restrict__ A, const float* __restrict__ B,
+    float* __restrict__ C, int N, int K) {
+    __shared__ __align__(16) float sA[STAGES][BM][BK];
+    __shared__ __align__(16) float sB[STAGES][BK][BN];
+    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> pstate;
 
-    // === Prologue: preload the first STAGES tiles ===
-    #pragma unroll
-    for (int s = 0; s < STAGES && s * BLOCK_K < K; s++) {
-        // Each thread issues its own aligned 16-byte chunks.
-        cp_async_tile<half, BLOCK_K, BLOCK_M>(
-            &sA[s][0][0], A + (s * BLOCK_K) * M + blockIdx.y * BLOCK_M, M);
-        cp_async_tile<half, BLOCK_K, BLOCK_N>(
-            &sB[s][0][0], B + (s * BLOCK_K) * N + blockIdx.x * BLOCK_N, N);
-        __pipeline_commit();
-    }
+    cg::thread_block block = cg::this_thread_block();
+    cuda::pipeline<cuda::thread_scope_block> pipe =
+        cuda::make_pipeline(block, &pstate);
 
-    int k_tiles = (K + BLOCK_K - 1) / BLOCK_K;
+    const int k_tiles = K / BK;  // M, N and K are assumed to be tile multiples
 
-    // === Main loop: compute the current tile + preload the next tile ===
-    for (int k = 0; k < k_tiles; k++) {
-        // Wait until the current stage's data is ready
-        // (groups earlier than the last STAGES-1 commits have completed)
-        __pipeline_wait_prior(STAGES - 2);  // tile k is the oldest in flight
-        __syncthreads();  // make the shared memory data visible to all threads in the block
-
-        int cur_stage = k % STAGES;
-
-        // Compute with sA[cur_stage] / sB[cur_stage]
-        compute_block(sA[cur_stage], sB[cur_stage], ...);
-
-        __syncthreads();
-
-        // Start the asynchronous load of the next tile (into the next stage's buffer)
-        int next_k = k + STAGES;
-        if (next_k < k_tiles) {
-            int next_stage = next_k % STAGES;
-            cp_async_tile<half, BLOCK_K, BLOCK_M>(
-                &sA[next_stage][0][0],
-                A + (next_k * BLOCK_K) * M + blockIdx.y * BLOCK_M, M);
-            cp_async_tile<half, BLOCK_K, BLOCK_N>(
-                &sB[next_stage][0][0],
-                B + (next_k * BLOCK_K) * N + blockIdx.x * BLOCK_N, N);
+    // Prologue: fill STAGES-1 stages, one producer_commit per stage.
+    for (int s = 0; s < STAGES - 1; ++s) {
+        pipe.producer_acquire();
+        if (s < k_tiles) {
+            pipe_copy_tile(&sA[s][0][0], A + blockIdx.y * BM * K + s * BK, K, BM, BK, pipe);
+            pipe_copy_tile(&sB[s][0][0], B + s * BK * N + blockIdx.x * BN, N, BK, BN, pipe);
         }
-        // Always commit: keeps exactly STAGES groups in flight, so the wait at the
-        // top of the next iteration always blocks until the current tile is ready,
-        // including in the drain phase (an empty group completes immediately)
-        __pipeline_commit();
+        pipe.producer_commit();
     }
+
+    const int tx = threadIdx.x % BN;
+    const int ty = threadIdx.x / BN;
+    float acc[ROWS_PER_THREAD];
+    #pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i) acc[i] = 0.0f;
+
+    for (int k = 0; k < k_tiles; ++k) {
+        // Stage in the next tile, one producer_commit per iteration; an empty
+        // commit still completes its stage barrier during the drain phase.
+        pipe.producer_acquire();
+        const int next = k + STAGES - 1;
+        if (next < k_tiles) {
+            const int ns = next % STAGES;
+            pipe_copy_tile(&sA[ns][0][0], A + blockIdx.y * BM * K + next * BK, K, BM, BK, pipe);
+            pipe_copy_tile(&sB[ns][0][0], B + next * BK * N + blockIdx.x * BN, N, BK, BN, pipe);
+        }
+        pipe.producer_commit();
+
+        pipe.consumer_wait();  // the oldest committed stage is ready
+        block.sync();          // make the shared tile visible to the whole block
+
+        const int cs = k % STAGES;
+        #pragma unroll
+        for (int kk = 0; kk < BK; ++kk) {
+            const float b = sB[cs][kk][tx];
+            #pragma unroll
+            for (int i = 0; i < ROWS_PER_THREAD; ++i)
+                acc[i] += sA[cs][ty + ROW_STRIDE * i][kk] * b;
+        }
+
+        block.sync();             // all reads of stage cs are finished
+        pipe.consumer_release();  // hand the stage back to the pipeline
+    }
+
+    #pragma unroll
+    for (int i = 0; i < ROWS_PER_THREAD; ++i)
+        C[(blockIdx.y * BM + ty + ROW_STRIDE * i) * N + blockIdx.x * BN + tx] = acc[i];
 }
 ```
 

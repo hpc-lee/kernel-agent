@@ -1,7 +1,6 @@
 # sm90_gemm_tma_no_ws
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> wgmma_async -> multi_stage_software_pipeline
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM without warp specialization; TMA producer and wgmma consumer share warps)

@@ -1,7 +1,6 @@
 # occupancy_memory_codesign
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / insufficient occupancy
 
@@ -19,6 +18,8 @@ Occupancy-memory codesign means optimizing simultaneously:
 Core idea: do not simply chase the highest occupancy; find the best balance between occupancy and
 per-thread memory efficiency. Some kernels already hide latency well at 50% occupancy; pushing
 occupancy further can hurt because too few registers per thread cause more instruction replays.
+
+Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

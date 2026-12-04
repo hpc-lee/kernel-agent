@@ -1,7 +1,6 @@
 # memory_layout_permutation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (TMA/`cute::Swizzle` specializations are architecture-specific; the layout concept is universal)
 - Bottleneck type: memory latency / shared-memory bank conflicts / L2 bandwidth (layout mismatch with the hot access pattern)
 

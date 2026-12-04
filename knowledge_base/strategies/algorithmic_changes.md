@@ -1,7 +1,6 @@
 # algorithmic_changes
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: algorithm / compute throughput / memory bandwidth
 
@@ -15,6 +14,8 @@ Replacing the algorithm changes the asymptotic complexity or the constant factor
 - **Sorting -> radix sort**: for integer or float keys, radix sort has complexity O(n × k / w), where k is the number of key bits and w is the radix width (bits per digit), far better than the Ω(n log n) lower bound of comparison-based sorting. Thrust's `thrust::sort` uses radix sort internally for integer types.
 
 Prefer "switching to a different algorithm" over "making the same algorithm faster". Library implementations (cuBLAS, cuFFT, cuDNN, Thrust, CUB) are usually already close to the hardware limit.
+
+Source anchor: CUDA C++ Best Practices Guide §12 "Instruction Optimization".
 
 ## Applicable Scenarios
 
@@ -38,49 +39,27 @@ Prefer "switching to a different algorithm" over "making the same algorithm fast
 ## Code Example
 
 ```cuda
-// Example: replace a naive large-kernel convolution with cuFFT
-#include <cufft.h>
+// Algorithmic change: serial scan (32 dependent adds per warp)
+// -> Kogge-Stone warp scan (log2(32) = 5 shuffle steps).
+// Build: nvcc -arch=sm_70 or newer. blockDim.x must be a multiple of 32.
+#include <cuda_runtime.h>
 
-// Naive direct convolution (high complexity, before replacement)
-__global__ void naive_conv2d(float* out, const float* in, const float* kernel,
-                             int H, int W, int C, int K) {
-    // ... O(H*W*K*K*C_in*C_out) complexity ...
-}
+__global__ void warp_inclusive_scan(const float* __restrict__ in,
+                                    float* __restrict__ out, int n) {
+    const int idx  = blockIdx.x * blockDim.x + threadIdx.x;
+    const int lane = threadIdx.x & 31;
+    float v = (idx < n) ? in[idx] : 0.0f;
 
-// FFT convolution (after replacement; much faster for large kernels)
-void fft_conv2d(float* out, const float* in, const float* kernel,
-                int H, int W, int C, int K) {
-    // in_fft, kernel_fft, out_fft are pre-allocated device buffers of
-    // size H*W*C*2 (complex values)
-    cufftHandle plan;
-    int n[] = {H, W};
-    // FFT in the complex domain
-    cufftPlanMany(&plan, 2, n, NULL, 1, H*W, NULL, 1, H*W, CUFFT_C2C, C);
-    cufftExecC2C(plan, (cufftComplex*)in, (cufftComplex*)in_fft, CUFFT_FORWARD);
-    cufftExecC2C(plan, (cufftComplex*)kernel, (cufftComplex*)kernel_fft, CUFFT_FORWARD);
-    // Element-wise multiplication in the frequency domain
-    pointwise_mul<<<...>>>(in_fft, kernel_fft, out_fft, H*W*C);
-    // Inverse FFT
-    cufftExecC2C(plan, (cufftComplex*)out_fft, (cufftComplex*)out, CUFFT_INVERSE);
-    cufftDestroy(plan);
-}
-```
-
-```cuda
-// Example: replace a naive warp reduction with CUB BlockReduce
-#include <cub/cub.cuh>
-
-__global__ void reduce_sum(float* out, const float* in, int N) {
-    typedef cub::BlockReduce<float, 256> BlockReduce;
-    __shared__ typename BlockReduce::TempStorage temp;
-
-    float sum = 0.0f;
-    for (int i = blockIdx.x * 256 + threadIdx.x; i < N; i += gridDim.x * 256) {
-        sum += in[i];
+    // Kogge-Stone: every step doubles the window a lane has accumulated.
+    #pragma unroll
+    for (int offset = 1; offset < 32; offset <<= 1) {
+        float t = __shfl_up_sync(0xffffffffu, v, offset);
+        if (lane >= offset) v += t;
     }
-    sum = BlockReduce(temp).Sum(sum);
 
-    if (threadIdx.x == 0) out[blockIdx.x] = sum;
+    if (idx < n) out[idx] = v;
+    // This is a per-warp scan. A block/grid-wide scan adds the carry of the
+    // preceding warps/blocks in one extra pass (or use cub::DeviceScan).
 }
 ```
 

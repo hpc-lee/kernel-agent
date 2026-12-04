@@ -1,7 +1,6 @@
 # ampere_3xtf32_gemm
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): tensor_core_precision_tuning -> mma_sync_instructions -> register_tiling_gemm -> multiple_accumulators
 - Target architecture: sm_80
 - Bottleneck type: compute throughput (FP32 GEMM: tensor cores idle because full FP32 accuracy is required)

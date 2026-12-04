@@ -1,7 +1,6 @@
 # workload_balancing
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / load balancing
 
@@ -22,6 +21,8 @@ Load-balancing optimizations include:
   reach the sync point at nearly the same time
 - **Dynamic task assignment**: fetch work dynamically from a global task pool with atomic
   counters (like the work-queue pattern of persistent kernels)
+
+Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
 
 ## Applicable Scenarios
 

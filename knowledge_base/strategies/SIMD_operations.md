@@ -1,7 +1,6 @@
 # SIMD_operations
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_53+ (half2 vector arithmetic, e.g., `__hfma2`); sm_80+ best for BF16 and overall performance
 - Bottleneck type: mixed / compute throughput
 
@@ -22,6 +21,8 @@ Note: this strategy shares its mechanism with the identically named strategy
 `SIMD_operations` under the `compute_bound` category; they can cross-reference each other.
 The difference is the application scenario — this one emphasizes raising arithmetic intensity
 and compute density through vectorization under a mixed bottleneck.
+
+Source anchor: CUDA C++ Programming Guide §10.7 "Mathematical Functions".
 
 ## Applicable Scenarios
 

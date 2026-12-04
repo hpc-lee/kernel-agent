@@ -1,7 +1,6 @@
 # persistent_kernels
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API launch overhead (extremely fine-grained tasks)
 
@@ -20,6 +19,8 @@ For API-overhead-dominated workloads, the advantages of persistent kernels:
 - **Zero launch overhead**: launched only once; task scheduling is then handled entirely in hardware
 - **Extremely low latency**: tasks are processed immediately upon arrival, with no kernel launch wait
 - **Sustained high utilization**: the GPU never goes idle from kernel switching
+
+Source anchor: CUDA C++ Programming Guide §6.2.8 "Asynchronous Concurrent Execution". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp`.
 
 ## Applicable Scenarios
 

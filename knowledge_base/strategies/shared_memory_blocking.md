@@ -1,7 +1,6 @@
 # shared_memory_blocking
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (dynamic shared memory above 48 KB requires opt-in on all archs; TMA-based blocking is sm_90+)
 - Bottleneck type: memory latency / memory bandwidth (repeated global-memory access to a reusable tile)
 

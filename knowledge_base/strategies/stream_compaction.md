@@ -1,7 +1,6 @@
 # stream_compaction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp branch divergence / compute efficiency
 
@@ -32,6 +31,8 @@ The benefits of stream compaction:
 
 The cost is the compaction itself (about 2-3 passes over global memory). Compaction pays
 off only when the downstream computation is large enough.
+
+Source anchor: CUB documentation: `cub::DeviceSelect::If` and `cub::DeviceScan`. CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.
 
 ## Applicable Scenarios
 
@@ -74,121 +75,47 @@ off only when the downstream computation is large enough.
 ## Code Example
 
 ```cuda
-#include <thrust/device_vector.h>
-#include <thrust/copy.h>
-#include <thrust/sequence.h>
+#include <cuda_runtime.h>
 
-// Example 1: simple stream compaction with thrust::copy_if
-struct is_positive {
-    __host__ __device__
-    bool operator()(float x) { return x > 0.0f; }
-};
+// Stream compaction with a warp-level marking + exclusive-scan + scatter.
+// Keeps the positive elements of `in` (n items) and packs them densely into
+// out. `d_count` must be zeroed before the launch; out must hold n elements.
+// Launch with a block size that is a multiple of 32 (e.g. 256).
+__global__ void compact_positive(const float* __restrict__ in,
+                                 float* __restrict__ out,
+                                 int* __restrict__ d_count,
+                                 int n)
+{
+    const int tid  = blockIdx.x * blockDim.x + threadIdx.x;
+    const int lane = threadIdx.x & 31;
+    const unsigned full = 0xffffffffu;
 
-void compact_positive_thrust(const float* d_in, int N,
-                             float* d_out, int* d_out_count) {
-    // Compact the positive numbers with thrust::copy_if
-    // Note: thrust allocates temp storage automatically and computes the output count
-    thrust::device_ptr<const float> in_ptr = thrust::device_pointer_cast(d_in);
-    thrust::device_ptr<float> out_ptr = thrust::device_pointer_cast(d_out);
+    // Tail lanes stay in the ballot with keep = false (no early return).
+    const bool keep = (tid < n) && (in[tid] > 0.0f);
 
-    auto end = thrust::copy_if(in_ptr, in_ptr + N, out_ptr, is_positive());
-    int count = end - out_ptr;
-    *d_out_count = count;
+    // Marking + exclusive prefix sum inside the warp: `rank` is the number of
+    // keepers in lower lanes, i.e. the keeper's slot within the warp.
+    const unsigned ballot = __ballot_sync(full, keep);
+    const int rank  = __popc(ballot & ((1u << lane) - 1));
+    const int count = __popc(ballot);
+
+    // One atomicAdd per warp reserves a contiguous, collision-free range.
+    int base = 0;
+    if (lane == 0 && count > 0) base = atomicAdd(d_count, count);
+    base = __shfl_sync(full, base, 0);
+
+    // Scatter: every keeper writes at its warp base + intra-warp rank.
+    if (keep) out[base + rank] = in[tid];
 }
 
-// Example 2: stream compaction with indices (preserve original positions)
-void compact_with_indices(const float* d_in, int N,
-                          float* d_out_vals, int* d_out_indices,
-                          int* d_out_count) {
-    // Generate the index sequence [0, 1, 2, ..., N-1]
-    thrust::device_vector<int> indices(N);
-    thrust::sequence(indices.begin(), indices.end());
-
-    // Pack (value, index) together for compaction
-    // Simplified here to compact values and indices separately; zip_iterator
-    // works in practice
-    thrust::device_ptr<const float> in_vals = thrust::device_pointer_cast(d_in);
-    thrust::device_ptr<float> out_vals = thrust::device_pointer_cast(d_out_vals);
-    thrust::device_ptr<int> out_idx = thrust::device_pointer_cast(d_out_indices);
-
-    // Generate the flag array
-    thrust::device_vector<int> flags(N);
-    thrust::transform(in_vals, in_vals + N, flags.begin(),
-        [] __device__ (float x) { return x > 0.0f ? 1 : 0; });
-
-    // Compact values and indices with copy_if (using the same predicate)
-    auto val_end = thrust::copy_if(in_vals, in_vals + N, out_vals, is_positive());
-    int count = val_end - out_vals;
-    *d_out_count = count;
-
-    // Compact the corresponding indices with the same predicate
-    thrust::copy_if(indices.begin(), indices.end(), out_idx,
-        [=] __host__ __device__ (int i) { return d_in[i] > 0.0f; });
-    // Note: the lambda above captures the raw pointer; executing the predicate
-    // on the host would be problematic. In practice, generate the flag array
-    // first, then use the flags for copy_if.
-}
-
-// Example 3: hand-written warp-level compaction (ballot + prefix sum + shuffle)
-__device__ int warp_compact_indices(bool predicate, int warp_lane) {
-    unsigned int mask = 0xffffffff;
-    // Vote: which lanes satisfy the condition
-    unsigned int ballot = __ballot_sync(mask, predicate);
-    // Count the satisfying lanes before the current lane (compact index)
-    unsigned int lane_mask = (1u << warp_lane) - 1;
-    int compact_idx = __popc(ballot & lane_mask);
-    // The total is in lane 0
-    return compact_idx;  // the return value is meaningless for false-predicate threads
-}
-
-__global__ void warp_compact_demo(float* out, const float* in, int N,
-                                  int* out_count) {
-    // Simplified example: warp-level compaction using shared memory to gather results
-    // Real block-level compaction needs extra handling
-    __shared__ int s_warp_offset;  // base offset of this warp
-
-    int tid = threadIdx.x;
-    int lane = tid % 32;
-    int warp_id = tid / 32;
-    unsigned int mask = 0xffffffff;
-
-    float val = 0.0f;
-    bool keep = false;
-    if (tid < N) {
-        val = in[tid];
-        keep = val > 0.0f;  // keep condition
-    }
-
-    // Compute the compact index within the warp
-    int local_idx = warp_compact_indices(keep, lane);
-    int warp_count = __popc(__ballot_sync(mask, keep));
-
-    // Write output (simplified: assume the output space is large enough)
-    // In practice, block/grid-level offsets are needed (via atomicAdd or prefix sums)
-    if (keep) {
-        // base_offset here needs a global prefix sum
-        // int write_pos = base_offset + local_idx;
-        // out[write_pos] = val;
-    }
-}
-
-// Example 4: CUB DeviceSelect::If usage (pseudo-code showing the API structure)
-// #include <cub/cub.cuh>
-// void cub_compact(const float* d_in, float* d_out, int* d_out_count, int N) {
-//     void* d_temp_storage = nullptr;
-//     size_t temp_storage_bytes = 0;
-//     // First call: compute the required temp storage size
-//     cub::DeviceSelect::If(d_temp_storage, temp_storage_bytes,
-//                           d_in, d_out, d_out_count, N,
-//                           [] __device__ (float x) { return x > 0.0f; });
-//     // Allocate temp storage
-//     cudaMalloc(&d_temp_storage, temp_storage_bytes);
-//     // Second call: actually perform the compaction
-//     cub::DeviceSelect::If(d_temp_storage, temp_storage_bytes,
-//                           d_in, d_out, d_out_count, N,
-//                           [] __device__ (float x) { return x > 0.0f; });
-//     cudaFree(d_temp_storage);
-// }
+// Host side:
+//   cudaMemsetAsync(d_count, 0, sizeof(int), stream);
+//   compact_positive<<<(n + 255) / 256, 256, 0, stream>>>(in, out, d_count, n);
+//   cudaMemcpyAsync(&h_count, d_count, sizeof(int), cudaMemcpyDeviceToHost,
+//                   stream);  // read the count back on the stream
+//
+// The result is dense but the order across warps/blocks is not stable; use
+// cub::DeviceSelect::If (stable, with reusable temp storage) when order matters.
 ```
 
 ## Caveats

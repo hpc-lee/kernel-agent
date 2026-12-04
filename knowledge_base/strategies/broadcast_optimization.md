@@ -1,7 +1,6 @@
 # broadcast_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (mechanisms differ slightly by architecture)
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
@@ -20,6 +19,8 @@ Typical scenarios:
 - **Converting column accesses to row accesses**: extract the common factor of column accesses and broadcast it
 - **Reduction-style operations**: use warp shuffles instead of shared memory reads/writes to avoid bank conflicts
 - **Reading a common row/column of a 2D array**: load the common row into registers and share it within the warp
+
+Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".
 
 ## Applicable Scenarios
 

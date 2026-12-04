@@ -1,7 +1,6 @@
 # warp_tiling
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (warp tiling is a general hierarchical tiling technique for GEMM/convolution)
 - Bottleneck type: compute throughput / shared memory bandwidth (work distribution and data reuse among warps within a CTA)
 
@@ -24,6 +23,8 @@ Warp tiling serves three key purposes:
 A typical layout: CTA output 128x128, 8 warps arranged as 2x4 (2 rows, 4 columns), each warp
 handling a 64x32 output. On each K step, warps in the same row share the same A data and warps
 in the same column share the same B data.
+
+Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.
 
 ## Applicable Scenarios
 

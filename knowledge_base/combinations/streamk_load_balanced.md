@@ -1,7 +1,6 @@
 # streamk_load_balanced
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): persistent_kernels -> workload_balancing -> tail_effect_mitigation -> atomic_optimization -> grid_wave_alignment
 - Target architecture: all
 - Bottleneck type: insufficient parallelism / load imbalance (Stream-K assigns partial tiles to balance waves)

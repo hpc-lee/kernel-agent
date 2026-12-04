@@ -1,7 +1,6 @@
 # sm90_gemm_sparse
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): compression_techniques -> tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper sparse GEMM; metadata and three TMA streams must stay in lockstep)

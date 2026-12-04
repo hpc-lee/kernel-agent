@@ -1,7 +1,6 @@
 # bank_conflict_padding
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
@@ -18,6 +17,8 @@ landed on the same bank are spread across different banks. The common practice i
 of a 2D array (`[rows][cols+1]`), which shifts the starting address of each row by one position on the bank dimension.
 
 On 32-bank architectures, conflicts are worst when the access stride is a multiple of 32; padding breaks this alignment.
+
+Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/layout/matrix.h`.
 
 ## Applicable Scenarios
 

@@ -1,7 +1,6 @@
 # instruction_scheduling_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction mix (unbalanced ALU/SFU/FMA utilization)
 

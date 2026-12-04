@@ -1,7 +1,6 @@
 # tensor_core_utilization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later all have Tensor Cores)
 - Bottleneck type: compute throughput (FMA/arithmetic-instruction-bound, Tensor Cores underused)
 

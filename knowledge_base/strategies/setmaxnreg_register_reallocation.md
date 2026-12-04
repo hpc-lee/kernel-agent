@@ -1,7 +1,6 @@
 # setmaxnreg_register_reallocation
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90a+ (H100/H200/B100/B200)
 - Bottleneck type: occupancy / register resources (warp specialization scenarios)
 
@@ -23,6 +22,8 @@ per-thread register count of each warpgroup at runtime. The CTA maintains a shar
 This way the producer can run with very few registers (e.g., 64) and hand most of the register
 space to the consumer (e.g., 192 or 256), substantially increasing the consumer's accumulator/
 data tile size without reducing occupancy.
+
+Source anchor: PTX ISA §9.7.19.5 "Miscellaneous Instructions: setmaxnreg". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/reg_reconfig.h`.
 
 ## Applicable Scenarios
 
@@ -48,37 +49,50 @@ data tile size without reducing occupancy.
 ## Code Example
 
 ```cuda
-// Producer and consumer dynamically adjust registers in a warp-specialized kernel
-// Compile with: -arch=sm_90a and -maxrregcount=255
+// Warp-specialized register reallocation (requires sm_90a, PTX ISA 8.0+).
+// Compile with: nvcc -arch=sm_90a -O3
+// __launch_bounds__(384, 1) caps the initial allocation at 65536/384 = 168
+// registers/thread (multiple-of-8 rounding), so the producer's .dec and the
+// consumers' .inc targets are both legal relative to the starting count.
+#include <cuda_runtime.h>
 
-__global__ void specialized_kernel(...) {
-    // warpgroup 0: producer — only loads data, needs few registers
-    if (threadIdx.x < blockDim.x / 2) {
-        // Release registers: from 255 down to 64
-        asm volatile("setmaxnreg.dec.sync.aligned.u32 64;");
+constexpr int kThreads   = 384;   // 3 warpgroups: 1 producer + 2 consumers
+constexpr int kTile      = 2048;  // floats staged in shared memory
+constexpr int kProducers = 128;   // threads in the producer warpgroup
 
-        // Producer loop: load data into shared memory
-        while (...) {
-            // Pseudo-code; use __pipeline_memcpy_async or cp.async in practice
-            cp.async_load_to_shared();
-            // ...
+__global__ void __launch_bounds__(kThreads, 1)
+specialized_reduce(const float* __restrict__ in,
+                   float* __restrict__ out,
+                   int n)
+{
+    __shared__ float smem[kTile];
+    const int tid = threadIdx.x;
+
+    if (tid < kProducers) {
+        // Producer warpgroup: give back registers, keep 40 per thread.
+        asm volatile("setmaxnreg.dec.sync.aligned.u32 40;\n");
+        for (int i = tid; i < kTile; i += kProducers) {
+            const int g = blockIdx.x * kTile + i;
+            smem[i] = (g < n) ? in[g] : 0.0f;
         }
+    } else {
+        // Consumer warpgroups: raise to 232 registers per thread. This blocks
+        // until the producer's released registers reach the CTA pool.
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 232;\n");
     }
-    // warpgroup 1: consumer — compute-intensive, needs many registers
-    else {
-        // Request more registers: raise from the initial value to 192
-        // Blocks until the CTA register pool has enough space
-        asm volatile("setmaxnreg.inc.sync.aligned.u32 192;");
 
-        // Consumer loop: use the larger register file for wgmma and other compute
-        float acc[48];  // many more accumulators thanks to the extra registers
-        #pragma unroll
-        for (int i = 0; i < 48; i++) acc[i] = 0.0f;
+    __syncthreads();  // producer's shared-memory stores are now visible
 
-        while (...) {
-            // wgmma / mma compute...
-            compute_with_large_accumulators(acc);
-        }
+    if (tid >= kProducers) {
+        // Registers obtained via .inc have undefined contents: initialize.
+        float acc = 0.0f;
+        const int c = tid - kProducers;                  // 0..255
+        for (int i = c; i < kTile; i += kThreads - kProducers)
+            acc += smem[i];
+        for (int off = 16; off > 0; off >>= 1)
+            acc += __shfl_down_sync(0xffffffffu, acc, off);
+        if ((c & 31) == 0)  // one partial sum per consumer warp
+            out[blockIdx.x * ((kThreads - kProducers) / 32) + c / 32] = acc;
     }
 }
 ```

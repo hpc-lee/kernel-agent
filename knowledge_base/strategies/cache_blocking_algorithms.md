@@ -1,7 +1,6 @@
 # cache_blocking_algorithms
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 cache hit rate)
 
@@ -20,6 +19,8 @@ inner iteration re-reads data. With blocking:
 
 Cache blocking is the **first-priority optimization** for memory-bandwidth-bound kernels; almost every
 high-performance GPU kernel (GEMM, convolution, attention, FFT, etc.) is built on blocked algorithms.
+
+Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

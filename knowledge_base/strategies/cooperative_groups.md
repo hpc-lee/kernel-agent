@@ -1,7 +1,6 @@
 # cooperative_groups
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters
 - Bottleneck type: parallelism / synchronization overhead (cross-block collaboration)
 
@@ -21,6 +20,8 @@ CG provides several thread-group abstractions:
 `grid_group` combined with cooperative launch (`cudaLaunchCooperativeKernel`) lets algorithms that
 require global synchronization (e.g., multi-grid iterations, domain-decomposition solvers) complete
 within a single kernel, avoiding the overhead of multiple kernel launches.
+
+Source anchor: CUDA C++ Programming Guide §11 "Cooperative Groups".
 
 ## Applicable Scenarios
 

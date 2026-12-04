@@ -1,7 +1,6 @@
 # async_pipeline_sync_reduction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation)
 - Bottleneck type: synchronization overhead (replacing __syncthreads() spin barriers with mbarrier phase synchronization)
 
@@ -17,6 +16,8 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 - Only the consumers that actually need the data block; producers can proceed to the next step
 - Supports fine-grained, stage-level waiting (wait for the first N stages, not the whole block)
 - In warp specialization, a consumer warpgroup waits precisely for the data it needs, while a producer warpgroup keeps loading without being blocked
+
+Source anchor: CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies using cuda::pipeline". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/pipeline/sm90_pipeline.hpp`.
 
 ## Applicable Scenarios
 

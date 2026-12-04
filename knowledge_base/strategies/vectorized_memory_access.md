@@ -1,7 +1,6 @@
 # vectorized_memory_access
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / instruction throughput (too many address computations and load instructions)
 
@@ -23,6 +22,8 @@ With vectorized loads (`float4` / `int4` / `half2` / `double2`), a single instru
 
 For bandwidth-bound kernels with regular access patterns, vectorization is nearly a zero-cost
 optimization.
+
+Source anchor: CUDA C++ Programming Guide §10.3 "Built-in Vector Types". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/array.h`.
 
 ## Applicable Scenarios
 

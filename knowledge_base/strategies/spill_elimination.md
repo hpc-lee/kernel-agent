@@ -1,7 +1,6 @@
 # spill_elimination
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: register spilling / memory bandwidth / latency
 

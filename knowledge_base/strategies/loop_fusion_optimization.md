@@ -1,7 +1,6 @@
 # loop_fusion_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / global memory access count
 
@@ -17,6 +16,8 @@ On GPUs, memory bandwidth is often the bottleneck. Multiple independent kernels 
 The CUDA C++ Best Practices Guide stresses the importance of reducing global memory accesses - every kernel launch introduces global memory read/write overhead; if multiple steps can be done inside a single kernel, that traffic is saved.
 
 The opposite of loop fusion is loop distribution / fission, which is sometimes necessary too (e.g., to reduce register pressure or increase parallelism), but in most bandwidth-bound scenarios fusion wins.
+
+Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations".
 
 ## Applicable Scenarios
 

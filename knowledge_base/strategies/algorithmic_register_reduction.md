@@ -1,7 +1,6 @@
 # algorithmic_register_reduction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (register-limited)
 
@@ -12,6 +11,8 @@ The register file of each SM is finite (e.g., 65,536 32-bit registers / 256KB pe
 Reducing the per-thread register count through algorithmic restructuring allows more active warps to reside on the same hardware, improving latency hiding and overall throughput. Common approaches: shrink tile sizes, adopt a streaming variant so that multiple intermediate results are not held simultaneously, and stage scalar accumulators in shared memory and read them back in one pass.
 
 Once register pressure drops below a certain threshold, the occupancy gain brings significant latency-hiding benefits; but beyond a certain occupancy (typically 50%-75%), marginal returns diminish.
+
+Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" and §10.38 "Launch Bounds".
 
 ## Applicable Scenarios
 

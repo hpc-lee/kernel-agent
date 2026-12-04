@@ -1,7 +1,6 @@
 # reduce_synchronization_frequency
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: synchronization overhead / latency (__syncthreads hotspots)
 
@@ -38,68 +37,46 @@ With fewer barriers, warps execute longer runs of instructions, the pipelines st
 ## Code Example
 
 ```cuda
-// Scenario: tiled GEMM with one __syncthreads per k step
-// Original: K=1024, BK=16 -> 64 k steps
+// Reduce __syncthreads() frequency by widening the k-tile: the same tiled GEMM
+// is instantiated with BK=16 and BK=64, so the wide tile covers four k-steps
+// per barrier pair. No architecture-specific instructions.
 
-#define BK 16  // k-tile size
-__global__ void gemm_many_sync(float* C, const float* A, const float* B,
-                               int M, int N, int K) {
+constexpr int TM = 16;
+constexpr int TN = 16;
+constexpr int NT = TM * TN;  // 256 threads, one output element per thread
+
+template <int BK>
+__global__ void __launch_bounds__(NT) gemm_tiled_ktile(
+    const float* __restrict__ A, const float* __restrict__ B,
+    float* __restrict__ C, int N, int K) {
     __shared__ float sA[TM][BK];
     __shared__ float sB[BK][TN];
+
+    const int lr = threadIdx.x / TN;  // local output row
+    const int lc = threadIdx.x % TN;  // local output column
     float acc = 0.0f;
 
-    for (int k = 0; k < K; k += BK) {
-        // load the tile
-        sA[threadIdx.y][threadIdx.x] = A[...];
-        sB[threadIdx.y][threadIdx.x] = B[...];
-        __syncthreads();  // one sync per k step (1)
+    for (int k0 = 0; k0 < K; k0 += BK) {  // assumes K % BK == 0
+        // Strided load loops cover the whole enlarged tile before the barrier.
+        for (int i = threadIdx.x; i < TM * BK; i += NT)
+            sA[i / BK][i % BK] = A[(blockIdx.y * TM + i / BK) * K + k0 + i % BK];
+        for (int i = threadIdx.x; i < BK * TN; i += NT)
+            sB[i / TN][i % TN] = B[(k0 + i / TN) * N + blockIdx.x * TN + i % TN];
 
-        // compute a small tile
-        for (int i = 0; i < BK; i++) {
-            acc += sA[threadIdx.y][i] * sB[i][threadIdx.x];
-        }
-        __syncthreads();  // one sync per k step (2)
+        __syncthreads();  // one barrier per k-tile: data ready
+
+        #pragma unroll
+        for (int kk = 0; kk < BK; ++kk)
+            acc += sA[lr][kk] * sB[kk][lc];
+
+        __syncthreads();  // one barrier per k-tile: tile reusable
     }
-    // total: 2 * (K/BK) = 128 barriers
+
+    C[(blockIdx.y * TM + lr) * N + blockIdx.x * TN + lc] = acc;
 }
 
-// Optimized: enlarge the k-tile to 64, merging 4 sub-tiles per big sync
-#define BK_LARGE 64  // larger k-tile
-__global__ void gemm_fewer_sync(float* C, const float* A, const float* B,
-                                 int M, int N, int K) {
-    __shared__ float sA[TM][BK_LARGE];  // more shared memory
-    __shared__ float sB[BK_LARGE][TN];
-    float acc = 0.0f;
-
-    for (int k = 0; k < K; k += BK_LARGE) {
-        // load the large tile (more data)
-        sA[threadIdx.y][threadIdx.x] = A[...];
-        // ... needs more load steps (threads < BK_LARGE)
-        __syncthreads();  // one sync per large k-tile (1)
-
-        // multiple sub-computations inside the large tile; no more barriers
-        for (int i = 0; i < BK_LARGE; i++) {
-            acc += sA[threadIdx.y][i] * sB[i][threadIdx.x];
-        }
-        __syncthreads();  // one sync per large k-tile (2)
-    }
-    // total: 2 * (K/BK_LARGE) = 2 * 16 = 32 barriers
-    // the sync count drops to a quarter of the original
-}
-
-// More aggressive: hoist the barrier out of the loop (when iterations are independent)
-// Original:
-for (int i = 0; i < N; i++) {
-    s_data[threadIdx.x] = compute(i);
-    __syncthreads();  // sync every iteration
-    process(s_data);
-    __syncthreads();
-}
-
-// Optimized: if every iteration is independent, batch compute and process
-// (prerequisite: multiple iterations can coexist in shared memory, or no
-// cross-iteration sharing is needed)
-// This pattern has limited applicability; adapt it to the algorithm
+// Host side: gemm_tiled_ktile<16> issues 2*(K/16) barriers while
+// gemm_tiled_ktile<64> issues 2*(K/64) for the identical computation.
 ```
 
 ## Caveats

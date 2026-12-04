@@ -1,7 +1,6 @@
 # shared_memory_tiling
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (data reused, repeated global reads)
 
@@ -25,6 +24,8 @@ demand drops from O(reuse count x data size) to O(data size), directly reducing 
 pressure by the reuse factor.
 
 This is one of the highest-return optimizations for bandwidth-bound workloads with data reuse.
+
+Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
 
 ## Applicable Scenarios
 

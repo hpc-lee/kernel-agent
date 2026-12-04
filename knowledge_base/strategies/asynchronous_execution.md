@@ -1,7 +1,6 @@
 # asynchronous_execution
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API overhead / CPU-GPU synchronization latency
 

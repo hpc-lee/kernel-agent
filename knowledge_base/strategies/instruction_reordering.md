@@ -1,7 +1,6 @@
 # instruction_reordering
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: dependency latency / critical path (compute and reduction kernels)
 

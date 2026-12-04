@@ -1,7 +1,6 @@
 # fma_conversion
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (FMA instructions supported since Fermi, sm_20)
 - Bottleneck type: compute throughput / instruction count (separate mul + add instructions)
 
@@ -19,6 +18,8 @@ The CUDA compiler automatically merges `a * b + c` code into FMA instructions (F
 - Compiling with strict-precision mode (`--fmad=false`)
 
 To actively guide the compiler toward FMA: use the natural `a * b + c` form, use the standard `fma()`/`fmaf()` functions, or emit the FMA instruction via inline PTX.
+
+Source anchor: CUDA C++ Programming Guide Chapter 17 "Mathematical Functions".
 
 ## Applicable Scenarios
 

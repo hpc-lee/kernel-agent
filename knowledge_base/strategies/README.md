@@ -17,7 +17,6 @@ under each of them in the index.
 # <technique>
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: <arch or "all">
 - Bottleneck type: <memory bandwidth / latency / occupancy / ...>
 

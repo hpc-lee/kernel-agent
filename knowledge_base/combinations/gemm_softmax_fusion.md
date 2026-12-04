@@ -1,7 +1,6 @@
 # gemm_softmax_fusion
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): kernel_fusion -> fused_operations -> warp_reduction_pattern -> warp_level_primitives -> fast_math_optimization
 - Target architecture: all
 - Bottleneck type: hybrid (GEMM epilogue and softmax are separate kernels; the intermediate round-trip limits both sides)

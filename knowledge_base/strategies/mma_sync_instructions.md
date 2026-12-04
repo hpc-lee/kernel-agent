@@ -1,7 +1,6 @@
 # mma_sync_instructions
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set)
 - Bottleneck type: compute throughput (Tensor Core operations need fine-grained control to maximize utilization)
 
@@ -61,77 +60,62 @@ Typical supported shapes and precisions (sm_80+):
 ## Code Example
 
 ```cuda
-// mma.sync m16n8k16.f16.f16.f32 inline PTX example
-// One warp computes 16x8 D += A * B, where A:16x16, B:16x8, D:16x8
-// A matrix: row-major, 16 rows × 16 columns
-// B matrix: row-major, 16 rows × 8 columns
-// D matrix: row-major, 16 rows × 8 columns
+// mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
+// One warp computes a 16x8 tile: D(16x8) += A(16x16) * B(16x8).
+// A: row-major M x K (K contiguous); B: N x K K-major, B[n * K + k];
+// D: row-major M x N. Compile with -arch=sm_80 (m16n8k16 f16 needs sm_80+).
+#include <cuda_fp16.h>
 
-__device__ void mma_sync_m16n8k16_f16(
-    const half* __restrict__ smem_A,   // 16x16
-    const half* __restrict__ smem_B,   // 16x8
-    float* __restrict__ smem_D         // 16x8
-) {
-    // Fragment register declaration (m16n8k16.f16.f16.f32)
-    // A: 4 x .f16x2 registers per lane (8 half elements, 16 bytes per lane)
-    // B: 2 x .f16x2 registers per lane (4 half elements, 8 bytes per lane)
-    // D: 4 x .f32     registers per lane (16 bytes per lane)
-    uint32_t a[4];    // A matrix fragment
-    uint32_t b[2];    // B matrix fragment
-    uint32_t d[4];    // D (accumulator) matrix fragment
-
-    int lane = threadIdx.x % 32;
-
-    // Load the A fragment (sketch: read from shared memory per the m16n8k16 A
-    // fragment layout)
-    // The real load must follow the lane → element mapping in the fragment table
-    // exactly; simplified here for illustration
-    #pragma unroll
-    for (int i = 0; i < 4; i++) {
-        a[i] = *reinterpret_cast<const uint32_t*>(
-            smem_A + (lane % 8) * 16 + (lane / 8) * 4 + i * 2  // sketch address
-        );
-    }
-
-    // Load the B fragment
-    #pragma unroll
-    for (int i = 0; i < 2; i++) {
-        b[i] = *reinterpret_cast<const uint32_t*>(
-            smem_B + (lane % 8) * 8 + (lane / 8) * 4 + i * 2   // sketch address
-        );
-    }
-
-    // Initialize D = 0
-    #pragma unroll
-    for (int i = 0; i < 4; i++) d[i] = 0;
-
-    // Execute mma.sync: D += A * B
-    // Instruction format: mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 d, a, b, c;
-    asm volatile(
-        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
-        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
-          "r"(b[0]), "r"(b[1])
-    );
-
-    // Write the D fragment back to shared memory (sketch)
-    #pragma unroll
-    for (int i = 0; i < 4; i++) {
-        *reinterpret_cast<float*>(
-            smem_D + (lane % 8) * 8 + (lane / 8) * 4 + i  // sketch address
-        ) = reinterpret_cast<float*>(d)[i];
-    }
+__device__ __forceinline__ uint32_t pack_half2(half lo, half hi) {
+    return static_cast<uint32_t>(__half_as_ushort(lo))
+         | (static_cast<uint32_t>(__half_as_ushort(hi)) << 16);
 }
 
-// A more practical approach: let the CuTe TiledMMA manage fragment layouts
-// automatically
-// CUTLASS CuTe example (conceptual):
-// using TiledMMA = decltype(make_tiled_mma(
-//     SM80_16x8x16_F16F16F32F32_TT{},
-//     Layout<_2, _2>{},   // 2x2 MMA per warp -> 32x16 output
-//     Layout<_1, _1>{}
-// ));
+// Launch with blockDim.x = 32 and gridDim.x = (M / 16) * (N / 8).
+__global__ void mma_m16n8k16(const half* __restrict__ A,
+                             const half* __restrict__ B,
+                             float* __restrict__ D,
+                             int M, int N, int K) {
+    const int tiles_n = N / 8;
+    const int m0 = (blockIdx.x / tiles_n) * 16;
+    const int n0 = (blockIdx.x % tiles_n) * 8;
+
+    const int lane  = threadIdx.x & 31;
+    const int group = lane >> 2; // 0..7: row inside the 16-row tile
+    const int tig   = lane & 3;  // 0..3: column pair inside the 8-column tile
+
+    float d[4] = {0.f, 0.f, 0.f, 0.f};
+
+    for (int k0 = 0; k0 < K; k0 += 16) {
+        // A fragment: rows group and group+8, columns 2*tig, 2*tig+1 and +8.
+        const half* a0 = A + (m0 + group) * K + k0 + 2 * tig;
+        const half* a1 = a0 + 8 * K;
+        uint32_t a[4];
+        a[0] = pack_half2(a0[0], a0[1]);
+        a[1] = pack_half2(a1[0], a1[1]);
+        a[2] = pack_half2(a0[8], a0[9]);
+        a[3] = pack_half2(a1[8], a1[9]);
+
+        // B fragment, column n0+group: rows 2*tig, 2*tig+1 and +8.
+        const half* b0 = B + (n0 + group) * K + k0 + 2 * tig;
+        uint32_t b[2];
+        b[0] = pack_half2(b0[0], b0[1]);
+        b[1] = pack_half2(b0[8], b0[9]);
+
+        asm volatile(
+            "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+            "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
+            : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+            : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
+              "r"(b[0]), "r"(b[1]));
+    }
+
+    // C fragment: row group (d[0], d[1]) and row group+8 (d[2], d[3]).
+    float* d0 = D + (m0 + group) * N + n0 + 2 * tig;
+    float* d1 = d0 + 8 * N;
+    d0[0] = d[0]; d0[1] = d[1];
+    d1[0] = d[2]; d1[1] = d[3];
+}
 ```
 
 ## Caveats

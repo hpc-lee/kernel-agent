@@ -1,7 +1,6 @@
 # latency_hiding_upgrade_path
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): double_buffering -> cp_async_pipelining -> prefetching_strategies
 - Target architecture: sm_80
 - Bottleneck type: memory latency (global loads are not overlapped with compute)

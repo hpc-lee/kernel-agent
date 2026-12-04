@@ -1,7 +1,6 @@
 # pcie_transfer_pipeline
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): transfer_optimization -> pipeline_parallelism -> asynchronous_execution
 - Target architecture: all
 - Bottleneck type: transfer bandwidth (host-device staging copies serialize with compute)

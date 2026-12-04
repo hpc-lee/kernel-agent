@@ -1,7 +1,6 @@
 # contiguous_tensor_reduction
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): vectorized_memory_access -> memory_coalescing_optimization -> block_reduction_pattern -> instruction_reordering -> grid_size_optimization
 - Target architecture: all
 - Bottleneck type: insufficient parallelism / reduction (per-thread work is serialized and the grid is underfilled)

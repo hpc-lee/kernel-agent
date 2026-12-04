@@ -1,7 +1,6 @@
 # divergence_instruction_balance
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): predicated_execution -> branch_reduction_techniques -> instruction_scheduling_optimization -> SIMD_operations
 - Target architecture: all
 - Bottleneck type: thread divergence (divergent branches waste issue slots and unbalance the instruction mix)

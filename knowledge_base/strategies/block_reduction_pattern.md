@@ -1,7 +1,6 @@
 # block_reduction_pattern
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (the warp shuffle optimization requires sm_30+)
 - Bottleneck type: parallelism / latency (block-level reduction)
 
@@ -18,6 +17,8 @@ Modern optimized block reductions use a two-phase pattern:
 
 The two-phase reduction drastically cuts the number of `__syncthreads()` calls (from log2(blockDim.x) to 1-2),
 while also reducing shared memory usage and the probability of bank conflicts.
+
+Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.
 
 ## Applicable Scenarios
 

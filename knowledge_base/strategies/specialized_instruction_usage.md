@@ -1,7 +1,6 @@
 # specialized_instruction_usage
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (bit operations available on all architectures; some special instructions have a minimum architecture)
 - Bottleneck type: compute throughput / branch overhead (replacing multi-instruction sequences or branches with single special instructions)
 
@@ -27,6 +26,8 @@ Common examples:
 
 Replacing branches with special instructions not only reduces instruction count but also
 eliminates the possibility of intra-warp divergence — often the bigger win on GPUs.
+
+Source anchor: CUDA C++ Programming Guide intrinsic functions (`__popc`, `__brev`, `__clz`, `__ffs`).
 
 ## Applicable Scenarios
 

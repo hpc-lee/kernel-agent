@@ -1,7 +1,6 @@
 # sm90_persistent_ws_rasterized
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Members (in application order): persistent_kernels -> warp_specialization -> thread_block_cluster -> cluster_geometry_tuning -> tma_async_copy
 - Target architecture: sm_90a
 - Bottleneck type: insufficient parallelism / wave quantization (persistent CTAs and rasterization improve L2 reuse and tail balance)

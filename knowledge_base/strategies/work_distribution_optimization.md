@@ -1,7 +1,6 @@
 # work_distribution_optimization
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp divergence / load imbalance / compute efficiency
 

@@ -1,7 +1,6 @@
 # redundant_computation_elimination
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction count
 
@@ -26,6 +25,8 @@ registers and lower effective throughput. Three main techniques:
 
 These optimizations reduce instruction count and often also reduce register pressure (because
 repeated computations need extra temporary registers), which can indirectly improve occupancy.
+
+Source anchor: CUDA C++ Best Practices Guide §12 "Instruction Optimization".
 
 ## Applicable Scenarios
 

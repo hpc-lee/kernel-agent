@@ -1,7 +1,6 @@
 # multiple_accumulators
 
 ## Overview
-<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: instruction latency / serial dependency chain (a single accumulator yields low throughput)
 
