@@ -1,9 +1,9 @@
 # persistent_kernels
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API launch overhead (extremely fine-grained tasks)
-- Expected gain: medium-high (2x-10x for fine-grained task workloads)
 
 ## Principle
 
@@ -130,6 +130,15 @@ void run_persistent(int num_sms, int blocks_per_sm) {
 - Harder to debug than ordinary kernels
 - CUDA Graphs and persistent kernels each have their place: static workflows suit Graphs,
   dynamic task flows suit persistent kernels
+
+## Runtime Pitfalls
+
+- **Host deadlock from the shutdown copy** — Issuing `cudaMemcpy` of the shutdown flag on the same stream as the never-ending persistent kernel queues the copy behind it, so the host blocks before it can publish the flag and the kernel waits forever. Fix/check: signal shutdown from another stream, through mapped pinned memory, or with `cudaMemcpyAsync` on a separate stream.
+- **Cached shutdown or queue reads** — Reading `queue->shutdown` or the head pointer without `volatile`, an atomic, or `__threadfence()` lets the load be cached in a register, so workers never observe updates and spin until cudaErrorLaunchTimeout (702) where a watchdog exists. Fix/check: use atomics or volatile reads with a fence on the producer side and test with compute-sanitizer.
+- **Task payload published without a fence** — Writing `tasks[pos]` then advancing `tail` without `__threadfence()` lets a consumer claim the slot and read uninitialized task fields, whose garbage pointers then cause cudaErrorIllegalAddress (700) in the task body. Fix/check: write the payload, `__threadfence()`, then publish the tail with an atomic.
+- **Ring buffer overrun** — If producers outpace consumers, the head wraps past `tail + capacity` and overwrites tasks that were never claimed, silently dropping or duplicating work. Fix/check: enforce a free-slot check with an atomic reservation and apply back-pressure to the producer.
+- **Occupying the whole GPU blocks other work** — The resident kernel holds every SM, so unrelated kernels and copies queued on the same stream do not execute until it exits, and under a watchdog this surfaces as cudaErrorLaunchTimeout (702). Fix/check: run dependent work on separate streams with explicit ordering, or add a bounded exit/re-launch cycle.
+- **Exit before the queue drains** — Setting the shutdown flag while unclaimed tasks remain makes workers break out immediately, losing those tasks with no error. Fix/check: drain the queue before publishing shutdown, or make the flag take effect only when the queue is empty.
 
 ## References
 

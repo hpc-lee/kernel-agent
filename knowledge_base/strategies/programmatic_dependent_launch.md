@@ -1,9 +1,9 @@
 # programmatic_dependent_launch
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 / H200 / B100 / B200)
 - Bottleneck type: API overhead / cross-kernel dependency latency
-- Expected gain: medium-high (1.5x-3x for sequences of dependent kernels)
 
 ## Principle
 
@@ -132,6 +132,15 @@ void launch_pdl_pair(float* d_data, float* d_result, int N) {
   written and flushed to be globally visible
 - PDL is not a substitute for normal inter-kernel dependencies; it applies only to scenarios
   that can be explicitly partially overlapped
+
+## Runtime Pitfalls
+
+- **Not every primary block triggers** — If the trigger sits behind a block-varying guard, the runtime cannot release the secondary at the intended point and the overlap collapses to serial execution. Fix/check: call `cudaTriggerProgrammaticLaunchCompletion()` unconditionally in every block of the primary.
+- **Missing visibility before the trigger** — Omitting `__threadfence()` between the data store and the trigger lets the secondary observe stale or partially written output, producing wrong results with no error. Fix/check: write the dependency data, issue `__threadfence()`, then trigger.
+- **Secondary reads before `cudaGridDependencySynchronize`** — Moving the sync after the first access to the primary's output races the two kernels and reads uninitialized memory. Fix/check: place `cudaGridDependencySynchronize()` before the first dependent load, after the independent prologue.
+- **Attribute missing on the secondary launch** — Launching the secondary with plain `<<<>>>` instead of `cudaLaunchKernelEx` with `cudaLaunchAttributeProgrammaticStreamSerialization` disables the overlap, so the stream serializes exactly as before and the expected speedup disappears. Fix/check: verify the attribute is present and that both kernels are on the same stream.
+- **Secondary placed on a different stream** — PDL only orders kernels on the same stream; a secondary on another stream can start immediately and consume the primary's partial output, giving wrong results. Fix/check: keep both launches on one stream and use events only for cross-stream ordering.
+- **Launch argument packing mismatch** — With `cudaLaunchKernelEx` and a `void* args[]` array, passing an argument value instead of its address, or the wrong count, makes the kernel read garbage pointers and fail with cudaErrorInvalidValue (1) or cudaErrorIllegalAddress (700). Fix/check: pass the address of each argument and match the kernel signature exactly.
 
 ## References
 

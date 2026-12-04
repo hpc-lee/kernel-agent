@@ -1,9 +1,9 @@
 # block_size_adaptation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (shared memory / register limited; relieved by reshaping the block)
-- Expected gain: medium (often gains one occupancy tier, 10%-30% throughput improvement)
 
 ## Principle
 
@@ -98,6 +98,15 @@ int choose_block_size(void* kernel, size_t smem_per_thread, int min_block = 32) 
 - In 2D/3D blocks, thread index math and shared memory layouts must be adjusted; watch for bugs
 - The block size must be a multiple of the warp size (32); otherwise the last warp has idle threads (under-utilized)
 - Automated search with the occupancy API is more efficient than manual trial and error
+
+## Runtime Pitfalls
+
+- **Dynamic smem above the default limit** — shrinking the block may still leave per-block smem above the default cap, so the launch fails with cudaErrorInvalidValue (1) until cudaFuncSetAttribute(cudaFuncAttributeMaxDynamicSharedMemorySize) is set. Fix/check: set the attribute to the actual byte count and pass the same value at launch.
+- **Grid computed for the old block size** — changing BLOCK_SIZE without recomputing gridDim leaves elements uncovered (grid-stride) or indexes past the buffer (cudaErrorIllegalAddress (700)). Fix/check: derive gridDim from the new block size, keep a grid-stride loop, and test non-divisible N.
+- **Occupancy query result launched unchecked** — cudaOccupancyMaxActiveBlocksPerMultiprocessor can return 0/error for an over-limit smem or an invalid function pointer, and the fallback block size is then launched blindly. Fix/check: check the API status and clamp smem/block to device limits before launch.
+- **2D reshape with 1D index math** — converting to block(32,8) while the kernel still uses only threadIdx.x makes eight threads compute the same element and skips the rest of the tile. Fix/check: rebuild the linear index from both block dimensions and re-derive the shared-memory tile mapping.
+- **Halo overhead outweighs occupancy** — smaller blocks raise the halo-to-data ratio in stencil/convolution kernels, so extra global traffic cancels the benefit of one more resident block. Fix/check: compare DRAM bytes and elapsed time per configuration, not occupancy alone.
+- **Block size above the device limit** — candidate sizes beyond maxThreadsPerBlock fail at launch with cudaErrorInvalidConfiguration (9). Fix/check: clamp candidates to the device limit and keep them multiples of the warp size.
 
 ## References
 

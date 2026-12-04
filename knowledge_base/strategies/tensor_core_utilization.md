@@ -1,9 +1,9 @@
 # tensor_core_utilization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later all have Tensor Cores)
 - Bottleneck type: compute throughput (FMA/arithmetic-instruction-bound, Tensor Cores underused)
-- Expected gain: high (4x-16x for FP16/BF16 GEMM-like kernels, depending on precision and architecture)
 
 ## Principle
 
@@ -90,6 +90,15 @@ __device__ void warp_gemm_16x16x16_f16(
 - `load_matrix_sync` / `store_matrix_sync` require the memory pointer `mptr` to be 256-bit
   (32-byte) aligned and the leading dimension `ldm` to be a multiple of 16 bytes; pair this
   with the `wmma::row_major` / `wmma::col_major` layouts
+
+## Runtime Pitfalls
+
+- **Misaligned load_matrix_sync** — mptr must be 32-byte aligned and ldm a multiple of 16 bytes; a shared tile with the wrong base alignment or an odd leading dimension raises cudaErrorMisalignedAddress (716) at the next sync (sticky). Fix/check: `__align__(32)` the shared tile and pad ldm to a 16-byte multiple.
+- **Partial tiles read past the buffer** — tiles whose M/N/K are not multiples of the fragment shape make `load_matrix_sync` read beyond the shared or global tile, returning garbage or raising cudaErrorIllegalAddress (700). Fix/check: pad shared tiles to fragment multiples and zero the padding.
+- **Warp-divergent WMMA call** — `load_matrix_sync`, `mma_sync`, and `store_matrix_sync` are warp-wide; calling them after an early return or inside a data-dependent branch leaves part of the warp inactive and the result is undefined (garbage or hang). Fix/check: keep the warp converged and use predicated stores instead of returns.
+- **Layout mismatch** — loading col-major B data into a row_major fragment computes the transpose of the intended product; the kernel runs clean and only the numerical comparison fails. Fix/check: verify one 16x16 tile against a scalar reference and match the fragment layout to the stored layout.
+- **Shared accumulator overwritten without a barrier** — storing the fragment into sC while another warp still loads sA/sB, or reusing the tile in the next K step without a barrier, produces intermittent wrong results. Fix/check: `__syncthreads()` between the load, mma, and store phases, or double-buffer.
+- **FP32 inputs never reach the tensor core** — leaving operands as float without TF32 conversion keeps the inner loop on CUDA cores, so the kernel runs but the tensor-pipe cycle metric stays near zero. Fix/check: convert to TF32/FP16/BF16 fragments and confirm the tensor-pipe activity metric moves.
 
 ## References
 

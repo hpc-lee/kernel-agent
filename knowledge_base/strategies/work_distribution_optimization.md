@@ -1,9 +1,9 @@
 # work_distribution_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp divergence / load imbalance / compute efficiency
-- Expected gain: high (usually 2x-5x, depending on how uneven the original work distribution is)
 
 ## Principle
 
@@ -230,6 +230,15 @@ __global__ void warp_specialized_kernel(float* out, const float* in,
 - Warp-level task assignment suits a small number of task types (2-4); with more types, the
   scheduling overhead of warp switching grows
 - Bucketing is space-for-time: it needs extra storage for the bucketed arrays (or index arrays)
+
+## Runtime Pitfalls
+
+- **Zero-size kernel launch** — after bucketing, a category with no elements yields a grid dimension of zero and the launch fails with cudaErrorInvalidConfiguration (9). Fix/check: skip kernels whose per-category count is zero.
+- **Lost original ordering** — sorting or bucketing reorders elements, so writing results in bucket order without the saved permutation silently permutes the output. Fix/check: carry the original indices through the sort and scatter results back, or sort back before returning.
+- **Task counter not reset** — a `__device__` atomic counter that persists across launches makes the next launch start past the task range and drop work. Fix/check: reset the counter with `cudaMemsetAsync` on the same stream before every launch.
+- **Concurrent kernels sharing one counter** — launching the same dynamic-dispatch kernel on two streams reuses a single global counter, so tasks are split or double-consumed between them. Fix/check: use a per-launch counter buffer passed as a kernel argument.
+- **Warp-uniform branch on unpartitioned data** — assigning `task_type = warp_id % num_types` while each warp still iterates the whole index range processes every element under multiple types and races on the output. Fix/check: partition the data by category first so each element is visited by exactly the matching warp.
+- **Atomic granularity too fine** — one `atomicAdd` per element serializes on the counter and can dominate runtime without any error. Fix/check: grab a batch of tasks per atomic and measure counter contention in NCU.
 
 ## References
 

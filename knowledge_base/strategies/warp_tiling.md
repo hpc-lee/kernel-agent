@@ -1,9 +1,9 @@
 # warp_tiling
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (warp tiling is a general hierarchical tiling technique for GEMM/convolution)
 - Bottleneck type: compute throughput / shared memory bandwidth (work distribution and data reuse among warps within a CTA)
-- Expected gain: medium (usually 1.2x-2x when combined with register_tiling_gemm)
 
 ## Principle
 
@@ -173,6 +173,15 @@ __global__ void warp_tiled_gemm(
 - The optimal configuration is architecture-dependent: the best warp tile sizes differ between
   sm_80 (A100), sm_90a (H100/H200), and sm_100a (B100/B200); refer to the CUTLASS kernel
   configurations for each architecture
+
+## Runtime Pitfalls
+
+- **Warp grid does not match block size** — when `blockDim.x/32` differs from `WARP_ROWS * WARP_COLS`, some sub-tiles are never computed or `warp_row` runs past `BLOCK_M`, leaving uninitialized output or raising cudaErrorIllegalAddress (700). Fix/check: static-assert the warp-grid product against the launch block size.
+- **Warp tile not a multiple of the MMA shape** — `warp_M`/`warp_N` that are not integer multiples of the WMMA shape make `load_matrix_sync` read outside the intended sub-tile (garbage operands, silent wrong results) or trap with cudaErrorMisalignedAddress (716) when stride alignment breaks. Fix/check: assert divisibility and pad the shared tile when the problem dimension does not divide evenly.
+- **Wrong leading dimension passed to `wmma`** — passing `BLOCK_M`/`BLOCK_N` when the actual shared-memory stride includes padding makes loads and stores read the wrong elements, silently corrupting C or faulting with cudaErrorMisalignedAddress (716). Fix/check: pass the real stride constant used to declare the tile.
+- **Missing barriers around the shared tile** — overwriting `sA`/`sB` for the next K tile before all warps finish the current `load_matrix_sync`/MMA races and yields nondeterministic wrong output. Fix/check: keep the `__syncthreads()` after cooperative loads and before the next stage's writes.
+- **Output coordinates from the wrong block index** — mapping `c_m_base`/`c_n_base` to `blockIdx.y`/`blockIdx.x` inconsistently with the grid layout sends `store_matrix_sync` outside the C allocation and raises cudaErrorIllegalAddress (700). Fix/check: derive both bases from the same grid mapping and bounds-check the store.
+- **Store stride not equal to C's row stride** — `store_matrix_sync` with a leading dimension other than `N` writes rows at wrong offsets and corrupts neighboring rows with no CUDA error. Fix/check: always pass the actual row stride of C.
 
 ## References
 

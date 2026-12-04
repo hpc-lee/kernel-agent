@@ -1,9 +1,9 @@
 # warp_level_synchronization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_5.0+ for warp shuffle functions (Programming Guide §10.22); on Volta (sm_70) and later, Independent Thread Scheduling makes explicit `_sync` variants and `__syncwarp()` mandatory; Cooperative Groups requires CUDA 9+
 - Bottleneck type: synchronization overhead (replacing block-level sync with warp-level sync)
-- Expected gain: medium (hot barriers downgraded from block level to warp level; 10%-40%)
 
 ## Principle
 
@@ -106,6 +106,14 @@ __global__ void warp_sync_example(float* data, int N) {
 - All threads in the `mask` must execute the same `_sync` instruction, otherwise the code may hang or behave undefined
 - Prefer Cooperative Groups (type-safe, expressive) and keep raw `__syncwarp` / `__shfl_sync` as low-level complements
 - Legacy code that relies on "warps are inherently synchronized" can break on Volta+; convert it to explicit synchronization
+
+## Runtime Pitfalls
+
+- **Warp sync used for cross-warp data** — replacing `__syncthreads()` with `__syncwarp()` when a consumer warp reads shared memory written by another warp drops the real dependency, giving intermittent wrong results. Fix/check: confirm producer and consumer are in the same warp; keep a block barrier for cross-warp exchange.
+- **Inconsistent `__syncwarp` mask** — threads arriving with different masks, or mask lanes that never reach the instruction, leave the barrier waiting and hang the kernel (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: pass the same mask from all participating lanes and keep the call on a convergent path.
+- **Assuming lockstep on Volta+** — code that writes shared memory and reads a neighbor's value without `__syncwarp()` or `_sync` shuffles races under independent thread scheduling and returns stale data. Fix/check: add explicit warp-level synchronization or use the `_sync` intrinsics everywhere.
+- **Divergent call site** — placing `__syncwarp()` inside a branch taken by only some lanes of the mask makes the remaining lanes wait forever. Fix/check: hoist the sync outside the divergent region or narrow the mask to the lanes that actually execute it.
+- **Partition larger than the block** — `cg::tiled_partition<32>` on a block whose size is not a multiple of the tile size (or smaller than it) creates an invalid group and undefined behavior when its collectives run. Fix/check: use a block size that is a multiple of the partition size, or clamp the partition to the actual block size.
 
 ## References
 

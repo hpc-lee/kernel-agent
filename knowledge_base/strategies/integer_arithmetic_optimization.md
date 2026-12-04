@@ -1,9 +1,9 @@
 # integer_arithmetic_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / integer instruction efficiency
-- Expected gain: medium (typically 10%-40%, depending on the share of integer operations in the total instruction count)
 
 ## Principle
 
@@ -136,6 +136,15 @@ __global__ void addr_fold_kernel(float* base, int64_t big_offset, int N) {
 - Pointer-increment gains vary by compiler; nvcc usually does well on its own, so prefer readability when the manual optimization buys little
 - 64-bit integer operations are slower than 32-bit on GPUs (roughly 1/4 to 1/2 the throughput), but address computation is unavoidable; the key is to reduce repeated 64-bit operations
 - `int64_t` division is especially expensive (hundreds of cycles) and should be avoided
+
+## Runtime Pitfalls
+
+- **Shift or mask applied to a divisor assumed to be a power of two** — when the runtime divisor is not a power of two the row and column split is wrong, and the wrong index can address outside the buffer with `cudaErrorIllegalAddress` (700). Fix/check: assert the divisor is a power of two at launch, or derive the shift and mask from the actual value.
+- **Mask built with a signed shift** — `(1 << bits) - 1` overflows the sign bit at large bit counts, producing a negative mask and out-of-range indices. Fix/check: build the mask in unsigned arithmetic and bound `bits` by the element width.
+- **32-bit folding of an offset that does not fit** — truncating a 64-bit element offset into `int` wraps for large arrays, so the pointer lands at the wrong address and the kernel either corrupts data or faults with `cudaErrorIllegalAddress` (700). Fix/check: verify the element count fits in 32 bits before folding, and keep `size_t` arithmetic otherwise.
+- **Signed loop counter introduced where wraparound was relied on** — switching an unsigned counter to signed enables strength reduction but makes overflow undefined, so a loop that depended on wrapping now skips iterations or never terminates. Fix/check: keep signed counters only when the trip count is provably below the integer limit, and never rely on wrap semantics.
+- **`__popc` or `__brev` called on a 64-bit operand** — the intrinsics take a 32-bit argument, so the upper half of a 64-bit value is dropped and the count or reversal is silently wrong. Fix/check: use the 64-bit variants or split the word explicitly.
+- **Magic-number constants reused after the divisor changes** — the precomputed multiplier and shift are valid only for the divisor they were derived from, and applying them to a new runtime divisor returns wrong quotients with no error. Fix/check: recompute the constants when the divisor changes, or restrict the path to a verified constant.
 
 ## References
 

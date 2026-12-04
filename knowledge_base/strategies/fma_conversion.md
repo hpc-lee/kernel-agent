@@ -1,9 +1,9 @@
 # fma_conversion
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (FMA instructions supported since Fermi, sm_20)
 - Bottleneck type: compute throughput / instruction count (separate mul + add instructions)
-- Expected gain: medium (merging mul+add into FMA halves the instruction count; typically 20%-50% compute speedup)
 
 ## Principle
 
@@ -117,6 +117,14 @@ __device__ __forceinline__ float fma_ptx(float a, float b, float c) {
 - Tensor Core MMA/WMMA instructions are higher-dimensional fused matrix multiply-adds and are far more efficient than FMA (see tensor_core_utilization)
 - Do not rewrite correct code just to force FMA: the compiler handles most cases automatically; optimize manually only after confirming FMA was not generated
 - Inspect the actual SASS with `cuobjdump -sass` or NCU to confirm the FMA share
+
+## Runtime Pitfalls
+
+- **`__fmul`/`__fadd` used to control rounding** — the pair keeps two roundings, so results differ from the fused reference and the kernel loses the throughput benefit, with no error. Fix/check: use `fmaf` or `fma.rn` when a single rounding is wanted, and reserve the separate intrinsics for code that truly needs two roundings.
+- **Strict-precision build flag left enabled** — compiling with `--fmad=false` suppresses FFMA generation, so the compute-bound kernel runs slower and results change when the flag is removed. Fix/check: verify FFMA presence in SASS with `cuobjdump -sass` and keep the flag out of release builds.
+- **Fusion blocked by an intermediate store** — passing the product through a `volatile` variable, a function call, or a global write prevents fusion, leaving separate multiply and add instructions and lower throughput. Fix/check: inspect SASS for FFMA in the hot loop and rewrite the expression as a single `a * b + c`.
+- **Bitwise golden values compared against an FMA build** — FMA rounds once instead of twice, so low bits differ from multiply-then-add and exact-equality tests fail even though both results are correct; ill-conditioned reductions can amplify the difference. Fix/check: compare with an absolute or relative tolerance and document the expected rounding.
+- **Integer multiply-add rewritten through `fmaf`** — converting index arithmetic to float to force an FMA loses exactness beyond the float integer range, producing wrong addresses or skipped elements, possibly faulting with `cudaErrorIllegalAddress` (700). Fix/check: keep index math in integer types and apply `fmaf` only to floating-point data.
 
 ## References
 

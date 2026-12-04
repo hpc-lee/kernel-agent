@@ -1,9 +1,9 @@
 # texture_memory_usage
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (texture capabilities vary slightly across generations)
 - Bottleneck type: memory latency / irregular read-only access
-- Expected gain: medium (1.2x-2x for irregular accesses with good spatial locality; limited for purely sequential accesses)
 
 ## Principle
 
@@ -136,6 +136,15 @@ __global__ void ldg_demo(float* out, const float* __restrict__ in, int N) {
 - **Hopper/Ada architecture changes**: on recent architectures the L1 and texture caches are
   more integrated and the gap between textures and `__ldg` has narrowed, but the texture path
   still wins for 2D spatial-locality workloads.
+
+## Runtime Pitfalls
+
+- **Bad texture creation parameters** — a pitch that violates the alignment requirement, a null devPtr, or `cudaFilterModeLinear` on a raw integer texture makes `cudaCreateTextureObject` return cudaErrorInvalidValue (1) and leaves texObj at 0, which later sampling treats as invalid. Fix/check: allocate with `cudaMallocPitch`/`cudaMalloc3D`, use point filtering for integer formats, and check the return before launching.
+- **Normalized-coordinate mismatch** — setting `normalizedCoords=false` while sampling with coordinates in [0,1) (or the reverse) addresses the wrong texels, so the kernel returns a near-constant or shifted image with no error. Fix/check: match the coordinate convention to the sampler and validate a corner/center lookup against a known value.
+- **Texture destroyed while a kernel still samples it** — `cudaDestroyTextureObject` does not wait for in-flight kernels, so the handle becomes invalid and sampling faults with cudaErrorIllegalAddress (700). Fix/check: destroy only after the last use is ordered (or after a stream sync) and never pass a destroyed handle into a kernel.
+- **Out-of-bounds assumed safe for writes** — clamp/wrap/point sampling protects texture reads only; a mirrored global or surface write at the same coordinates still faults with cudaErrorIllegalAddress (700). Fix/check: guard writes explicitly even when reads rely on the address mode.
+- **__ldg used on data written by the same kernel** — the read-only path has no coherence with stores, so reading a location the kernel itself updates returns stale values and the result depends on scheduling. Fix/check: use plain loads (or volatile) for any location written in the same launch.
+- **Working set larger than the texture cache** — a tile much bigger than the L1-sized texture cache thrashes it, so hit rate and bandwidth fall below a plain coalesced global read with no error reported. Fix/check: combine texture reads with shared-memory tiling and measure the texture/L1 hit rate.
 
 ## References
 

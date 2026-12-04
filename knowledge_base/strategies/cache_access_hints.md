@@ -1,9 +1,9 @@
 # cache_access_hints
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later; some features available on sm_35+)
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 hit rate, cache pollution)
-- Expected gain: low to medium (fine-grained tuning; typically 5%-20%, higher in specific cases)
 
 ## Principle
 
@@ -166,6 +166,15 @@ __device__ __forceinline__ float load_volatile(const float* ptr) {
 - **Prefer algorithm-level optimizations** (cache blocking, loop reordering, etc.); hints are just polish
   and cannot replace fundamental algorithm design
 - Always validate hint effects through **actual performance measurement** — intuition can be wrong
+
+## Runtime Pitfalls
+
+- **Streaming hint on reused data** — applying .cg/.cs to a buffer the kernel actually reuses evicts it from L1, raising DRAM traffic and slowing the kernel with no error. Fix/check: confirm single-use before hinting and compare L1/L2 hit rates and DRAM bytes.
+- **__ldg/__restrict__ on written or aliased memory** — marking a buffer const __restrict__ that the kernel or an overlapping pointer writes lets the compiler cache/reorder through the read-only path, returning stale data. Fix/check: remove __ldg/__restrict__ from any written or aliased buffer and test overlapping in/out.
+- **Coherence load missing a memory clobber** — an inline-PTX .cv flag load without volatile/memory clobber is hoisted out of the spin loop by the compiler, so the flag never appears to change. Fix/check: keep volatile and the memory clobber on coherence-critical asm and verify the loop terminates.
+- **Hint API unsupported or misapplied** — cudaMemAdvise/cudaMemPrefetchAsync on non-managed or non-UVA memory, and L2 policy windows on pre-sm_80 devices, fail with cudaErrorInvalidValue (1) or cudaErrorNotSupported (801); an ignored status leaves the policy unapplied. Fix/check: gate on device attributes and check every return code.
+- **ld.global PTX on a non-global address** — passing a shared/local pointer through the inline `l` constraint to `ld.global` performs a global-space access on a non-global address, faulting with cudaErrorIllegalAddress (700). Fix/check: restrict PTX cache operators to known-global pointers and use __ldg for generic ones.
+- **.cv used broadly** — forcing every load to refetch from memory serializes the loop and erases cache benefits. Fix/check: reserve .cv for genuine coherence needs and measure against plain loads.
 
 ## References
 

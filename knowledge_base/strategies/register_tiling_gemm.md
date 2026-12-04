@@ -1,9 +1,9 @@
 # register_tiling_gemm
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (register tiling is a general technique for GEMM-like algorithms, applicable to all architectures)
 - Bottleneck type: compute throughput / memory bandwidth (too many shared memory loads; operands not reused enough)
-- Expected gain: high (typically 2x-5x for GEMM-like kernels; a foundational technique for high-performance GEMM)
 
 ## Principle
 
@@ -151,6 +151,15 @@ __device__ void wmma_register_tiled_gemm(...) {
   for write-back overhead in overall performance
 - The optimal tile size varies by architecture and precision: the best configurations for
   A100 and H100 differ; tune via autotuning or reference CUTLASS
+
+## Runtime Pitfalls
+
+- **Fragment spill from the per-warp subtile** — M_SUB x N_SUB accumulators plus operand fragments exceed the register ceiling (accumulator fragments are especially large), so ptxas spills and local-memory traffic appears. Fix/check: shrink the subtile and re-check spill bytes with `-Xptxas=-v`.
+- **Misaligned fragment loads** — `wmma::load_matrix_sync` requires a 32-byte-aligned mptr and an ldm that is a multiple of 16 bytes; a shared tile with a 4-byte-aligned base or an odd leading dimension raises cudaErrorMisalignedAddress (716) at the next sync. Fix/check: declare the shared arrays with `__align__(32)` and pad the leading dimension.
+- **Partial tiles read past the buffer** — tiles whose M/N/K are not multiples of the 16x16x16 fragment shape make `load_matrix_sync` read beyond the shared or global tile, yielding garbage or cudaErrorIllegalAddress (700). Fix/check: zero-pad shared tiles to fragment multiples and mask the final tile.
+- **Fragment layout mismatch** — loading a col-major B matrix with a row_major fragment (or storing with the wrong mem_*_major) silently computes a transposed product, so the kernel runs clean but fails numerical comparison. Fix/check: match the fragment layout to the stored layout and validate one 16x16 tile against a reference.
+- **Shared tile rewritten before all warps consume it** — with several warps loading fragments from the same sA/sB, a missing barrier before the next K step lets one warp overwrite the tile another is still reading, giving intermittent wrong results. Fix/check: `__syncthreads()` after the mma step or double-buffer the K tiles.
+- **Code bloat from full K unroll** — fully unrolling the K loop multiplies fragment liveness and instruction footprint, so ptxas spills or the instruction cache thrashes. Fix/check: unroll moderately (e.g. `#pragma unroll 2/4`) and watch spill bytes and instruction-fetch stalls.
 
 ## References
 

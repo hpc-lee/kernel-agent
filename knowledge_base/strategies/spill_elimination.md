@@ -1,9 +1,9 @@
 # spill_elimination
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: register spilling / memory bandwidth / latency
-- Expected gain: high (typically 2x-10x, depending on the share of data spilled to local memory)
 
 ## Principle
 
@@ -219,6 +219,15 @@ __global__ void kernel_stage2(float* out, const float* tmp, int N) {
   look for loads/stores in the `local` space
 - Sometimes increasing the register limit (relaxing `__launch_bounds__`) reduces spilling,
   because the compiler no longer needs to squeeze variables out
+
+## Runtime Pitfalls
+
+- **Thread-private array moved to shared memory** — converting `float tmp[64]` into `__shared__ s_tmp` gives every thread the same slots, so threads overwrite each other and results are wrong; dropping the `tid < N` guard also writes past the array and corrupts adjacent smem. Fix/check: only move genuinely block-shared data, and make the index mapping conflict-free before switching.
+- **Barrier missing after the shared fill** — the `shared_array_kernel` pattern reads s_tmp from every thread right after `if (tid < 64) s_tmp[tid] = ...`, so without `__syncthreads()` readers consume uninitialized values. Fix/check: put a barrier between the fill and the block-wide read.
+- **Cap increases spilling instead of removing it** — tightening `-maxrregcount` or `__launch_bounds__` to fix spilling forces the compiler to spill more, visible as growing spill stores/loads and stack frame in ptxas output plus higher local-memory traffic. Fix/check: compare stack frame and spill bytes at each register setting and relax the cap when they grow.
+- **Unroll change leaves output uncovered** — changing the unroll factor also changes the per-thread element count; keeping the old grid formula or index scaling silently skips elements and leaves part of the output buffer unwritten. Fix/check: recompute grid as `(N + blockDim*C - 1)/(blockDim*C)` and verify output coverage.
+- **Split kernels add DRAM traffic and latency** — writing intermediates to global memory and reading them back in a second kernel doubles traffic and adds launch latency, so a kernel that spilled less runs slower overall. Fix/check: compare DRAM throughput and total time against the single-kernel version before accepting the split.
+- **Residual spills hidden by the ptxas summary** — reducing unroll can remove the reported spill while a dynamically indexed array still forces a stack frame, leaving LDL/STL instructions in SASS. Fix/check: inspect the SASS for LDL/STL rather than trusting only the ptxas spill line.
 
 ## References
 

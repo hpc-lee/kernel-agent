@@ -1,9 +1,9 @@
 # loop_unrolling
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction latency / loop overhead
-- Expected gain: medium (typically 10%-50%, depending on loop body size and unrolling strategy)
 
 ## Principle
 
@@ -151,6 +151,15 @@ __global__ void conv2d_kernel(float* out, const float* in,
 - `#pragma unroll` applies only to the immediately following for loop, and the trip count must be known at compile time (for full unrolling)
 - Unrolling can change the order of floating-point operations (e.g., accumulation order), causing small numerical differences
 - For memory-bandwidth-bound kernels, unrolling helps little because the bottleneck is not instruction count
+
+## Runtime Pitfalls
+
+- **Missing tail loop** — With the manual 4-way guard `i + 3 < N`, the last `N % 4` elements are never processed and the output tail keeps stale data with no error reported. Fix/check: add the scalar remainder loop (from `N - N%4` to `N`) and test sizes not divisible by the unroll factor.
+- **Overrun in the multi-load unrolled copy** — The unrolled copy pattern reads `in[i + 3*blockDim.x]` under a loop guard of only `i < N`, so the final iterations touch past the allocation and raise cudaErrorIllegalAddress (700). Fix/check: guard every unrolled lane index (`i + k*blockDim.x < N`) or pad the buffers and size the grid to the unroll stride.
+- **Over-unroll spills to local memory** — A high unroll factor keeps many loads and temporaries live, so the compiler spills and `-Xptxas=-v` shows local memory bytes; the added LDL/STL traffic erases the ILP gain. Fix/check: lower the factor (`#pragma unroll 4` or `#pragma unroll 1`) until spills disappear.
+- **Unrolled barrier body with thread-varying trip counts** — Unrolling a loop that contains `__syncthreads()` while different threads iterate a different number of times lets some warps skip a barrier instance, which is undefined and shows up as a hang or corrupted shared data. Fix/check: keep barriers outside thread-dependent trip counts or restructure so every thread executes every unrolled barrier.
+- **Reordered floating-point accumulation** — Unrolling changes the summation order, so results differ from the reference in the last bits and exact comparisons fail even though the math is correct. Fix/check: compare with a tolerance, or use a fixed reduction order or compensated summation where reproducibility is required.
+- **`#pragma unroll` on a runtime trip count** — When the loop bound is a kernel argument, the directive is ignored or only partially applied, so the expected ILP never appears and performance stays flat. Fix/check: inspect the SASS for replicated bodies and use an explicit factor or manual unrolling when the bound is dynamic.
 
 ## References
 

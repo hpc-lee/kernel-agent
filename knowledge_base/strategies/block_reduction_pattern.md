@@ -1,9 +1,9 @@
 # block_reduction_pattern
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (the warp shuffle optimization requires sm_30+)
 - Bottleneck type: parallelism / latency (block-level reduction)
-- Expected gain: medium (20%-2x for reduction-style kernels)
 
 ## Principle
 
@@ -106,6 +106,15 @@ __global__ void reduction_kernel(float* out, const float* in, int N) {
 - For grid-level reductions, do a block-level reduction first, then launch a small kernel to combine the per-block results,
   or use Cooperative Groups' `grid.sync()`
 - A global reduction with atomics is an alternative, but atomics contend badly under high concurrency
+
+## Runtime Pitfalls
+
+- **Template block size out of sync with launch** — block_reduce_sum<1024> launched with 256 threads makes warp 0 read sdata entries that no warp wrote, so the sum includes uninitialized shared memory. Fix/check: derive num_warps from blockDim or assert the template argument equals blockDim.x, and test several block sizes.
+- **Partial warp in a non-multiple-of-32 block** — a block size such as 100 leaves the last warp partly active, and full-mask __shfl_down_sync calls name lanes that never participate, producing undefined sums or a hang. Fix/check: use multiples of the warp size or reduce with a mask limited to active lanes.
+- **Missing barrier between warp write and final read** — dropping the __syncthreads after lane 0 stores sdata[warp_id] lets warp 0 read stale or zero entries, so the block sum is intermittently wrong. Fix/check: keep both barriers and run compute-sanitizer --tool synccheck.
+- **Exited threads skip __syncthreads** — threads that return for `idx >= N` before the reduction leave the rest waiting at the block barrier, deadlocking the kernel (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: keep all threads in the block through the reduction and feed neutral values.
+- **Per-block partials read as final** — the kernel writes one sum per block; skipping the second-stage combine returns a grid-sized array that is silently wrong. Fix/check: finish with a second kernel/CUB DeviceReduce or cooperative grid sync.
+- **Exact-bitwise comparisons** — the shuffle tree sums in a different order than the serial reference, so low bits differ and exact equality tests fail intermittently. Fix/check: compare with a tolerance or use integer accumulators when determinism is required.
 
 ## References
 

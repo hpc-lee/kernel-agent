@@ -1,9 +1,9 @@
 # compression_techniques
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements)
 - Bottleneck type: memory bandwidth (the data volume itself is too large; moving bytes is the bottleneck)
-- Expected gain: high (halving the precision halves the bandwidth demand; 2x-4x depending on the compression ratio)
 
 ## Principle
 
@@ -144,6 +144,15 @@ __global__ void dot_int8(const int8_t* A, const int8_t* B,
   against conversion cost
 - **Correctness validation**: after compression, verify that the output accuracy meets the requirements.
   Common metrics: absolute error, relative error, top-1 accuracy, PSNR, etc.
+
+## Runtime Pitfalls
+
+- **Low-precision overflow/underflow** — FP16/BF16/FP8 storage saturates to inf/NaN or flushes small values to zero, so downstream layers produce NaN or degraded output. Fix/check: profile the value range, apply scaling/loss scaling, clamp before conversion, and compare with the FP32 reference.
+- **Accumulation in the compressed type** — summing long chains in half or via __hmul2 accumulates rounding error until the result exceeds tolerance. Fix/check: widen lanes to FP32 for accumulation and check max relative error over a full reduction.
+- **Misaligned low-precision vector load** — reinterpreting a half*/int8_t* at an odd element offset as half2/float4 performs a wider access on an under-aligned address, faulting with cudaErrorMisalignedAddress (716) or shifting the data. Fix/check: align compact buffers to the vector width and peel leading elements.
+- **Dense data fed to sparse MMA** — passing a matrix that was not actually pruned to 2:4 (or whose metadata mismatches the mask) computes a different product, silently. Fix/check: verify the pruning mask and compare cuSPARSELt output against a dense reference.
+- **Format not supported by the target** — FP8 (sm_89+) or TF32 (sm_80+) code built only for older SMs fails to launch, and library calls can return a not-supported status for the requested compute type. Fix/check: build per-architecture and select formats from the device's compute capability.
+- **Conversion overhead cancels bandwidth savings** — converting FP32 to FP16/INT8 inside the hot loop adds instructions and traffic, so the kernel runs slower than the dense version. Fix/check: store and consume the compressed format end-to-end and time the full conversion path.
 
 ## References
 

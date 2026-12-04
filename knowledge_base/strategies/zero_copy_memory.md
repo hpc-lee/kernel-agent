@@ -1,9 +1,9 @@
 # zero_copy_memory
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (the device must support mapped page-locked memory, i.e., `cudaDeviceProp.canMapHostMemory == 1`)
 - Bottleneck type: transfer bandwidth / programming convenience (small-data scenarios)
-- Expected gain: low-medium (saves a memory copy; significant on small data or integrated GPUs)
 
 ## Principle
 
@@ -104,6 +104,15 @@ void host_setup() {
 - Concurrent host/device access to the same memory races; coordinate with synchronization primitives
 - `cudaHostAllocMapped` memory is also pinned, so it counts against the total pinned-memory limit
 - For large data, explicit `cudaMemcpyAsync` + device memory usually performs better (coalesced + high bandwidth)
+
+## Runtime Pitfalls
+
+- **Mapping not enabled before CUDA init** — calling `cudaHostGetDevicePointer` in a process that did not call `cudaSetDeviceFlags(cudaDeviceMapHost)` before any other CUDA call returns cudaErrorInvalidValue (1) and leaves the device pointer unusable. Fix/check: set the flag first thing at startup and check the return value.
+- **Kernel dereferences a plain host pointer** — passing an ordinary host address or pageable `malloc` memory where a device pointer is expected makes the kernel fault with cudaErrorIllegalAddress (700). Fix/check: allocate with `cudaHostAllocMapped` and pass the pointer obtained from `cudaHostGetDevicePointer`.
+- **Repeated reads inside the inner loop** — a config field fetched from mapped memory on every iteration issues a PCIe round trip each time, producing a large silent slowdown with no error. Fix/check: load the values into registers or shared memory once per block and reuse them.
+- **Host write racing the kernel** — the CPU updating the mapped struct while the kernel reads it yields torn or stale parameters and nondeterministic results. Fix/check: write parameters before the launch, or synchronize the stream before mutating mapped memory.
+- **Atomics on mapped host memory** — `atomicAdd` on a zero-copy buffer is not atomic across host and device, so counters silently lose updates. Fix/check: keep atomics in device global memory and copy the result back.
+- **Freeing mapped memory while the kernel runs** — `cudaFreeHost` during an in-flight kernel invalidates the mapped pages and produces cudaErrorIllegalAddress (700) or a crash. Fix/check: synchronize the device before releasing mapped allocations.
 
 ## References
 

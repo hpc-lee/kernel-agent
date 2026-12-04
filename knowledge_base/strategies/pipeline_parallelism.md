@@ -1,9 +1,9 @@
 # pipeline_parallelism
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (requires a device with asyncEngineCount >= 1)
 - Bottleneck type: PCIe transfer / compute-transfer overlap
-- Expected gain: high (when transfers and compute overlap fully, total time = max(transfer, compute) instead of their sum)
 
 ## Principle
 
@@ -124,6 +124,15 @@ void pipeline_process(float* h_input, float* h_output, int total_size, int n_str
 - The actual overlap depends on the number of hardware engines (compute + copy engines) and workload balance
 - Verifying the overlap with the Nsight Systems timeline is a necessary tuning step
 - When compute time dominates transfer time, the gain is limited (compute is the bottleneck)
+
+## Runtime Pitfalls
+
+- **Remainder dropped by integer chunking** — `chunk_size = total_size / n_streams` truncates, so the final `total_size % n_streams` elements are never copied or computed and the output tail stays stale. Fix/check: give the last chunk the remainder or assert divisibility at the call site.
+- **Pageable host buffers** — Calling `cudaMemcpyAsync` from `new` or stack memory makes the driver stage through an internal pinned buffer, so the copy does not overlap and typically blocks the host while still returning success. Fix/check: allocate with `cudaMallocHost` or register with `cudaHostRegister`, and confirm overlap in the Nsight Systems timeline.
+- **Default-stream interference** — Mixing the legacy NULL stream with the created streams inserts implicit synchronization, serializing the whole pipeline with no error. Fix/check: launch and copy only on the created streams, or compile with per-thread default stream semantics.
+- **Staging buffer reused before its stream finishes** — Writing the next chunk into a staging buffer while the previous H2D or D2H on that stream is still in flight tears the data, producing corrupted input or output for that chunk. Fix/check: record an event per stream per chunk and wait on it before reusing the buffer.
+- **Async error surfaced at the wrong place** — An illegal access in one chunk's kernel is reported only at `cudaStreamSynchronize` as cudaErrorIllegalAddress (700), making it look like the stream being synchronized failed. Fix/check: call `cudaGetLastError()` after each launch and tag errors with the chunk and stream that produced them.
+- **No copy engine for overlap** — On a device with `asyncEngineCount == 0` (including some virtualized GPUs), transfers and kernels serialize regardless of streams, so the multi-stream pipeline shows no gain. Fix/check: query `cudaDevAttrAsyncEngineCount` and skip the pipeline design when it is zero.
 
 ## References
 

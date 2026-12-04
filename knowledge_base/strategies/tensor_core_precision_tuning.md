@@ -1,9 +1,9 @@
 # tensor_core_precision_tuning
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Tensor Core precision support expands across architectures; sm_80+ has the richest set)
 - Bottleneck type: compute throughput (Tensor Core utilization is directly affected by the precision choice; lower precision gives higher throughput)
-- Expected gain: high (FP32->FP16/BF16 typically gives 2x-4x on real kernels, FP8 4x-8x; H100 peak FP8/FP32 ratio is ~30x)
 
 ## Principle
 
@@ -138,6 +138,15 @@ __device__ __nv_bfloat162 bf16_fma_vec(
   unstructured sparsity cannot be exploited
 - TF32 applies automatically to matrix multiplies (A x B in TF32, result FP32), while ordinary
   non-GEMM FP32 arithmetic is unaffected
+
+## Runtime Pitfalls
+
+- **FP8 overflow or underflow without scaling** — unscaled E4M3/E5M2 operands saturate or flush to zero, so the GEMM returns Inf/NaN or badly wrong values with no error. Fix/check: apply per-tensor or per-block scaling factors and validate the representable range on real data.
+- **Low-precision accumulation** — accumulating FP16/BF16 products instead of FP32 over a long K loop loses precision and can overflow the accumulator, diverging training or corrupting inference. Fix/check: keep the accumulator in FP32 and convert only in the epilogue.
+- **TF32 operands not converted** — using TF32 fragments with raw float values without `__float_to_tf32` leaves the mantissa bits in the wrong format and the MMA returns wrong numbers even though the kernel runs cleanly. Fix/check: convert each fragment element with `__float_to_tf32` after loading.
+- **Wrong MMA shape for the precision** — TF32 requires k=8, FP16 k=16, INT8 k=32; instantiating a fragment with a mismatched K makes load/mma consume the wrong number of elements, giving garbage results or out-of-range fragment access. Fix/check: bind the shape constants to the precision and static_assert the combination.
+- **Sparsity metadata mismatch** — the 2:4 sparse path trusts metadata to describe the zero pattern; metadata built for a different pruning pattern (or after values change) silently computes the wrong product. Fix/check: generate metadata from the same pruned matrix and validate against the dense reference.
+- **Precision not supported on the target** — BF16 MMA needs sm_80+ and FP8 needs sm_89+, so building such a kernel for an older target fails in ptxas or the launch finds no compatible device image. Fix/check: gate with `__CUDA_ARCH__` and provide an architecture-appropriate fallback path.
 
 ## References
 

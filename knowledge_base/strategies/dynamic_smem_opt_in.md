@@ -1,9 +1,9 @@
 # dynamic_smem_opt_in
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (Volta and later)
 - Bottleneck type: capacity (shared memory beyond the 48KB limit)
-- Expected gain: high (breaks the 48KB limit; up to 164 KB/SM on A100, 228 KB/SM on H100)
 
 ## Principle
 
@@ -132,6 +132,15 @@ void setup_large_tile_gemm(float* C_d, const float* A_d, const float* B_d,
 - A larger smem carveout means less L1 cache, which can hurt workloads that depend on L1
 - The per-kernel attribute is global for that kernel; in multi-stream environments be careful that it
   is not modified concurrently
+
+## Runtime Pitfalls
+
+- **Opt-in smaller than the launch request** — setting `cudaFuncAttributeMaxDynamicSharedMemorySize` below the size passed in the launch makes the launch fail with `cudaErrorInvalidValue` (1). Fix/check: set the attribute to the exact maximum the kernel may request and assert every launch stays within it.
+- **Opt-in above the per-block maximum** — requesting more than `prop.sharedMemPerBlockOptin` makes `cudaFuncSetAttribute` return `cudaErrorInvalidValue` (1) even though the SM nominally has more memory. Fix/check: clamp the request to `sharedMemPerBlockOptin`, not to `sharedMemPerMultiprocessor`.
+- **Attribute set after a launch or on the wrong device** — the large-size opt-in is per kernel and per device, so setting it after the first launch or on device 0 while running on device 1 leaves the launch with the default limit and fails with `cudaErrorInvalidValue` (1). Fix/check: call `cudaSetDevice` and `cudaFuncSetAttribute` during initialization for every device that will run the kernel.
+- **Concurrent attribute change during a launch** — another thread reconfiguring the same kernel's attribute or carveout while a launch is pending races with it, producing intermittent launch failures or a stale carveout. Fix/check: set the attributes once during initialization and never mutate them concurrently with launches.
+- **Maximum carveout starves L1** — setting the preferred carveout to the maximum reduces L1 capacity for the same kernel's global loads, so a kernel that also relies on L1 slows down with no error. Fix/check: request only the carveout the shared-memory footprint needs and compare L1 hit rate and elapsed time in NCU.
+- **Opt-in failure treated as a fatal setup error** — when `cudaFuncSetAttribute` fails on an older architecture the setup function returns early, so the output buffer is never filled and downstream code consumes stale data with no CUDA error. Fix/check: implement the documented small-tile fallback and assert the output was written instead of returning silently.
 
 ## References
 

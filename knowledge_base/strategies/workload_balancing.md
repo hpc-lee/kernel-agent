@@ -1,9 +1,9 @@
 # workload_balancing
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / load balancing
-- Expected gain: medium-high (20%-2x for uneven workloads)
 
 ## Principle
 
@@ -109,6 +109,15 @@ __global__ void balanced_stencil(float* out, const float* in, int N) {
 - Measure the improvement with NCU metrics such as
   `sm__warps_active.avg.pct_of_peak_sustained_active`
 - Sorting/grouping has preprocessing cost; it suits many tasks with long processing times
+
+## Runtime Pitfalls
+
+- **Divergent `__syncthreads()` in the task loop** — when `base + local_tid` exceeds `num_tasks`, some threads leave the `while` loop while others still hit the in-loop `__syncthreads()`, deadlocking the block (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: keep all threads in the loop and mask work per thread, or use an exit condition every thread evaluates identically.
+- **Counter not reset between launches** — the global task counter keeps its value from the previous launch, so the next kernel starts mid-range and leaves the low tasks unprocessed. Fix/check: `cudaMemsetAsync` the counter on the stream before each launch.
+- **Counter reset inside the kernel** — having one block reset the counter races the first `atomicAdd` from other blocks, so tasks at the start of the range are skipped or duplicated. Fix/check: reset from the host before launch rather than from device code.
+- **Block size beyond the device maximum** — choosing a block size above `cudaDevAttrMaxThreadsPerBlock` makes the launch fail with cudaErrorInvalidConfiguration (9). Fix/check: clamp `blockDim` to the queried device limit.
+- **Large blocks lowering occupancy** — blocks of 512 or 1024 threads can cut the number of resident blocks enough to lose latency hiding; the code is correct but slower. Fix/check: compare achieved occupancy in NCU across block sizes instead of assuming larger is better.
+- **Grid sized for the average block** — one block per element range leaves the final irregular blocks running far longer (tail effect), and wall time is set by the slowest block with no error. Fix/check: use a grid-stride or persistent grid sized to the SM count and profile per-block durations.
 
 ## References
 

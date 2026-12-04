@@ -1,9 +1,9 @@
 # l2_cache_persistence
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (Ampere and newer; some features available since sm_70)
 - Bottleneck type: memory bandwidth / L2 cache hit rate
-- Expected gain: medium (clear L2 hit-rate improvement; the overall impact depends on whether L2 is the bottleneck)
 
 ## Principle
 
@@ -132,6 +132,15 @@ __global__ void kernel_with_ldg(float* out, const float* data, int N) {
 - **Written data cannot go through the read-only cache**: only read-only data can use `__ldg` / the read-only path
 - To debug the L2 hit rate, use the NCU metrics `lts__t_sector_hit_rate.pct` (all accesses) and
   `lts__t_sector_op_read_hit_rate.pct` (reads) to measure hit-rate changes precisely
+
+## Runtime Pitfalls
+
+- **Access window larger than the supported maximum** — setting `num_bytes` beyond `cudaDeviceProp.accessPolicyMaxWindowSize` makes `cudaStreamSetAttribute` return `cudaErrorInvalidValue` (1), so no window is installed. Fix/check: clamp the window to the device maximum and check the API return value.
+- **Persisting set-aside never configured** — the persisting property has no effect unless `cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, ...)` reserves the set-aside, so the window is a silent no-op and the hit rate stays at baseline. Fix/check: reserve the set-aside once at initialization, using `prop.persistingL2CacheSize` as the upper bound.
+- **Window larger than the set-aside** — persisting lines evict one another and can thrash, so the hit rate falls below the un-hinted baseline with no error. Fix/check: keep the window within the reserved set-aside, lower `hitRatio` when the working set is larger, and verify with the NCU L2 hit-rate metrics.
+- **Persisting window left installed for later kernels** — the stream attribute applies to every subsequent launch on that stream, so a buffer used once keeps occupying the set-aside and evicts the real hot data, slowing unrelated kernels. Fix/check: reset the window after the phase that needs it and call the context-level reset for the persisting lines.
+- **`cudaMemAdvise` applied to plain device memory** — the advice calls target managed allocations, so applying them to a `cudaMalloc` pointer returns `cudaErrorInvalidValue` (1) and the intended residency hint never takes effect. Fix/check: use the stream access-policy window for device memory and reserve `cudaMemAdvise` for managed allocations.
+- **`__restrict__` or `__ldg` on aliased or written data** — promising no aliasing lets the compiler reorder loads across stores, and reading a buffer through the read-only path after the kernel wrote it returns stale values; output is silently wrong. Fix/check: drop these annotations for buffers that may alias or are written in the same kernel, and run an in-place test.
 
 ## References
 

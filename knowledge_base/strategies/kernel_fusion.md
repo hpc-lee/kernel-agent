@@ -1,9 +1,9 @@
 # kernel_fusion
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API overhead / memory bandwidth (redundant reads/writes across kernels)
-- Expected gain: medium-high (2x-5x when there are many small kernels)
 
 ## Principle
 
@@ -93,6 +93,15 @@ void fused_pipeline(float* out, const float* in, int N) {
 - Debugging becomes harder (single-step debugging must locate issues inside a big kernel)
 - For sequences with complex data dependencies, fusion may not be straightforward
 - Complementary to CUDA Graphs: fusion reduces the number of nodes, while graphs reduce the launch overhead of the remaining nodes
+
+## Runtime Pitfalls
+
+- **Merged kernels have different work distributions** — the code keeps the smaller stage's grid while a later stage needs a larger range, so elements beyond that range are never processed and the output is silently incomplete. Fix/check: launch the union grid with a per-stage guard, or verify that all fused stages share identical geometry.
+- **Cross-block dependency fused behind `__syncthreads()`** — `__syncthreads()` orders only one block, so a stage that needs a neighbor block's result reads stale data at tile edges; the kernel runs cleanly and produces wrong boundary values. Fix/check: fuse only block-local dependencies, or use a cooperative launch with a grid-wide barrier.
+- **Intermediate written to a buffer another stage still reads** — reusing an input buffer for the intermediate aliases the data, so the later stage consumes overwritten values with no error. Fix/check: use distinct buffers marked `__restrict__`, or prove the stages do not overlap within an iteration.
+- **Fused kernel spills registers** — the larger body pushes live values past the register file, and the resulting local-memory traffic can make the fused version slower than the original sequence. Fix/check: compare `-Xptxas=-v` local bytes and NCU local-memory throughput before and after fusion, and split the epilogue when spilling is significant.
+- **Stage bounds check dropped in the fused body** — a stage that originally had a smaller range indexes past its data when executed under the larger grid, raising `cudaErrorIllegalAddress` (700). Fix/check: keep every stage's own index guard in the fused kernel.
+- **Shared-memory size not updated for the fused body** — the merged kernel uses more shared memory than either original while the launch still passes the old dynamic byte count, so the kernel overruns its region or fails with `cudaErrorInvalidValue` (1). Fix/check: compute the fused footprint and pass it, with the opt-in set when it exceeds the static limit.
 
 ## References
 

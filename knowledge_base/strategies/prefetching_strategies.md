@@ -1,9 +1,9 @@
 # prefetching_strategies
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (software prefetch); sm_80+ has hardware-accelerated cp.async
 - Bottleneck type: memory latency
-- Expected gain: medium (typically 1.2x-1.8x, depending on how much latency can be hidden)
 
 ## Principle
 
@@ -77,19 +77,19 @@ __global__ void prefetch_demo(float* out, const float* in, int N) {
     // Initial prefetch: load the first element first
     float curr = in[idx];
 
-    for (int i = 0; i < N / blockDim.x; i++) {
-        int next_idx = idx + blockDim.x;  // next address (simplified example)
+    // Grid-stride loop: every block covers a disjoint index range.
+    const int stride = gridDim.x * blockDim.x;
+    for (int i = idx; i < N; i += stride) {
+        int next_idx = i + stride;
         if (next_idx < N) {
             // Prefetch the next element (issue the load, don't use it yet)
             float next = in[next_idx];
             // Compute on curr (the load of next is in flight in the background)
-            float val = curr * 2.0f + 1.0f;
-            out[idx] = val;
+            out[i] = curr * 2.0f + 1.0f;
             // Slide
             curr = next;
-            idx = next_idx;
         } else {
-            out[idx] = curr * 2.0f + 1.0f;
+            out[i] = curr * 2.0f + 1.0f;
             break;
         }
     }
@@ -153,6 +153,15 @@ __global__ void tiled_prefetch(float* y, const float* A, const float* x, int N) 
     address prediction accuracy
   - On sm_80+, prefer `cp.async` — a hardware async copy that is stronger than pure software
     prefetch
+
+## Runtime Pitfalls
+
+- **Prefetch distance reads past the end** — Issuing `in[idx + distance]` without a bound check (common when the window is unrolled) makes the final iterations read beyond the allocation and raise cudaErrorIllegalAddress (700). Fix/check: guard `idx + distance < N` on every prefetch or pad the buffer to the prefetch distance.
+- **Consuming an uninitialized prefetch register** — A prefetch guarded by `if (next_idx < N)` that skips the assignment leaves the register undefined, and the next iteration accumulates garbage into the output with no error. Fix/check: initialize the prefetch register to a neutral value or make the guard cover the consumer as well.
+- **Uninitialized shared-memory tail** — Predicating the next-tile load with `if (next_k + tid < N)` and no else branch leaves the buffer tail unwritten while the compute loop still reads it, producing NaN or garbage. Fix/check: zero-fill the tile or use a ternary so out-of-range lanes write a neutral value.
+- **Prefetch loop advancing by blockDim instead of the grid stride** — Starting from `blockIdx.x * blockDim.x + threadIdx.x` and stepping by `blockDim.x` makes every block traverse the same overlapping index range, so each element is written once per block and any non-idempotent update is applied repeatedly. Fix/check: step by `gridDim.x * blockDim.x` and bound the loop with `idx < N`.
+- **Prefetch register pressure** — Holding a full next-tile copy in registers or increasing the prefetch distance raises register usage, which can cut occupancy and remove more latency hiding than the prefetch adds. Fix/check: measure `-Xptxas=-v` registers and achieved occupancy before and after adding the prefetch.
+- **`__ldg` on data the kernel later writes** — Routing a prefetch through the read-only cache for a buffer the same kernel writes returns stale values (the path is non-coherent), so the output is silently wrong. Fix/check: use `__ldg` only for buffers never written in the kernel and drop `const __restrict__` from written pointers.
 
 ## References
 

@@ -1,9 +1,9 @@
 # data_layout_transformation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (bandwidth wasted when the access pattern does not match the data layout)
-- Expected gain: high (up to 2x-5x when the layout mismatch is severe)
 
 ## Principle
 
@@ -134,6 +134,15 @@ void convert_nchw_to_nhwc(float* out, const float* in,
   consider alignment requirements when designing the layout
 - **Format evolution**: deep learning frameworks (PyTorch, TensorFlow) commonly expose options such as
   `channels_last` to switch layouts; use them directly
+
+## Runtime Pitfalls
+
+- **Producer and consumer disagree on layout** — after converting one side to SoA or NHWC, a path still indexes the old AoS or NCHW stride; the kernel runs cleanly and writes plausible but wrong values. Fix/check: pass one stride/layout descriptor to producer and consumer and compare every element against a reference on a small shape.
+- **Transpose grid does not cover a non-square matrix** — using one dimension for both grid extents without ceil-division and bounds checks leaves the last tile reading and writing past the allocation, raising `cudaErrorIllegalAddress` (700). Fix/check: size the grid with ceil-division on both dimensions and predicate the store, or use a tiled transpose that handles the remainder.
+- **In-place transpose of a non-square array** — swapping elements in the same buffer overwrites values that other threads have not read yet, producing a silently corrupted matrix or an out-of-range index. Fix/check: transpose into a separate destination, or use a tiled in-place algorithm with the required synchronization.
+- **Padded pitch not carried into the consumer** — the producer allocates padded rows but the consumer still computes `row * cols`, so reads drift into the wrong row and eventually past the allocation with `cudaErrorIllegalAddress` (700). Fix/check: store the pitch alongside the pointer and use it in every index computation.
+- **Conversion cost paid on every call** — converting the layout on each invocation moves the bandwidth cost onto the hot path, so the tuned kernel is slower than the original with no error. Fix/check: convert once and reuse the buffer, or fuse the conversion into the producer, and benchmark the end-to-end path rather than the consumer alone.
+- **Vectorized load after a partial layout change** — a `float4` access into a field array aligned only to `float` raises `cudaErrorMisalignedAddress` (716). Fix/check: align each field array and each row to the vector width, and fall back to scalar loads where alignment cannot be guaranteed.
 
 ## References
 

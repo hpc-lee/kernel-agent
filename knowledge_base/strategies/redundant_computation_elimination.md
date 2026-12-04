@@ -1,9 +1,9 @@
 # redundant_computation_elimination
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction count
-- Expected gain: medium (typically 10%-50%, depending on the redundancy ratio)
 
 ## Principle
 
@@ -51,13 +51,14 @@ repeated computations need extra temporary registers), which can indirectly impr
    can recognize their invariance.
 
    ```cuda
-   // Before
-   float val1 = a[i] * scale + bias;
-   float val2 = b[i] * scale + bias;
-   // After
-   const float s = scale + bias;  // common subexpression extraction
-   float val1 = a[i] * s;
-   float val2 = b[i] * s;
+   // Before: x * scale is computed twice
+   float t1 = x * scale;
+   float val1 = t1 + bias;
+   float val2 = (x * scale) * (x * scale);
+   // After: the product is computed once
+   const float t = x * scale;
+   float val1 = t + bias;
+   float val2 = t * t;
    ```
 
 3. **Loop-invariant code motion**: move invariant computations out of the loop. For GPU
@@ -137,6 +138,15 @@ __global__ void conv_index_kernel(float* out, const float* in,
   not pay off
 - Qualifiers such as `volatile`, `__restrict__`, and `const` help the compiler perform better
   CSE; using them appropriately reduces the need for manual optimization
+
+## Runtime Pitfalls
+
+- **Incorrect factoring of an affine expression** — Treating `a[i]*scale + bias` as `a[i]*(scale+bias)` is not an algebraic identity and silently changes every output element. Fix/check: factor only when the algebra is exact, and compare against the unfactored expression on random inputs.
+- **Hoisting a value that changes or is written concurrently** — Moving a load-dependent expression out of the loop is wrong when the underlying memory can be modified by another warp or block, so the hoisted value is stale for later iterations. Fix/check: hoist only loop-invariant, non-aliased quantities and use `const __restrict__` to prove it.
+- **Floating-point CSE changing rounding** — Replacing `a*c + b*c` with `(a+b)*c` changes the rounding and fails exact comparison against the reference. Fix/check: validate with a tolerance and document the allowed error when the transformed form is used.
+- **Memo table read without synchronization** — Caching a computed result in shared memory and reading it from other warps before a `__syncthreads()` returns uninitialized data and corrupts the output. Fix/check: publish the memoized value behind a barrier and confirm the reuse count justifies the smem cost.
+- **Division by zero from hoisted normalization** — `1.0f / std` hoisted out of the loop still yields Inf when `std` is zero (and `rsqrtf` of a negative yields NaN), and the NaN propagates through every output element. Fix/check: guard the denominator with epsilon and scan outputs for NaN in validation.
+- **Extra temporaries spilling** — Extracting common subexpressions lengthens live ranges and can push the compiler to spill, so the reduced instruction count is offset by added LDL/STL traffic. Fix/check: compare register counts and spill bytes in `-Xptxas=-v` before and after the rewrite.
 
 ## References
 

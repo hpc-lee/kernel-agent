@@ -1,9 +1,9 @@
 # double_buffering
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (latency exposed by serialized load-then-compute)
-- Expected gain: medium (usually 1.2x-1.7x; more pronounced for latency-sensitive kernels)
 
 ## Principle
 
@@ -136,6 +136,15 @@ __global__ void gemm_double_buffer(float* C, const float* A, const float* B,
   race condition.
 - **Bank conflicts still matter**: each of the two buffers can have bank conflicts on its own; consider
   both when designing the access pattern.
+
+## Runtime Pitfalls
+
+- **Missing barrier between reading and overwriting a tile** — warps still reading buffer A while other warps start loading the next tile into it produce intermittent wrong sums with no CUDA error. Fix/check: place `__syncthreads()` after the compute of a buffer and before the first write to that same buffer, and after the load before its compute.
+- **Tail tile not zero-filled** — the last K-tile is usually partial; loading it with an unguarded index reads past A or B and raises `cudaErrorIllegalAddress` (700) or feeds garbage into the accumulator. Fix/check: predicate every load on the tile bounds and write 0.0f otherwise.
+- **Doubled tiles cut residency** — the second buffer doubles per-block shared memory, so fewer blocks fit per SM and latency hiding can drop below the single-buffer version; with dynamic tiles the launch also fails with `cudaErrorInvalidValue` (1) when the doubled request exceeds the opt-in. Fix/check: compute twice the tile bytes, set the opt-in accordingly, and compare Achieved Occupancy before and after.
+- **cp.async loads without a wait group** — if the loads are converted to `cp.async`, a plain `__syncthreads()` does not wait for the asynchronous copies, so compute reads unarrived data and produces intermittent wrong results. Fix/check: issue `cp.async.commit_group` and `cp.async.wait_group` before the compute instead of relying on the barrier alone.
+- **Load/compute imbalance exposes the pipeline** — when the compute of a tile is shorter than its load, the next buffer arrives late and the kernel shows the same stalls as the single-buffer version with no error. Fix/check: compare first-iteration and steady-state stall reasons in NCU, and add pipeline stages or restructure the tile if compute cannot cover the load.
+- **Bank conflicts replicated in both buffers** — the two buffers preserve the same conflicting access pattern, so stalls scale with the doubled traffic and consume the overlap gain. Fix/check: pad the leading dimension of both arrays or apply the same swizzle to both.
 
 ## References
 

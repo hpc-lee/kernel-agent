@@ -1,9 +1,9 @@
 # cooperative_groups
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters
 - Bottleneck type: parallelism / synchronization overhead (cross-block collaboration)
-- Expected gain: medium (20%-2x for algorithms needing grid-level synchronization)
 
 ## Principle
 
@@ -93,6 +93,15 @@ void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters)
 - The CG header may increase compile time and code size
 - The `tiled_partition` size must be a compile-time constant and a power of 2
 - Cluster group is only supported on sm_90+ and requires enabling Thread Block Clusters
+
+## Runtime Pitfalls
+
+- **grid.sync() under an ordinary launch** — launching a kernel that calls cg::this_grid().sync() with <<<>>> violates the cooperative contract, so the barrier has no valid grid-wide semantics and the kernel hangs or computes wrong data. Fix/check: launch only via cudaLaunchCooperativeKernel after confirming cudaDevAttrCooperativeLaunch.
+- **Grid larger than the co-resident limit** — a cooperative grid above cudaOccupancyMaxActiveBlocksPerMultiprocessor times the SM count cannot be fully resident, so grid.sync() waits forever (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: clamp grid size to the occupancy limit and keep a grid-stride loop for full coverage.
+- **Early exit before a grid barrier** — a block that returns because it has no work skips the remaining grid.sync() calls and deadlocks every other block. Fix/check: no thread or block may exit before the last grid barrier; predicate the work, not the loop containing sync.
+- **Device without cooperative launch** — running on a device that does not support cooperative launch makes the launch fail or leaves grid.sync() undefined. Fix/check: query cudaDevAttrCooperativeLaunch per device and keep a multi-kernel fallback path.
+- **Unchecked attribute query** — cudaDeviceGetAttribute returns 0 for an unsupported device, and the code proceeds to launch anyway, surfacing as a launch error or an invalid grid.sync. Fix/check: branch on the returned attribute and fail early with a clear message.
+- **Cooperative launch limits parallelism** — small-grid cooperative launches add synchronization cost and reduce occupancy, so a workload that did not need grid sync gets slower. Fix/check: keep cooperative launch only where cross-block barriers are required and compare against the multi-kernel version.
 
 ## References
 

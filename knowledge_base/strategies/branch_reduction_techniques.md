@@ -1,9 +1,9 @@
 # branch_reduction_techniques
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp branch divergence / control flow
-- Expected gain: medium (typically 20%-70%, depending on the number of branches and the divergence pattern)
 
 ## Principle
 
@@ -154,6 +154,15 @@ __global__ void histogram_atomic(int* hist, const float* data, int N,
 - If the branch condition is warp-uniform (coalesced branching), the branch itself does not diverge and needs no optimization
 - The most thorough branch reduction is **reordering data by branch outcome** (stream compaction / bucketing), then calling a dedicated kernel for each category — a higher-level optimization
 - Watch semantic correctness when predicating bounds checks: clamping and dropping out-of-bounds values are different behaviors; choose per business requirements
+
+## Runtime Pitfalls
+
+- **Clamping changes semantics** — replacing the `bin >= 0 && bin < nbins` predicate with min/max counts out-of-range samples into edge bins instead of dropping them, so results are silently wrong at the boundaries. Fix/check: diff against the original kernel on inputs that hit both extremes, or keep the predicate where dropping is required.
+- **LUT indexed without a range check** — using the raw selector as the table index reads outside the table for unexpected values, returning garbage or faulting with cudaErrorIllegalAddress (700). Fix/check: clamp or mask the selector to the table size and initialize every entry.
+- **Sign trick mishandles zero** — `(x >> 31) | 1` returns +1 for x == 0, so classification code sends zero down the positive path. Fix/check: use `(x > 0) - (x < 0)` or handle zero explicitly, and unit-test x = 0.
+- **Host/foreign function pointer in a table** — filling a device function-pointer table with host pointers or symbols from another module produces cudaErrorInvalidDeviceFunction (98) or an illegal jump. Fix/check: populate the table only with __device__ functions from the same linked image and validate the call.
+- **Predication grows instruction count** — converting a rare branch into computation makes both paths execute, so a compute-bound kernel slows down even though divergence disappears. Fix/check: measure executed instructions and time before/after, and keep the branch when it is warp-uniform.
+- **Reordering changes observable order** — bucketing/compacting by branch outcome permutes the outputs, so downstream code or a reference comparison sees the wrong sequence. Fix/check: scatter results back through a saved index or make the consumer order-insensitive.
 
 ## References
 

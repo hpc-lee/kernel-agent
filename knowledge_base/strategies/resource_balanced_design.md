@@ -1,9 +1,9 @@
 # resource_balanced_design
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / resource-limited
-- Expected gain: medium (15%-50%)
 
 ## Principle
 
@@ -131,6 +131,15 @@ void analyze_kernel_resources(void* kernel, int block_size) {
   2048 threads/SM)
 - Tuning must be done on the target hardware
 - Kernels using dynamic shared memory must consider the smem size's impact on occupancy
+
+## Runtime Pitfalls
+
+- **Unachievable minBlocks pins registers for nothing** — `__launch_bounds__(256, 8)` when shared memory or thread slots permit fewer blocks makes the compiler cut registers with no block-count gain, so the kernel spills and slows. Fix/check: compute min(register limit, SMEM limit, thread limit) from the device attributes before choosing minBlocksPerMultiprocessor.
+- **Dynamic shared memory without opt-in** — moving the enlarged tile to `extern __shared__` and launching with more than the 48 KB default fails with cudaErrorInvalidValue (1). Fix/check: call `cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` and pass the same byte count at launch.
+- **Oversized block rejected** — enlarging the block to free thread slots can exceed the device maxThreadsPerBlock and the launch returns cudaErrorInvalidConfiguration (9), while exceeding the kernel launch bounds returns cudaErrorLaunchOutOfResources (701). Fix/check: clamp blockDim against `cudaDevAttrMaxThreadsPerBlock` and the launch-bounds value.
+- **Rebalancing into a new bottleneck** — moving data from registers into the enlarged shared buffer can add bank conflicts and extra `__syncthreads()`, so the balanced kernel runs slower than the register-heavy one at higher occupancy. Fix/check: compare shared-memory throughput and barrier stalls in NCU and re-swizzle the layout.
+- **Per-thread data placed in shared memory** — treating the shared buffer as private per-thread storage when blockDim exceeds the array extent writes out of bounds and corrupts neighboring shared arrays with no API error. Fix/check: size shared arrays from blockDim or guard every index against the array extent.
+- **Occupancy estimate with the wrong dynamic size** — querying `cudaOccupancyMaxActiveBlocksPerMultiprocessor` with dynamicSMemSize=0 while the launch passes a nonzero size overestimates resident blocks, so the tuning target is never reached. Fix/check: pass the exact dynamic smem size used at launch to the occupancy API.
 
 ## References
 

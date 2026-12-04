@@ -1,9 +1,9 @@
 # atomic_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)
 - Bottleneck type: parallelism / latency (high-contention atomics)
-- Expected gain: medium-high (2x-10x for histogram / sparse-update workloads)
 
 ## Principle
 
@@ -101,6 +101,15 @@ __global__ void histogram_kernel(int* hist, const float* data, int N, float min_
 - For cross-warp contention, add block-level shared memory aggregation to reduce it further
 - `__match_any_sync` returns a mask; use `__ffs()` etc. to find the leader
 - Aggregation itself has overhead; if the contention rate is already low (e.g., sparse random access), aggregation may actually be slower
+
+## Runtime Pitfalls
+
+- **Aggregation under divergence** — calling the warp-aggregated helper from a grid-stride loop where lanes exit at different iterations makes __match_any_sync/__shfl_sync name inactive lanes (full 0xffffffff mask), giving undefined results or a hang. Fix/check: keep the whole warp converged with neutral values for out-of-range lanes, or use a consistent __activemask() mask.
+- **Return-value semantics broken** — if the caller consumes atomicAdd's old value (ticket/index allocation), aggregation gives every lane the leader's old value instead of distinct ones, silently duplicating indices. Fix/check: aggregate only accumulation-only atomics; leave return-value atomics per-thread.
+- **Pointer compared at 32 bits** — truncating the address before __match_any_sync lets distinct allocations match, so updates for different bins are summed into one address and lost. Fix/check: compare the full 64-bit pointer value and test with buffers allocated at different bases.
+- **Group reduction mixes other lanes** — a __shfl_down_sync or whole-warp reduction inside the matched group pulls in values from lanes outside the group, so some addresses receive wrong sums. Fix/check: shuffle with the exact same_addr_mask and let only the group leader accumulate.
+- **Aggregation slower than plain atomics** — when matches are almost always single-lane, the match plus per-lane shuffle loop costs more than the atomic it replaces. Fix/check: bypass aggregation when the mask has one bit (__popc(mask) == 1) and benchmark low-contention inputs.
+- **float atomicAdd nondeterminism** — hardware-order float atomics change low bits between runs, so exact-equality output checks fail intermittently. Fix/check: use integer/fixed-point accumulation when determinism is required, or compare with a tolerance.
 
 ## References
 

@@ -1,9 +1,9 @@
 # loop_fusion_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / global memory access count
-- Expected gain: medium (typically 20%-80%, depending on the memory traffic reduction from fusion)
 
 ## Principle
 
@@ -137,6 +137,15 @@ __global__ void fused_reduce_normalize(float* out, const float* in, int N) {
 - Fusing several compute-intensive steps can shift the kernel from bandwidth-bound to compute-bound, shrinking the benefit
 - If an intermediate result is needed elsewhere or must be debugged via checkpoints, fusion is not possible
 - Conflicting shared memory usage must be handled carefully; use `__syncthreads()` to coordinate when necessary
+
+## Runtime Pitfalls
+
+- **Register spilling after fusion** — Keeping all stages' intermediates live at once pushes past the register limit, so `-Xptxas=-v` reports spill stores/loads and the fused kernel runs slower than the unfused chain. Fix/check: compile with `-Xptxas=-v` and, if spills appear, use partial fusion or shorten the live ranges.
+- **Launch rejected for resource usage** — A fused kernel whose registers per thread times block size exceeds the SM register file fails at launch with cudaErrorLaunchOutOfResources (701) while each original kernel launched fine. Fix/check: reduce blockDim or split the fusion, and verify with `cudaOccupancyMaxActiveBlocksPerMultiprocessor` that the fused config returns more than zero blocks.
+- **Hard-coded block size in the fused reduction** — Sizing `block_sum[8]` for a 256-thread block and launching with 512 threads makes `tid / 32` reach 15, so the warp-sum writes run past the array and corrupt adjacent shared memory, often surfacing as cudaErrorIllegalAddress (700). Fix/check: size the array from `blockDim.x / 32`, pin the block size with `__launch_bounds__`, or static_assert the assumption.
+- **Tail blocks divided by the full tile count** — Dividing the block sum by the hard-coded full tile element count while the last block covers fewer valid elements underestimates the mean, so every normalized output is silently wrong. Fix/check: accumulate and divide by the actual valid element count per block, or pad the input to the tile multiple.
+- **Missing barrier between fused stages sharing a buffer** — If a later fused stage reads a shared array or cached tile written by an earlier stage, dropping the `__syncthreads()` that separated the original kernels yields stale or half-written data and nondeterministic output. Fix/check: keep one `__syncthreads()` between the producer and consumer of any shared buffer in the fused body.
+- **Single launch geometry for the whole chain** — Fusing forces the grid that suited the former bandwidth-bound stage onto compute-heavy stages, and the larger merged body raises I-cache pressure, producing a silent slowdown. Fix/check: re-tune grid and block for the fused kernel and benchmark against the unfused version.
 
 ## References
 

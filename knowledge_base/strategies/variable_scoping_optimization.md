@@ -1,9 +1,9 @@
 # variable_scoping_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: register pressure / occupancy
-- Expected gain: medium (usually 10%-30%, depending on extra register usage caused by variable declaration style)
 
 ## Principle
 
@@ -206,6 +206,14 @@ __device__ float small_array_as_scalars(float x) {
 - Variable scoping is the "first step" of register-pressure optimization: low cost, low risk;
   try it first
 - Compare register usage before/after with `nvcc -Xptxas -v` to confirm the actual effect
+
+## Runtime Pitfalls
+
+- **Uninitialized shared copies** — moving parameters into `__shared__` without a single-writer initialization and a following `__syncthreads()` lets other threads read garbage, producing wrong output with no error. Fix/check: keep the one-thread store plus barrier, or read the parameters directly from their argument registers.
+- **Shared-memory latency on hot values** — values moved from registers into shared memory and then read in an inner loop add a shared-memory round trip per access; the kernel is correct but slower. Fix/check: use NCU to confirm the register saving actually raised occupancy before keeping the move.
+- **`__restrict__` on aliasing pointers** — promising no aliasing when input and output overlap lets the compiler reorder or eliminate loads, yielding silently wrong results. Fix/check: annotate only pointers that never alias, and compare against a build without `__restrict__` when debugging.
+- **Hand-unrolled scalar arrays** — replacing a small array with individual scalars can raise live registers and code size, pushing the kernel into spills or lower occupancy instead of reducing pressure. Fix/check: compare `-Xptxas -v` register and spill counts before and after.
+- **Scope blocks that do not change allocation** — braces are not a hard lifetime boundary, so the measured register count and occupancy can stay identical; there is no error, just no gain. Fix/check: verify with `-Xptxas -v` and use `__launch_bounds__` if occupancy must be capped.
 
 ## References
 

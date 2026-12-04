@@ -1,9 +1,9 @@
 # dynamic_parallelism
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_35+ (CDP1); sm_90+ (improved CDP2)
 - Bottleneck type: API overhead / CPU-GPU round-trip latency
-- Expected gain: medium (1.5x-3x for recursive / adaptive algorithms)
 
 ## Principle
 
@@ -115,6 +115,13 @@ __global__ void adaptive_refine(float* grid, int level, int max_level) {
 - CDP2 on sm_90+ is significantly improved, but still needs a cost-benefit analysis
 - For simple loop structures, CDP may be less efficient than explicit iteration
 - PDL (Programmatic Dependent Launch, sm_90+) can replace CDP in some scenarios with lower overhead
+
+## Runtime Pitfalls
+
+- **Parent stack exhausted by unbounded recursion** — recursing without a depth limit consumes the device runtime stack, so child launches begin failing inside the parent while the host launch still reports success. Fix/check: cap the recursion depth and propagate a device-side failure flag back to the host.
+- **One child launch per matching thread** — a predicate evaluated per thread launches a child grid from every matching thread, exceeding the pending-launch limit or degenerating into launch serialization; unchecked, it leaves the output silently incomplete. Fix/check: compact the work items, have one thread per block launch a single child over the compacted list, and check device-side errors.
+- **Host sees success while children fail** — a child kernel fault is not reported by the parent launch and surfaces only at the final `cudaDeviceSynchronize` as `cudaErrorLaunchFailure` (719) with no indication of which child failed. Fix/check: have children atomically set a failure flag, then synchronize and check both the flag and the sync return.
+- **Device heap exhaustion in child allocations** — device-side `cudaMalloc` returns null once the device heap is used up, and dereferencing it in the child raises `cudaErrorIllegalAddress` (700). Fix/check: raise `cudaLimitMallocHeapSize` at startup, check every device-side allocation, and prefer `cudaMallocAsync` or parent-preallocated scratch.
 
 ## References
 

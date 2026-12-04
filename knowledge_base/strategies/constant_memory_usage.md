@@ -1,9 +1,9 @@
 # constant_memory_usage
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / broadcast-style read-only access
-- Expected gain: medium (significant for uniform/broadcast access, up to 1.5x-3x; low for non-uniform access)
 
 ## Principle
 
@@ -130,6 +130,15 @@ __global__ void kernel_with_const(float* data, int N) {
 - **Compiler optimizations**: nvcc may automatically promote read-only kernel parameters to constant
   accesses. But declaring `__constant__` explicitly guarantees the constant cache path.
 - **Multi-GPU note**: constant memory is per-device; on multi-GPU systems each GPU must be set up separately.
+
+## Runtime Pitfalls
+
+- **Symbol copy fails or targets the wrong variable** — cudaMemcpyToSymbol with a mismatched name/type (different translation unit, mangled name) returns cudaErrorInvalidSymbol (13), and the kernel then reads zeros from constant memory. Fix/check: check the return code, reference the symbol directly instead of by string, and initialize per device.
+- **Copy exceeds the constant space** — copying a large LUT into a __constant__ symbol fails with cudaErrorInvalidValue (1) (or overflows the symbol), leaving lookups reading uninitialized coefficients. Fix/check: bound the copy with sizeof(c_symbol) and move large tables to global memory + __ldg.
+- **Divergent constant reads** — indexing a __constant__ array by threadIdx or per-thread data turns the broadcast into serialized constant-cache requests (no error, only a slowdown). Fix/check: keep constant accesses warp-uniform; use global/read-only cache for per-thread lookups.
+- **Symbol updated while in use** — calling cudaMemcpyToSymbol while kernels on other streams still read the constant delivers a mix of old and new values, making output nondeterministic. Fix/check: update constants only between phases with explicit stream/device synchronization, or use the Async variant on an ordered stream.
+- **Second GPU left uninitialized** — constant memory is per-device, so running the same kernel on another GPU without repeating the symbol copy silently uses zeros. Fix/check: run the setup once per device after cudaSetDevice.
+- **Type/size mismatch in the copy** — copying float bytes into an int/struct __constant__ symbol compiles but leaves misread values; there is no runtime type check. Fix/check: copy sizeof(destination symbol) bytes and assert the host element type matches.
 
 ## References
 

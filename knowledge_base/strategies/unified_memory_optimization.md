@@ -1,9 +1,9 @@
 # unified_memory_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (full Unified Memory support requires the device properties in Programming Guide §24.1.1, e.g., pageableMemoryAccess = 1, typically Pascal sm_60+ on 64-bit Linux; other platforms support managed memory with reduced features)
 - Bottleneck type: memory bandwidth (on-demand migration latency caused by page faults)
-- Expected gain: medium (reducing page faults and on-demand migration approaches explicit memcpy performance)
 
 ## Principle
 
@@ -104,6 +104,15 @@ void unified_memory_optimized(int N) {
 - On systems without full Unified Memory support (some virtualized environments, Windows WDDM), behavior may fall back to reduced functionality
 - For extreme performance requirements, explicit `cudaMalloc` + `cudaMemcpyAsync` is still recommended; Unified Memory suits development-efficiency-first scenarios
 - In multi-GPU scenarios, prefetching to the correct GPU ID matters; a wrong target triggers device-to-device migrations
+
+## Runtime Pitfalls
+
+- **Host access before the prefetch completes** — `cudaMemPrefetchAsync` to the host returns immediately, so a host read can race the migration and observe stale values before the pages arrive. Fix/check: `cudaStreamSynchronize` on the prefetch stream before touching the buffer.
+- **Prefetch to the wrong device** — a `cudaMemLocation` device index that does not match the active device returns cudaErrorInvalidValue (1) or triggers device-to-device migration churn. Fix/check: build the location from the device actually running the kernel and validate the call's return.
+- **Prefetch and kernel on different streams** — issuing the prefetch on the NULL stream while compute runs on another gives no ordering, so the kernel can start before migration and fall back to page-fault traffic. Fix/check: enqueue prefetch and kernel on the same stream, or connect them with an event.
+- **Unsupported platform** — on systems without full Unified Memory support (some virtualized or WDDM environments) `cudaMemPrefetchAsync`/`cudaMemAdvise` return cudaErrorNotSupported (801), and the advice is ignored at best. Fix/check: query device attributes and fall back to explicit `cudaMalloc` plus `cudaMemcpyAsync`.
+- **Concurrent host and device access** — the host writing a managed buffer while a kernel reads it creates a data race the driver cannot detect, yielding nondeterministic results. Fix/check: synchronize between host and device phases, not just around the prefetch calls.
+- **Managed working set exceeding device memory** — oversubscribing `cudaMallocManaged` beyond HBM makes the driver evict pages during execution, so accesses thrash and the launch can fail with cudaErrorMemoryAllocation (2). Fix/check: size the working set to fit the device or process it in chunks.
 
 ## References
 

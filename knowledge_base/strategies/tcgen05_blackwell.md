@@ -1,9 +1,9 @@
 # tcgen05_blackwell
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_100a / sm_101a (Blackwell B100/B200 and later, 5th-generation Tensor Cores)
 - Bottleneck type: compute throughput (the wgmma mode of 4th-generation Tensor Cores cannot saturate Blackwell peak throughput)
-- Expected gain: high (up to 2x-3x for FP8 and about 1.5x-2x for FP16 compared with H100 wgmma mode)
 
 ## Principle
 
@@ -145,6 +145,15 @@ __device__ void tcgen05_gemm_conceptual() {
   correct fence operations (analogous to the async-proxy fences used with wgmma)
 - It is strongly recommended to build on CUTLASS 4.x+ tcgen05 kernels; handwriting TMEM
   management and tcgen05.mma is extremely complex
+
+## Runtime Pitfalls
+
+- **Invalid TMEM allocation size** — `tcgen05.alloc` requires a column count that is a power of two and a multiple of 32; any other nCols is undefined and typically traps the kernel with cudaErrorLaunchFailure (719). Fix/check: round the request up to the allocation unit and keep A/B/D within the available 512 columns.
+- **Allocation never satisfied** — requesting more TMEM than remains after another live allocation (or skipping `tcgen05.dealloc`) leaves the allocating warp blocked until the kernel times out with cudaErrorLaunchTimeout (702), and later CTAs on that SM cannot allocate. Fix/check: bound the total per-CTA allocation and deallocate before the CTA exits.
+- **Reading TMEM before the MMA completes** — `tcgen05.mma` is asynchronous, so `tcgen05.ld` without the commit/wait on the MMA's mbarrier reads stale or partially accumulated TMEM and the result is wrong. Fix/check: wait on the completion mbarrier and issue the correct proxy fence before any `tcgen05.ld`/`tcgen05.st`.
+- **CTA-pair MMA without a cluster** — issuing `tcgen05.mma` with `cta_group::2` from a kernel launched with cluster dims (1,1,1) has no peer CTA, so it traps with cudaErrorLaunchFailure (719) or the launch is rejected with cudaErrorInvalidValue (1). Fix/check: launch with clusterDim.x = 2 and use matching shared-memory descriptors.
+- **ld/st shape mismatch or divergence** — `tcgen05.ld`/`tcgen05.st` must be issued by all 32 lanes with a vector shape (32x32b, 16x64b, 16x128b, 16x256b, 16x32bx2) matching the packed register count; a wrong shape or divergent call leaves registers and TMEM undefined and yields garbage accumulators. Fix/check: follow the PTX shape table and keep the issuing warp converged.
+- **Wrong TMEM address arithmetic** — treating a TMEM address as a normal pointer and adding byte offsets instead of using bits 31-16 as lane index and 15-0 as column index addresses the wrong cells and corrupts the accumulator. Fix/check: build addresses with the documented lane/column encoding and validate one tile against a reference.
 
 ## References
 

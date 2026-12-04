@@ -1,9 +1,9 @@
 # thread_block_cluster
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 / H200 / B100 / B200)
 - Bottleneck type: parallelism / memory latency (sharing data across blocks)
-- Expected gain: high (1.5x-3x for algorithms that share data across blocks)
 
 ## Principle
 
@@ -116,6 +116,15 @@ void launch_stencil_cluster(float* d_out, const float* d_in, int N, int M) {
 - The cluster shape affects performance: 2D shapes suit 2D stencils, 1D suits 1D domain
   decomposition
 - Under MIG, the maximum cluster size may be reduced
+
+## Runtime Pitfalls
+
+- **Grid not divisible by the cluster shape** — a kernel with `__cluster_dims__(2,2,1)` launched over a grid whose x or y extent is not a multiple of the cluster dimension fails at launch with cudaErrorInvalidConfiguration (9). Fix/check: round gridDim up to a multiple of the cluster dims and mask the extra blocks.
+- **Cluster larger than the portable limit** — clusters above 8 blocks need the non-portable opt-in and hardware support; without them the launch returns cudaErrorInvalidValue (1). Fix/check: query `cudaOccupancyMaxPotentialClusterSize` and set `cudaFuncAttributeNonPortableClusterSizeAllowed` only when the device reports support.
+- **DSMEM accessed through an unmapped address** — using a raw `__shared__` address or a null placeholder for a neighbor block instead of `cluster.map_shared_rank(...)` addresses invalid memory and faults with cudaErrorIllegalAddress (700). Fix/check: map every remote pointer through the cluster API and bounds-check the rank.
+- **Missing cluster-wide synchronization** — `__syncthreads()` orders only within the block; reading a neighbor's DSMEM after writing local smem without `cluster.sync()` sees stale data and produces nondeterministic results. Fix/check: cluster sync between the local write and the remote read, and before exit.
+- **Cluster barrier reached by only part of the cluster** — an early return in some blocks or a barrier inside a divergent branch leaves peers waiting for blocks that never arrive, hanging the kernel until cudaErrorLaunchTimeout (702). Fix/check: guarantee all blocks execute the cluster sync the same number of times and keep it outside conditionals.
+- **Cluster cannot be co-resident** — a block whose shared memory or register footprint prevents the whole cluster from fitting on one GPC makes the launch fail with cudaErrorLaunchOutOfResources (701). Fix/check: size per-block resources so cluster size x per-block usage fits, verified with `cudaOccupancyMaxPotentialClusterSize`.
 
 ## References
 

@@ -1,9 +1,9 @@
 # thread_coarsening
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / synchronization overhead / occupancy
-- Expected gain: medium (10%-50%, depending on the original granularity)
 
 ## Principle
 
@@ -83,6 +83,15 @@ void launch_stencil(float* out, const float* in, int N) {
   shared memory)
 - For irregular access patterns, coarsening may worsen bank conflicts; validate with tests
 - The optimal factor depends on the kernel's register and shared memory usage
+
+## Runtime Pitfalls
+
+- **Coalescing lost by the blocked index** — `base = tid*C` plus an unrolled k makes adjacent threads touch addresses C elements apart, so each warp load spans many more memory sectors and bandwidth drops; the kernel stays correct but slows. Fix/check: use the interleaved form `i + k*blockDim` (or vectorized per-thread loads) and check sectors per request.
+- **Grid formula drops the remainder** — `GRID = (N/COARSEN + BLOCK - 1)/BLOCK` truncates, so when N is not divisible by COARSEN the final elements are never processed and the output tail stays stale. Fix/check: use `(N + C*BLOCK - 1)/(C*BLOCK)` and add an in-kernel `i < N` guard.
+- **Halo reads before the tile is loaded** — coarsened stencil threads read `in[i-1]`/`in[i+1]` across run boundaries; if shared memory holds only each thread's C elements, boundary reads hit uninitialized or other-block data and the edges are wrong. Fix/check: load C+2 elements per thread (or halo from global) and barrier before compute.
+- **Grid too small to fill the device** — a large coarsening factor on a modest N leaves fewer blocks than SMs, so most of the GPU idles and the kernel is slower than the uncoarsened version. Fix/check: cap C so grid_size stays at or above the SM count, or use a grid-stride loop with a fixed grid.
+- **Register or shared growth per thread** — keeping C elements live plus unrolled code raises registers and per-block shared usage; past the limit ptxas spills or the launch fails with cudaErrorLaunchOutOfResources (701). Fix/check: check spill bytes and smem per block for each C and stage one tile instead of C private copies.
+- **Bank conflicts from stride C** — if each thread's C elements are stored contiguously in shared memory, warp accesses at step k stride by C and collide in the same bank, serializing shared loads. Fix/check: store transposed or interleaved and measure bank-conflict counters.
 
 ## References
 

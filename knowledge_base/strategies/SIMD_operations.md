@@ -1,9 +1,9 @@
 # SIMD_operations
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_53+ (half2 vector arithmetic, e.g., `__hfma2`); sm_80+ best for BF16 and overall performance
 - Bottleneck type: mixed / compute throughput
-- Expected gain: medium-high (1.5x-2x with FP16/BF16 vectorization)
 
 ## Principle
 
@@ -125,6 +125,14 @@ __global__ void scalar_to_half2_vectorized(half* out, const half* a,
 - The half2 FMA instruction `__hfma2` is supported on sm_53+
 - BF16 vectorization (`__nv_bfloat162`) has hardware acceleration on sm_80+
 - When combining with Tensor Cores (WMMA / MMA), watch the data layout
+
+## Runtime Pitfalls
+
+- **Misaligned vector reinterpret** — casting a buffer whose base is offset by a non-multiple of 16 bytes (e.g., a sub-tensor) to float4* faults the 16-byte load/store with cudaErrorMisalignedAddress (716). Fix/check: allocate or align vector bases to 16 bytes, offset only by whole vectors, and assert pointer alignment before the kernel.
+- **Scalar/vector count mix-up** — the host sizes the grid in elements while the kernel divides by the vector width (or the reverse), so the last partial vector is skipped or the final vector write runs past the buffer (cudaErrorIllegalAddress (700)). Fix/check: compute N2/N4 once on the host, pass the divided count to both launch and kernel, and test odd lengths.
+- **Tail left unwritten** — the tail path is guarded by a lane-specific condition (`i == 0` or a lane-residue check) that does not cover all residues of a grid-strided launch, leaving the final elements unchanged. Fix/check: give the tail a full bounds-checked loop and verify every element against a scalar reference for lengths not divisible by the vector width.
+- **Low-precision accumulation** — keeping a running sum in half2 via __hfma2/__hadd2 saturates to inf or loses low bits, so results deviate from the FP32 reference without any error. Fix/check: widen vector lanes to float for accumulations and compare against a float reference near the FP16 range limit.
+- **half2 on an odd half offset** — reinterpreting `in + odd_index` as half2* performs a 4-byte access on a 2-byte-aligned address, giving cudaErrorMisalignedAddress (716) or shifted elements. Fix/check: keep half buffers 4-byte aligned and peel the leading odd element before the vector loop.
 
 ## References
 

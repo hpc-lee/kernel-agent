@@ -1,9 +1,9 @@
 # temporal_locality_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / cache efficiency (low L1/L2 cache hit rate)
-- Expected gain: medium to high (depends on how much temporal locality can be exploited)
 
 ## Principle
 
@@ -150,6 +150,15 @@ __global__ void with_temp_locality(float* out, const float* data,
   if the dataset is too large (> L2 capacity), the effect is limited
 - Do not introduce redundant computation for the sake of locality -- **trading compute for
   memory is only worthwhile when memory is the actual bottleneck**
+
+## Runtime Pitfalls
+
+- **Fusion raises register pressure** — merging loops keeps both loops' values live at once, so ptxas spills and the fused kernel is slower than the original pair. Fix/check: watch spill bytes and stack frame, and keep the loops separate when they grow.
+- **Fusion across different trip counts** — fusing loops of different lengths without per-section guards reads past the shorter array (cudaErrorIllegalAddress (700)) or leaves the longer array's tail unprocessed. Fix/check: iterate to the max length and mask each section.
+- **Interchange destroys coalescing** — reordering loops so the innermost index is the outer array dimension makes adjacent threads access stride-N addresses, multiplying memory transactions; the kernel stays correct but bandwidth collapses. Fix/check: inspect sectors-per-request after the interchange and transpose the tile instead.
+- **Divergent loop containing a barrier** — the shared-weight tiling pattern puts `__syncthreads()` inside the k loop; if the loop bound becomes data-dependent per thread, some threads exit early and the block hangs. Fix/check: keep the tiled loop trip count uniform across the block and guard only the loads.
+- **cudaMemAdvise on non-managed memory** — applying the locality hint to a pointer from `cudaMalloc` returns cudaErrorInvalidValue (1) because the API only accepts managed memory. Fix/check: use `cudaStreamSetAttribute` with an access-policy window or `__ldg` hints for device allocations.
+- **Weight tile smaller than the block** — staging weights with `sW[tx]` when blockDim exceeds TILE writes past the shared array and corrupts adjacent shared state; both tx and k + tx must be guarded. Fix/check: size the shared array to blockDim or bounds-check both indices.
 
 ## References
 

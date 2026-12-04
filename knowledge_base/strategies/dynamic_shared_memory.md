@@ -1,9 +1,9 @@
 # dynamic_shared_memory
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy / flexibility (shared memory size determined at runtime)
-- Expected gain: medium (variable size + enables >48KB large smem when combined with dynamic_smem_opt_in)
 
 ## Principle
 
@@ -112,6 +112,15 @@ void launch_tiled_matmul(float* C_d, const float* A_d, const float* B_d,
   array) must use static shared memory instead
 - `cudaFuncSetAttribute` is a per-kernel attribute: one call applies to all subsequent launches of
   that kernel
+
+## Runtime Pitfalls
+
+- **Launch omits the shared-memory size argument** — `kernel<<<grid, block>>>` leaves the dynamic allocation at zero bytes, so the first write into the region corrupts memory or raises `cudaErrorIllegalAddress` (700). Fix/check: always pass the computed byte count as the third launch parameter and assert it matches the layout.
+- **Element count passed where bytes are expected** — passing the number of floats instead of `count * sizeof(float)` under-allocates the region, and the overflow silently corrupts the adjacent array or faults. Fix/check: centralize the size computation in one helper that returns `size_t` bytes and use it for both the launch and the pointer offsets.
+- **Array offsets not aligned to the element type** — placing a `float4` segment at an offset that is a multiple of the scalar size but not the vector size makes every vector access misaligned and raises `cudaErrorMisalignedAddress` (716). Fix/check: round each segment's start offset up to the alignment of its element type.
+- **Block dimensions exceed the per-block thread limit** — deriving the block as `(tile_n, tile_m)` works only while the product stays within the hardware limit; a larger runtime tile makes the launch fail with `cudaErrorInvalidConfiguration` (9). Fix/check: cap the block product at the device limit and grow tiles with register tiling instead of threads.
+- **Opt-in missing above the default per-block limit** — launching with a dynamic size above the default limit without `cudaFuncSetAttribute` fails with `cudaErrorInvalidValue` (1). Fix/check: call `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, smem_bytes)` before the first launch and check its return.
+- **Static smem not subtracted from the dynamic budget** — a kernel that also declares static `__shared__` arrays adds both allocations, so a dynamic request sized to the whole maximum overflows the per-block limit and fails the launch. Fix/check: query `cudaFuncAttributeSharedSizeBytes` and size the dynamic part as the maximum minus the static bytes.
 
 ## References
 

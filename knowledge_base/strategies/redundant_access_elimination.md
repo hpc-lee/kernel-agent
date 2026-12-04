@@ -1,9 +1,9 @@
 # redundant_access_elimination
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (repeated reads of the same data)
-- Expected gain: medium-high (20%-80% reduction in global read traffic, depending on the redundancy ratio)
 
 ## Principle
 
@@ -185,6 +185,15 @@ __global__ void shared_param_kernel(float* out, const float* lookup_table,
   Prefer redundancy elimination first
 - **Working with the profiler**: compare NCU's `dram__bytes_read.sum` against the algorithm's
   theoretical minimum read traffic to estimate the redundancy ratio
+
+## Runtime Pitfalls
+
+- **Missing barrier after the lookup-table load** — The shared table is filled by a subset of threads and read by everyone; without `__syncthreads()` after the fill, other warps read uninitialized slots and the output is garbage. Fix/check: keep the barrier between the cooperative fill and the first lookup.
+- **Shared table indexed beyond its allocation** — A table sized for the hard-coded block load but indexed with `% table_size` reads out of the shared array whenever `table_size` is larger, returning garbage or raising cudaErrorIllegalAddress (700). Fix/check: size the shared array to the runtime table size or clamp the modulus, and assert the bound at launch.
+- **Full-mask shuffle in a partial warp** — `__shfl_sync(0xffffffff, ...)` with a block size below 32, or after divergence, names lanes that do not participate, which is undefined and can hang or deliver garbage in the broadcast. Fix/check: launch full warps, call the shuffle at a reconverged point, and use a mask that matches the participating lanes.
+- **Hoisting a load that is actually written** — Caching `A[i]` in a register before a loop is wrong if another pointer, thread, or block writes that element during the loop, because the cached value goes stale and the result silently diverges. Fix/check: hoist only under a proven no-write guarantee (`const __restrict__`) and re-read where aliasing is possible.
+- **Hoisting a volatile or atomic read** — Moving a polled flag or atomic counter load out of the spin loop caches the value, so the loop never observes the update and spins until cudaErrorLaunchTimeout (702). Fix/check: keep volatile and atomic loads inside the loop and use `__nanosleep` between polls.
+- **Register caching causing spills** — Caching many invariant values raises register pressure enough to spill other values to local memory, adding more traffic than the eliminated reads saved. Fix/check: check `-Xptxas=-v` for spills and cache only values whose reuse pays for the register.
 
 ## References
 

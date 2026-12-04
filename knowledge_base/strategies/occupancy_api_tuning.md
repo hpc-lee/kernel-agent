@@ -1,9 +1,9 @@
 # occupancy_api_tuning
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (jointly limited by registers / shared memory / block size)
-- Expected gain: medium (finding the optimal block size / smem combination, typically 10%-30%)
 
 ## Principle
 
@@ -103,6 +103,15 @@ void launch_with_optimal_block_size(void* kernel_func, int N) {
   the smem requirement at that block size
 - The search results are affected by compiler optimizations (e.g., `-O3`, `--use_fast_math`
   change register usage), so use the same compilation configuration when applying them
+
+## Runtime Pitfalls
+
+- **Unchecked API failure leaves blockSize unset** — If `cudaOccupancyMaxPotentialBlockSizeVariableSMem` fails (bad kernel pointer, unsupported callback), `blockSize` can remain zero and the subsequent launch fails with cudaErrorInvalidConfiguration (9). Fix/check: check every occupancy API return value and fall back to a known-good block size.
+- **Dynamic smem disagreement between query and launch** — Passing a different dynamic smem size to the query than to the launch, or launching above the default without opt-in, makes the prediction wrong or fails the launch with cudaErrorInvalidValue (1). Fix/check: pass the identical size to both calls and call `cudaFuncSetAttribute` when it exceeds the default limit.
+- **Kernel cast to the wrong signature** — Casting a multi-argument kernel to `void(*)(int)` to launch it leaves the pointer arguments holding garbage, so the kernel writes through a bogus address and raises cudaErrorIllegalAddress (700). Fix/check: launch through the real kernel symbol with its exact signature, or use `cudaLaunchKernel` with a correctly built args array.
+- **Zero active blocks used as the grid** — `cudaOccupancyMaxActiveBlocksPerMultiprocessor` returns zero for a configuration that cannot fit (smem too large, block size unsupported), and a grid sized from that count is rejected with cudaErrorInvalidConfiguration (9). Fix/check: treat zero as a failure and clamp the grid to at least one block.
+- **Occupancy computed against a hard-coded threads-per-SM** — Using a constant instead of `prop.maxThreadsPerMultiProcessor` mis-scores block sizes on architectures with a different limit and selects a configuration with lower real occupancy; the kernel simply runs slower. Fix/check: query `cudaDevAttrMaxThreadsPerMultiProcessor` for the active device.
+- **Theoretical occupancy mistaken for achieved** — The API returns an upper bound; scheduling, bank conflicts, and per-warp imbalance can leave achieved occupancy far lower, so the tuned launch shows no speedup. Fix/check: measure `sm__warps_active.avg.pct_of_peak_sustained_active` in NCU and benchmark instead of trusting the predicted number.
 
 ## References
 

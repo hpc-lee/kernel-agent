@@ -1,9 +1,9 @@
 # algorithmic_register_reduction
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (register-limited)
-- Expected gain: medium (25%-75% occupancy improvement, 10%-40% throughput improvement)
 
 ## Principle
 
@@ -63,6 +63,14 @@ for (int m = 0; m < M; m += BM_SMALL) {
 - Fewer registers may come with more shared memory usage; confirm that the kernel does not become shared-memory-limited instead of register-limited
 - `__launch_bounds__` is a compiler-enforced register cap, but it can cause spills to local memory and hurt performance; prefer algorithmic-level changes first
 - Register allocation granularity is a multiple of 4 or 8 (architecture-dependent); reducing by 1-2 registers may not immediately improve occupancy
+
+## Runtime Pitfalls
+
+- **Spills from the forced cap** — a __launch_bounds__ cap or an oversized tile pushes temporaries into local memory, so local stores/loads explode and the kernel slows down despite the higher nominal occupancy. Fix/check: inspect ptxas -v spill counts and NCU local-memory traffic before keeping the cap.
+- **Accumulator not reset between tiles** — the streaming variant is supposed to zero `acc[]` after each store; if the reset is missing or placed before the store, later tiles inherit earlier sums and the output is wrong in a tile-shaped pattern. Fix/check: reset immediately after store_small_tile and test tile counts that are not powers of two.
+- **Occupancy becomes shared-memory-limited** — moving arrays from registers to __shared__ raises per-block smem instead of lowering occupancy pressure, and dynamic smem past the default limit fails the launch with cudaErrorInvalidValue (1). Fix/check: recompute occupancy for both limits and call cudaFuncSetAttribute when opting into large dynamic smem.
+- **Edge strips lost after shrinking tiles** — smaller BM/BN no longer divide M/N and the updated loops drop their predicates, so a strip of the output is never written or a read runs past the last tile (cudaErrorIllegalAddress (700)). Fix/check: keep explicit row/col predicates on every load/store and test non-multiple dimensions.
+- **No occupancy change from the smaller register count** — register allocation is rounded to a fixed granularity, so shaving a couple of registers leaves the resident-warp count unchanged. Fix/check: read the ptxas register count and recompute blocks per SM before restructuring further.
 
 ## References
 

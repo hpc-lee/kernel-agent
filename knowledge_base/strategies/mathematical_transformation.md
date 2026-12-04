@@ -1,9 +1,9 @@
 # mathematical_transformation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction count
-- Expected gain: medium (typically 10%-50%, depending on the share of optimizable mathematical expressions)
 
 ## Principle
 
@@ -132,6 +132,14 @@ __device__ float diff_of_squares(float x, float y) {
 - At -O2/-O3 the compiler already performs many math transformations; check SASS or use `-Xptxas=-v` to confirm what the compiler did before optimizing manually
 - Some transformations (e.g., division → multiplication) are done automatically by the compiler under `--use_fast_math`
 - `powf(x, n)` with a small integer n expands to multiplications and is much faster than the generic `powf`, though precision may differ slightly
+
+## Runtime Pitfalls
+
+- **Negative-integer shift strength reduction** — Rewriting `n / 8` as `n >> 3` rounds toward negative infinity instead of zero, so signed indices or sums differ for negative inputs with no error. Fix/check: apply shifts only to operands known non-negative (unsigned types), otherwise keep division.
+- **Floating-point reassociation mismatch** — Forms such as `(a+b+c)*x` or `(x-y)*(x+y)` round differently from the original, so outputs drift from the reference and fail exact comparison. Fix/check: validate against a tolerance and document the acceptable error, or keep the original form where bitwise equality is required.
+- **Precision loss from manual trigonometric reduction** — `fmodf(x, 2*PI)` before `sinf` loses accuracy for large arguments and can differ from the library's own reduction by many ulps, while `fmodf` cost may exceed the slow path it was meant to avoid. Fix/check: use `sinpif` or double-precision reduction for wide ranges and validate over the full input range.
+- **Hoisting a non-invariant expression** — Moving `1/sqrt(var+eps)` or a similar expression out of the loop is wrong when an operand changes per iteration, so every iteration after the first uses a stale constant. Fix/check: confirm the hoisted operands are loop-invariant and test with inputs that vary each iteration.
+- **NaN/Inf from reciprocal or rsqrt of zero** — Replacing division with `rsqrtf(var + eps)` or multiplication by a reciprocal yields Inf/NaN when the denominator is zero or negative, and the NaN propagates to the entire output tensor. Fix/check: clamp the denominator with an epsilon floor and scan outputs for NaN during validation.
 
 ## References
 

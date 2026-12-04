@@ -1,9 +1,9 @@
 # tmem_allocation_tuning
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_100a / sm_101a (Blackwell B100/B200, 5th-generation Tensor Cores + TMEM)
 - Bottleneck type: compute throughput / on-chip storage (TMEM 256 KB/CTA is a scarce resource; poor allocation limits tile size)
-- Expected gain: high (proper TMEM planning is a prerequisite for saturating tcgen05.mma, giving 20%-50% improvements)
 
 ## Principle
 
@@ -180,6 +180,15 @@ __device__ void tmem_allocation_example() {
   (e.g., `__syncthreads()`) before reading the allocation result
 - The optimal TMEM allocation plan depends on the MMA shape, precision, and pipeline depth;
   start from the tcgen05 kernel configurations in CUTLASS 4.x+
+
+## Runtime Pitfalls
+
+- **Non-power-of-two column request** — passing a count such as 96 to `tcgen05.alloc` violates the hardware constraint and the kernel aborts with cudaErrorLaunchFailure (719) or hangs. Fix/check: round every request up to the next allowed power of two (32, 64, 128, 256, 512) and budget the rounding in the plan.
+- **Allocation order violation** — a later `tcgen05.alloc` that requests more columns than the previous one is undefined behavior and typically surfaces as a corrupt TMEM base address and cudaErrorIllegalAddress (700) from the following `tcgen05.ld/mma`. Fix/check: order allocations from largest to smallest, D accumulator first.
+- **TMEM exhaustion deadlock** — requesting more than the 512-column budget leaves `tcgen05.alloc` blocking until space frees; if the kernel never deallocates, the launch hangs or ends in cudaErrorLaunchTimeout (702). Fix/check: sum all column counts including double buffers, deallocate every region, and issue `tcgen05.relinquish_alloc_permit` once allocation is done.
+- **Stale TMEM base address after alloc** — threads reading `tmem_d_addr` from shared memory without a barrier after the allocating warp's store use an uninitialized address, sending `tcgen05.ld/mma` to the wrong TMEM location and corrupting results or raising cudaErrorMisalignedAddress (716). Fix/check: `__syncthreads()` after the alloc warp writes the shared result.
+- **cta_group::2 without a paired CTA** — running the two-CTA allocation mode with a launch shape that does not provide the partner CTA makes allocation undefined or blocking; a cluster configuration that contradicts the compiled group mode yields cudaErrorInvalidConfiguration (9) or a hang. Fix/check: match `.cta_group::2` to a cluster of two resident CTAs and ensure both participate.
+- **Deallocation count mismatch** — `tcgen05.dealloc` with a count different from the allocation frees the wrong number of columns, so later allocations in the same kernel or a following kernel block. Fix/check: deallocate in reverse order with the exact counts from the allocation plan.
 
 ## References
 

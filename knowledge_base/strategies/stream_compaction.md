@@ -1,9 +1,9 @@
 # stream_compaction
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp branch divergence / compute efficiency
-- Expected gain: high (typically 2x-10x, depending on the fraction of filtered-out data and downstream compute)
 
 ## Principle
 
@@ -209,6 +209,15 @@ __global__ void warp_compact_demo(float* out, const float* in, int N,
   combined with other optimizations
 - If compaction greatly reduces the element count, downstream grid/block configurations also
   need dynamic adjustment
+
+## Runtime Pitfalls
+
+- **Output overflow when all elements survive** — sizing d_out from an expected keep count rather than N lets `copy_if` write up to N elements and overrun the buffer into cudaErrorIllegalAddress (700). Fix/check: allocate N elements (or run a count pass first) and shrink only after the exact count is known.
+- **Temp storage too small or misaligned** — the first CUB call with null storage only queries the size; passing a smaller or unaligned `d_temp_storage` to the real call returns cudaErrorInvalidValue (1) or corrupts memory. Fix/check: allocate exactly `temp_storage_bytes` with `cudaMalloc`, reuse it across calls, and check every CUB return code.
+- **Count written through a host dereference of a device pointer** — the example's `*d_out_count = count` dereferences device memory on the host (fault) and is also unsynchronized with the copy_if. Fix/check: `cudaMemcpyAsync` the count back on the same stream and read it only after a sync.
+- **Ballot with lanes that already exited** — an early return for `tid >= N` before `__ballot_sync(0xffffffff, keep)` leaves the mask naming inactive lanes, so compact indices are undefined and writes land at wrong offsets. Fix/check: set keep=false for out-of-range lanes and keep all lanes in the ballot.
+- **Per-warp offsets collide** — writing at the warp-local compact index without a block/grid prefix makes every warp start at zero, so survivors overwrite each other and only one warp's data remains. Fix/check: add a warp-exclusive prefix (scan or atomicAdd of warp_count) before scattering.
+- **Downstream launch still sized for the old count** — after compaction reduces the element count, launching downstream with the original N processes uninitialized tail entries, producing wrong results or spurious NaNs. Fix/check: keep the count on device and launch downstream from it, or use a grid-stride kernel that reads the count.
 
 ## References
 

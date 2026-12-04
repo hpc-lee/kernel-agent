@@ -1,10 +1,9 @@
 # read_only_cache_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_35+ (Kepler and later, for the read-only cache path; the `__ldg`
-  intrinsic requires sm_50+)
 - Bottleneck type: memory bandwidth / L1 cache efficiency
-- Expected gain: medium (typically 10%-30% for bandwidth-bound kernels, higher in specific cases)
 
 ## Principle
 
@@ -174,6 +173,15 @@ __global__ void constant_cache_kernel(float* out, const float* x, int N) {
   than the general-purpose L1 — measure to confirm
 - Do not overuse: if access is already consecutive and the L1 hit rate is high, switching to
   the read-only cache may bring no benefit or even a negative one
+
+## Runtime Pitfalls
+
+- **Stale reads when the buffer is written in the same kernel** — Loading through `__ldg` or a `const __restrict__` pointer and then writing that buffer elsewhere in the kernel returns the old value or lets the compiler reorder the load, giving wrong results. Fix/check: use the read-only path only for buffers never written in the kernel and drop `const`/`__restrict__` from written pointers.
+- **In-place call violating `__restrict__`** — Passing the same buffer as `out` and as a `const __restrict__` input lets the compiler assume no aliasing and reorder the store before the loads, corrupting the result. Fix/check: enforce distinct buffers at the call site or remove `__restrict__` where in-place use is supported.
+- **Misaligned vector read through `__ldg`** — Vectorizing with `__ldg(&data[tid])` on a `float4` base that is not 16-byte aligned (offset allocation, packed struct field) raises cudaErrorMisalignedAddress (716). Fix/check: align the base to 16 bytes and keep the index stride a multiple of the vector width.
+- **Divergent constant-memory indexing** — Indexing `__constant__` data with a per-thread value makes each warp's access serialize, because the constant cache broadcasts only when all lanes read the same address; the kernel is far slower than with a global load. Fix/check: use constant memory only for warp-uniform indices and the read-only path for per-thread data.
+- **Stale or destroyed texture handle** — Reusing a handle after `cudaDestroyTextureObject`, or destroying an object still referenced by a pending launch, fails with cudaErrorInvalidResourceHandle (400) or returns zero samples. Fix/check: keep the texture object alive until `cudaDeviceSynchronize()` and recreate it after destruction.
+- **Wrong symbol for the constant upload** — `cudaMemcpyToSymbol` with a misspelled symbol name or a pointer to a host-side copy fails with cudaErrorInvalidSymbol (13), leaving the constant array zero and every result wrong. Fix/check: pass the `__constant__` symbol itself and check the return code.
 
 ## References
 

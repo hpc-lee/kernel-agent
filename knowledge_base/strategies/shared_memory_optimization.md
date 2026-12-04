@@ -1,9 +1,9 @@
 # shared_memory_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (limited by shared memory)
-- Expected gain: medium (one occupancy step: 2->3 blocks/SM, commonly 15%-35% throughput gain)
 
 ## Principle
 
@@ -68,6 +68,15 @@ __shared__ half sB[BK_SMALL][64];    // 32 * 64 * 2B = 4KB
 - Total smem per SM and the allocation granularity differ across architectures: A100 (164KB),
   H100 (228KB), B100/B200 (also 228KB); tune against the deployment architecture
 - After cutting padding, check whether bank conflicts get worse
+
+## Runtime Pitfalls
+
+- **Shrunk tile with stale indices** — reducing sA/sB dimensions without updating every loop bound leaves writes past the new extent, silently corrupting the adjacent shared buffer and producing wrong outputs. Fix/check: derive all indices from one tile-constant set and validate with compute-sanitizer memcheck.
+- **Narrowed buffer read through a wider type** — after switching a tile from float to half, a reinterpreted pointer that still reads float loads double-width values, giving wrong numbers or cudaErrorMisalignedAddress (716) at an odd element offset. Fix/check: change the declaration and every accessor type together, and keep shared bases aligned to the widest type used.
+- **Dynamic smem above the default limit** — converting the shrunken static tile to `extern __shared__` and passing the larger size without opting in fails at launch with cudaErrorInvalidValue (1). Fix/check: `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` for every kernel variant that needs it.
+- **Bank conflicts reintroduced by trimming padding** — deleting padding to save shared memory turns a conflict-free access into serialized bank accesses, so the kernel is slower despite more resident blocks. Fix/check: check bank-conflict counters and replace padding with a swizzle instead of removing it.
+- **Occupancy limited elsewhere** — cutting smem raises resident blocks only if registers and thread slots allow it; otherwise the SMEM limiter disappears and the same blocks/SM are capped by registers, so there is no speedup. Fix/check: re-read `launch__occupancy_limit_*` after the change and tune the next limiter.
+- **Precision regression from narrower tiles** — float-to-half shared tiles round every operand before the MMA and the final result drifts beyond tolerance, even though the kernel completes cleanly. Fix/check: keep FP32 accumulation and compare against the float-tile reference on representative inputs.
 
 ## References
 

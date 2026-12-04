@@ -1,9 +1,9 @@
 # cache_blocking_algorithms
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 cache hit rate)
-- Expected gain: high (usually 2x-10x for bandwidth-bound kernels)
 
 ## Principle
 
@@ -162,6 +162,15 @@ __global__ void gemm_blocked(float* C, const float* A, const float* B,
 - **Prefetch / double buffering**: use multi-stage pipelines (e.g., cp.async) to further hide memory latency
 - The optimal blocking parameters (tile size, shape) are **strongly architecture-dependent** and must be
   tuned for the target GPU
+
+## Runtime Pitfalls
+
+- **Missing barrier before the next tile load** — removing the second __syncthreads lets the next iteration overwrite sA/sB while slower warps still read them, so the GEMM result becomes nondeterministic. Fix/check: keep a barrier after compute before reusing the buffers (or double-buffer) and run racecheck.
+- **Edge tile leaves stale shared data** — on a K/M/N boundary the loader skips out-of-range elements without writing zeros, so compute multiplies values left over from the previous tile or uninitialized smem and edge outputs are wrong/NaN. Fix/check: zero-fill every skipped sA/sB element and test non-multiple dimensions.
+- **Grid omits one block dimension** — launching with only ceil(N/BN) blocks leaves blockIdx.y at 0, so only the first BM rows of C are written and the rest keeps prior contents. Fix/check: launch dim3(ceil(N/BN), ceil(M/BM)) and validate a full-output checksum.
+- **Oversized tiles and shared-memory limits** — enlarging BM/BN past the static shared-memory limit is a compile error; switching to dynamic smem past the default cap fails the launch with cudaErrorInvalidValue (1). Fix/check: opt in via cudaFuncSetAttribute and keep the tile within the device limit.
+- **Register-tile spills** — the c[TM][TN] accumulators plus a[]/b[] exceed the register budget, so ptxas spills and the blocked kernel can be slower than the naive one. Fix/check: inspect ptxas -v spill counts and NCU local-memory traffic, and shrink TM/TN until spills disappear.
+- **Shared-memory access becomes the bottleneck** — the sA/sB layout produces bank conflicts and scalar smem reads, so shared bandwidth replaces global bandwidth as the limiter. Fix/check: pad or swizzle the tiles and check shared bank-conflict and smem throughput metrics.
 
 ## References
 

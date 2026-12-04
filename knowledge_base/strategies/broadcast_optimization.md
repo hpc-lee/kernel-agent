@@ -1,9 +1,9 @@
 # broadcast_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (mechanisms differ slightly by architecture)
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
-- Expected gain: medium to high (broadcast scenarios go from 32-way conflicts to zero conflicts)
 
 ## Principle
 
@@ -113,6 +113,15 @@ __device__ __forceinline__ float shared_broadcast(float* smem, int addr, int src
 - Cross-warp broadcast still needs shared memory, but it can be designed so each warp accesses it only once
 - **There is no broadcast mechanism on the write side**: multiple threads writing the same address creates a race condition
   and requires atomics or another synchronization mechanism
+
+## Runtime Pitfalls
+
+- **Broadcast assumed for similar but different addresses** — lanes read neighboring shared addresses that still hit one bank, so the rewrite returns one lane's value and outputs are wrong (or the conflict metric does not move). Fix/check: verify exact address equality across the warp before replacing reads with a shuffle.
+- **Shuffle inside a partial-warp guard** — calling __shfl_sync under `if (idx < N)` names lanes that have exited, giving undefined values or a hang. Fix/check: keep the warp converged through the shuffle with neutral values for inactive lanes.
+- **Wrong source lane** — passing a global thread index or an unclamped lane to __shfl_sync selects a different lane (the index is taken modulo the warp size), so the broadcast value is silently wrong. Fix/check: compute src_lane as threadIdx.x & 31 after the mask check and test several sources.
+- **Cross-warp broadcast without a barrier** — a warp reads and broadcasts a scalar another warp wrote without a __syncthreads in between, so it propagates a stale or zero value. Fix/check: place a block barrier between the single writer and the broadcast read.
+- **Write-side broadcast race** — having many threads store the same scalar to one shared address instead of electing one writer creates an unordered race, so the observed value is nondeterministic. Fix/check: elect one writer per address and synchronize before readers, or use atomics for accumulation.
+- **Shuffle overhead where hardware already broadcasts** — replacing a uniform shared read with one read plus a shuffle adds instructions and register pressure and slows the kernel. Fix/check: profile conflict and instruction metrics before rewriting uniform accesses.
 
 ## References
 

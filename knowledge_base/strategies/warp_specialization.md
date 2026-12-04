@@ -1,9 +1,9 @@
 # warp_specialization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
 - Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
-- Expected gain: high (1.2x-1.8x on H100/H200 GEMM vs. non-warp-specialized implementations)
 
 ## Principle
 
@@ -174,6 +174,15 @@ __global__ void warp_specialized_gemm(
   for Hopper GEMM; the combination gives the best results
 - Debugging is hard: the producer/consumer async interaction is complex; build on mature
   frameworks such as CUTLASS instead of writing from scratch
+
+## Runtime Pitfalls
+
+- **Mismatched mbarrier arrival count** — if `__mbarrier_init` expects a count different from the threads or TMA transactions that actually arrive, consumers spin in `try_wait` until the launch fails with cudaErrorLaunchTimeout (702). Fix/check: initialize each stage barrier from the exact producer participation count and expected transaction bytes.
+- **Producer exits without dropping out** — a producer that finishes loading without `mbarrier.arrive_and_drop()` leaves consumers waiting for an arrival that never happens, deadlocking the kernel. Fix/check: drop the barrier on producer exit and keep the final phase satisfiable.
+- **Buffer overwritten before consumption** — with only a ready barrier and no empty/consumed barrier, the producer reuses a stage while consumers still read it, silently corrupting tile data. Fix/check: add the reverse barrier set and wait for a stage to be free before the next TMA issue.
+- **`__syncthreads()` inside a role branch** — a block-wide barrier called only in the producer or consumer path deadlocks because the other warps never arrive. Fix/check: synchronize roles with mbarriers or named barriers, and keep `__syncthreads()` outside role branches.
+- **Barrier phase not tracked** — reusing an mbarrier for the next iteration without flipping or parity-tracking the phase makes `try_wait` succeed immediately on the old phase, so consumers read an incomplete tile. Fix/check: track phase parity per stage or use `cuda::barrier`, whose wait handles the phase.
+- **Uninitialized barrier** — issuing TMA or waiting before the initializing thread's `mbarrier.init` and the following `__syncthreads()` leaves the barrier undefined and the kernel hangs. Fix/check: initialize every stage barrier and block-sync before any producer issues a copy.
 
 ## References
 

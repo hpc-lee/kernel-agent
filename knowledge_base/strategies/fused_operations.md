@@ -1,9 +1,9 @@
 # fused_operations
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: mixed (redundant memory reads/writes between multi-step operations)
-- Expected gain: high (1.5x-3x for fused multi-step element-wise operations)
 
 ## Principle
 
@@ -144,6 +144,15 @@ __global__ void fused_layernorm(float* out, const float* in,
 - Fusion is not always beneficial: if each kernel is already compute-bound, the gain is limited
 - Control the fusion granularity: overly deep fusion can spill registers to local memory
 - Pairing with CUDA Graphs: launching a large fused kernel through a graph further reduces launch overhead
+
+## Runtime Pitfalls
+
+- **Fused normalization has no row or batch offset** — the kernel reduces over elements starting at index 0 and applies scale and bias at the same indices, so calling it per row without a row base normalizes every row with the first row's statistics; rows beyond the first are silently wrong. Fix/check: pass a row pointer or base offset, or launch one block per row, and validate each row against a reference.
+- **Full-mask shuffle in a partial warp** — `__shfl_down_sync(0xffffffff, ...)` executed by a block whose last warp has inactive lanes reads values from inactive threads, corrupting the reduction and potentially hanging. Fix/check: pad the block to a warp multiple or use the active mask gathered with `__ballot_sync`.
+- **Missing barrier between warp partials and the final reduction** — warp 0 reads the shared partial sums before the other warps wrote them, so the mean and variance come out as garbage with no CUDA error. Fix/check: place `__syncthreads()` after the per-warp writes and again after warp 0 publishes the result.
+- **Fusion across a boundary the block cannot see** — merging a stage whose consumer needs neighboring blocks' results leaves tile-edge values stale, producing wrong output only at block boundaries. Fix/check: verify the dependency is block-local; otherwise keep the stages separate or use a cooperative grid synchronization.
+- **Register pressure turns the fused kernel into a spill** — combining several stages pushes live values past the register budget, so global traffic is traded for local-memory traffic and the kernel runs slower than the unfused chain. Fix/check: check `-Xptxas=-v` local memory and NCU local load/store counts, and split the fusion when spilling appears.
+- **Original launch geometry reused for the merged kernel** — the fused kernel needs the union of the stages' index ranges; launching with the smaller stage's grid leaves the tail of the larger range unprocessed. Fix/check: size the grid for the largest stage and bounds-check each stage independently.
 
 ## References
 

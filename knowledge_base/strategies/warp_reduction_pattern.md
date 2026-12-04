@@ -1,9 +1,9 @@
 # warp_reduction_pattern
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_50+ (`__shfl_down_sync` requires compute capability 5.0 and above)
 - Bottleneck type: parallelism / latency (reduction-style operations)
-- Expected gain: medium-high (1.5x-3x for reduction kernels)
 
 ## Principle
 
@@ -115,6 +115,14 @@ __global__ void block_sum_reduction(float* output, const float* input, int N) {
 - Shuffle latency is a few cycles (on the order of 5), far lower than a shared memory round
   trip plus `__syncthreads()`
 - For reductions of fewer than 32 elements, a smaller width parameter can be used
+
+## Runtime Pitfalls
+
+- **Partial last warp** — a block size that is not a multiple of 32 leaves the final warp partially populated, and a full-mask `__shfl_down_sync` there folds undefined lane values into the sum. Fix/check: derive the mask with `__ballot_sync`/`__activemask()` or pad the block and zero-fill inactive lanes.
+- **Reading the total from every lane** — only lane 0 holds the complete sum after the down-shuffle tree; other lanes keep partial sums, so storing from any lane yields wrong output. Fix/check: broadcast from lane 0 with `__shfl_sync` before storing or reusing.
+- **Missing barrier before final aggregation** — the last warp reads `sdata[]` before every warp's lane 0 has stored its partial, producing a sum that varies between runs. Fix/check: `__syncthreads()` between the per-warp store and the final warp's read.
+- **Floating-point order change** — the shuffle tree reassociates additions, so results can differ bitwise from a sequential reference and tolerance tests fail even though the kernel is correct. Fix/check: use an order-tolerant tolerance or accumulate in double for strict comparisons.
+- **Sync shuffle under divergence** — a reduction placed after a per-lane early return calls `__shfl_down_sync` with lanes missing from the mask, which is undefined and can hang. Fix/check: run the reduction on a converged path with a mask that exactly matches the executing lanes.
 
 ## References
 

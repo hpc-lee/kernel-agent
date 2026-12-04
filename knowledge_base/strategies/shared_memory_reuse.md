@@ -1,9 +1,9 @@
 # shared_memory_reuse
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy (limited by shared memory)
-- Expected gain: medium (20%-50% reduction in smem usage, may gain one occupancy step)
 
 ## Principle
 
@@ -99,6 +99,14 @@ __global__ void reuse_smem_kernel(...) {
 - Code readability suffers; add detailed comments explaining the reuse relationships between
   stages
 - If shared memory is not the current bottleneck, keep the code clear instead of forcing reuse
+
+## Runtime Pitfalls
+
+- **Stage aliasing without a barrier** — reusing the same smem region in stage B without `__syncthreads()` after stage A's last read lets one warp overwrite data another still reads, producing nondeterministic results. Fix/check: barrier both after the last read and before the first write of each reused region.
+- **Alias overlaps live data** — the example's stage 3 writes `s_output` through the same address as `s_input` while `compute_result` still reads `s_input`, so threads observe partially overwritten inputs and results vary with scheduling. Fix/check: size the region to hold both buffers or restructure the stage so no live data overlaps the write range.
+- **Unaligned reinterpretation of the region** — aliasing the float region through a wider or differently typed pointer at an offset not aligned to that type raises cudaErrorMisalignedAddress (716) on the first vectorized access. Fix/check: align each alias offset to the largest type and put one `__align__` on the extern declaration.
+- **Launch smem smaller than the largest stage** — the host passes the stage-1 byte count while a later stage uses more, so shared pointer arithmetic runs past the dynamic region and corrupts other shared state without an API error. Fix/check: launch with the max over all stages and assert the size in debug builds.
+- **Fewer pipeline stages weaken latency hiding** — dropping from three stages to two frees smem but removes the buffer that overlapped loads with compute, so DRAM stalls rise and the kernel is slower. Fix/check: measure long-scoreboard stalls and elapsed cycles between stage reductions.
 
 ## References
 

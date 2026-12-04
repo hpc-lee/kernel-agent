@@ -1,9 +1,9 @@
 # register_pressure_reduction
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: occupancy / register pressure
-- Expected gain: high (typically 1.5x-3x, depending on how much occupancy drops from register pressure)
 
 ## Principle
 
@@ -171,6 +171,15 @@ __global__ void shared_mem_temporary(float* out, const float* in, int N) {
   sm_90a/sm_100a (register capacity can be reallocated among warpgroups on sm_90a+)
 - 256 registers is the per-thread ceiling (the maximum is architecture-dependent); beyond it
   spilling is unavoidable
+
+## Runtime Pitfalls
+
+- **Cap turns into spilling** — `-maxrregcount` or an aggressive `__launch_bounds__` minBlocks squeezes registers below what the kernel needs, so ptxas emits spill loads/stores and the kernel is slower even though occupancy rose. Fix/check: compare spill bytes and stack frame with achieved occupancy before and after, and relax the cap until spilling disappears.
+- **Launch rejected by the register budget** — a block whose registers exceed the device limit, or a blockDim larger than the `__launch_bounds__` maxThreadsPerBlock, fails at launch with cudaErrorLaunchOutOfResources (701). Fix/check: keep blockDim within the launch-bounds value and confirm resident blocks with `cudaOccupancyMaxActiveBlocksPerMultiprocessor`.
+- **Registers constrained with no occupancy gain** — when shared memory or block slots already cap blocks per SM, the reduced register budget only adds spilling and does not raise residency. Fix/check: read `launch__occupancy_limit_*` in NCU first and tune only the resource actually limiting blocks.
+- **Race on the shared-memory replacement** — moving per-thread temporaries into `__shared__` as in the factor example without a `__syncthreads()` between the single-writer store and the block-wide read makes threads consume uninitialized shared data, giving nondeterministic output. Fix/check: barrier after the initialization store and keep genuinely per-thread values in registers.
+- **Global maxrregcount hits unrelated kernels** — `-maxrregcount` applies to every kernel in the translation unit, so kernels that were not under pressure start spilling and regress. Fix/check: use per-kernel `__launch_bounds__` or `__maxnreg__` instead of the global flag.
+- **Lost ILP after unroll reduction** — lowering `#pragma unroll` to cut registers removes independent in-flight operations, so a compute-bound loop slows even with more resident warps. Fix/check: compare issue/stall metrics and restore unrolling where spilling was not the real limiter.
 
 ## References
 

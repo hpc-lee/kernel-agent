@@ -1,9 +1,9 @@
 # hierarchical_tiling
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (underused memory hierarchy)
-- Expected gain: medium-high (1.5x-3x for matrix/tensor operations)
 
 ## Principle
 
@@ -134,6 +134,14 @@ __global__ void hierarchical_gemm(float* C, const float* A, const float* B,
 - Watch synchronization between levels (`__syncthreads()` etc.)
 - On sm_80+, `cp.async` can further accelerate data movement into shared memory
 - On sm_90+, TMA (Tensor Memory Accelerator) can perform multi-dimensional tile transfers in hardware
+
+## Runtime Pitfalls
+
+- **Edge tiles loaded without bounds checks** — the shared-memory loads index A and B directly, so a matrix dimension that is not a tile multiple reads past the allocation and raises `cudaErrorIllegalAddress` (700). Fix/check: predicate every global load on the row and column bounds and fill shared memory with zero otherwise, as is already done for the output store.
+- **Block shape does not match the tile-to-thread mapping** — the kernel derives thread coordinates from a flat thread index assuming a specific block shape; launching with another shape leaves output tiles uncomputed or maps threads outside their tile, silently producing wrong results. Fix/check: assert the launch shape against the mapping used to compute the coordinates, and validate a small output against a reference.
+- **Missing barrier before reusing a shared tile** — the next K-iteration overwrites the shared tiles while some warps are still reading them, giving intermittent incorrect accumulations with no CUDA error. Fix/check: keep `__syncthreads()` after the compute and before the next load, and after the load before the compute.
+- **Register tile exceeds the register budget** — a large per-thread accumulator tile plus the load vectors spills to local memory, and the kernel runs far below the compute peak with no error. Fix/check: check `-Xptxas=-v` register and local-memory usage, reduce the thread tile, or add `__launch_bounds__` and re-measure.
+- **Column access into a row-major shared tile causes bank conflicts** — reading a tile column with a stride that is a multiple of the bank count maps many lanes to the same bank, so shared-memory stalls dominate with no error. Fix/check: pad the leading dimension or swizzle the tile layout, and confirm the change with the NCU shared-memory metrics.
 
 ## References
 

@@ -1,9 +1,9 @@
 # async_pipeline_sync_reduction
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation)
 - Bottleneck type: synchronization overhead (replacing __syncthreads() spin barriers with mbarrier phase synchronization)
-- Expected gain: medium-high (15%-50% in warp-specialization / producer-consumer kernels)
 
 ## Principle
 
@@ -157,6 +157,15 @@ __device__ void mbarrier_example(__mbarrier_t* bar) {
 - Mind memory ordering and visibility: mbarrier guarantees the arrival ordering; data visibility relies on the release semantics of arrive and the acquire semantics of test_wait (per PTX ISA)
 - In warp specialization, make sure the producer and consumer warpgroups properly synchronize their initialization state
 - The gain depends on the share of the original synchronization overhead; if `__syncthreads()` is not a bottleneck, migrating to mbarrier/pipeline is not worthwhile
+
+## Runtime Pitfalls
+
+- **Expected-arrival count mismatch** — initializing the mbarrier with blockDim while producer lanes arrive twice (or some lanes never arrive) completes the phase early or never; consumers can read an unfinished tile or the kernel hangs (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: count exactly one arrival per participant, set expected to that sum, and test a partial final tile.
+- **Per-thread wait mistaken for block visibility** — __pipeline_wait_prior orders only the calling thread's copies, so removing __syncthreads lets warps read shared cells written by other threads before their cp.async completed; results vary run to run. Fix/check: keep a block barrier or mbarrier handoff after the wait before consuming the tile.
+- **Stage recycled while still in use** — the producer wraps the ring to a buffer its consumer has not released, overwriting live data; output becomes timing-dependent and nondeterministic. Fix/check: honor consumer_release/wait_prior accounting with one commit per stage and test several stage counts.
+- **Arrive before the barrier is initialized** — threads reach arrive/test_wait before thread 0 runs __mbarrier_init, so the wait observes a garbage phase or spins forever. Fix/check: follow __mbarrier_init with a block-wide barrier before any arrival.
+- **Multi-stage smem not opted in** — STAGES tile buffers exceed the default per-block shared-memory limit and the launch fails with cudaErrorInvalidValue (1). Fix/check: set cudaFuncAttributeMaxDynamicSharedMemorySize and pass the exact STAGES*tile byte count at launch.
+- **Hardware mbarrier below sm_80** — a binary built only for newer SMs has no compatible code path on older devices (launch reports no kernel image), and the software-emulated memcpy_async path must be selected. Fix/check: build per-architecture and gate hardware mbarrier use on __CUDA_ARCH__ >= 800.
 
 ## References
 

@@ -1,9 +1,9 @@
 # cp_async_pipelining
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (cp.async hardware-accelerated instructions)
 - Bottleneck type: memory latency / memory bandwidth (global→shared copy path)
-- Expected gain: high (1.5x-2x for GEMM/convolution-like kernels)
 
 ## Principle
 
@@ -90,6 +90,15 @@ for (int k = 0; k < K_TILES; k++) {
 - `cp.async` copies may complete out of order; `wait_group` only guarantees ordering between groups
   (not within a group)
 - Compilation requires `-arch=sm_80` or higher; compiling for below sm_80 fails
+
+## Runtime Pitfalls
+
+- **Missing barrier after wait_prior** — __pipeline_wait_prior covers only the calling thread's copies, so without __syncthreads other warps read shared memory before their cp.async landed; tiles are partly stale and results vary run to run. Fix/check: barrier after the wait (or use an mbarrier stage handoff) before mma_compute.
+- **Prefetch past the end of A/B** — when the K extent does not divide evenly, the k+STAGES prefetch issues cp.async beyond the allocation and the fault surfaces at the wait/sync as cudaErrorIllegalAddress (700). Fix/check: predicate the copy or use cp.async's zero-fill source-size for out-of-range rows.
+- **Commit/wait group count mismatch** — issuing two commits per iteration (A and B separately) while waiting with the single-stage argument lets the consumer run before the current tile's copies finish, producing intermittent garbage. Fix/check: count commits per iteration and adjust wait_prior, or batch both copies into one commit.
+- **Stage overwritten before consumption** — a ring smaller than the in-flight distance (or an accidental extra commit) lets the producer reuse a stage still being read, making results timing-dependent. Fix/check: keep STAGES at least the in-flight groups plus one and test several stage counts.
+- **Dynamic smem opt-in missing** — multi-stage sA/sB buffers exceed the default per-block shared-memory limit and the launch fails with cudaErrorInvalidValue (1). Fix/check: call cudaFuncSetAttribute(cudaFuncAttributeMaxDynamicSharedMemorySize) and pass the exact STAGES*tile bytes.
+- **Unsupported cp.async size or alignment** — cp.async requires 4/8/16-byte transfers with matching alignment; an odd slice or misaligned base falls back to slower loads or faults with cudaErrorMisalignedAddress (716). Fix/check: keep rows vector-aligned and split tails into supported sizes.
 
 ## References
 

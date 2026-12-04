@@ -1,9 +1,9 @@
 # tail_effect_mitigation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / tail effect (the last batch of work is unevenly distributed)
-- Expected gain: low-medium (kernels with severe tails can gain 10%-30%)
 
 ## Principle
 
@@ -112,6 +112,14 @@ __global__ void dynamic_schedule_kernel(float* data, int N, int* work_counter) {
 - Reduction-style algorithms need special tail handling: when the final few levels hold fewer warps, finish quickly with warp-level primitives (shuffle, warp reduce)
 - Tail severity = tail work / total work; when the ratio is < 2%, dedicated optimization is usually not worth it
 - For workloads whose per-element cost varies widely (branch divergence), dynamic scheduling beats static assignment by far
+
+## Runtime Pitfalls
+
+- **Tail block exceeds the thread limit** — Plan B launches the tail kernel with `((tail_N + 31)/32)*32` threads in a single block; when tail_N is large this exceeds the device maxThreadsPerBlock and the launch returns cudaErrorInvalidConfiguration (9). Fix/check: cap the block at the device limit and use a small grid with a bounds check for the tail.
+- **Uninitialized work counter** — the atomic scheduler relies on `work_counter` starting at 0; a stale value from the previous launch makes `atomicAdd` return a base already past N, so every block exits and the output is skipped silently. Fix/check: `cudaMemsetAsync` the counter before each launch (or version it per invocation).
+- **Packets claimed but not consumed** — when every thread calls `atomicAdd(work_counter, 64)` but each thread then processes only its lane's element, most of each claimed range is never touched and all threads serialize on one counter. Fix/check: claim one packet per block or warp, then distribute that packet across the claiming unit.
+- **Grid too small to fill the SMs** — sizing the grid only for the main kernel (or shrinking it with a coarsening factor) can leave fewer blocks than the GPU can host, moving the tail into the kernel as idle SMs. Fix/check: compare `launch__waves_per_multiprocessor` and raise the grid before adding tail machinery.
+- **Tail kernel ordered incorrectly** — launching main and tail on different streams without an event lets the tail run first, so it reads or overwrites data out of order and the stale result can be mistaken for a tail bug. Fix/check: keep both launches on the same stream or insert an event dependency.
 
 ## References
 

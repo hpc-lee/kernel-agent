@@ -1,9 +1,9 @@
 # data_structure_optimizations
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / memory access efficiency / global memory coalescing
-- Expected gain: high (usually 2x-10x, depending on how inefficient the original data structure is)
 
 ## Principle
 
@@ -132,6 +132,15 @@ __device__ float sin_lookup(float x) {
   same address (broadcast); divergent indices degrade it to ordinary global memory access
 - Bucketing needs extra temporary storage and sorting/scanning overhead; suitable when bucketing
   significantly accelerates the subsequent computation
+
+## Runtime Pitfalls
+
+- **SoA migration leaves one stale field** — part of the code still updates the original AoS struct while the hot kernel reads the SoA arrays, so results are stale with no CUDA error. Fix/check: remove the AoS path entirely or update both under one ownership rule, and add a per-field reference test.
+- **ELLPACK padding slots read as real columns** — padded entries at the end of short rows hold uninitialized column indices, so the kernel gathers from arbitrary addresses and can raise `cudaErrorIllegalAddress` (700). Fix/check: initialize padding with a sentinel and skip entries whose column is invalid.
+- **Bucket offsets computed in 32-bit arithmetic** — a prefix sum over a large element count overflows and yields negative or wrapped offsets, sending writes before the buffer start with `cudaErrorIllegalAddress` (700) or corrupting neighboring buckets. Fix/check: compute offsets with 64-bit types and validate the total count before scattering.
+- **Constant LUT read with divergent indices** — each lane hits a different table entry, the constant cache serializes the requests, and the kernel runs slower than the transcendental it replaced, with no error. Fix/check: use a global-memory LUT through `__ldg` when indices diverge, and keep `__constant__` only when the warp broadcast pattern holds.
+- **LUT index truncates negative angles** — `(int)(x * inv_2pi)` truncates toward zero, so any negative input within one period maps to the first cell and returns the value for angle zero instead of the wrapped angle. Fix/check: reduce with `fmodf` or add a full period before scaling, and test negative inputs.
+- **Bit-packed negative values unpacked without sign extension** — `int8_t` payloads widened as unsigned produce large positive values, silently corrupting the compute. Fix/check: unpack through the signed type or an explicit cast, and test with negative payloads.
 
 ## References
 

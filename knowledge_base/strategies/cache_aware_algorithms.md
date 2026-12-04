@@ -1,9 +1,9 @@
 # cache_aware_algorithms
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / cache efficiency
-- Expected gain: medium-high (depends on the hit-rate improvement; can reach 1.5x-5x)
 
 ## Principle
 
@@ -18,7 +18,7 @@ Common cache-aware optimization techniques:
 - **Loop interchange**: change the nesting order of loops so that the stride-1 loop is innermost,
   making accesses contiguous and improving cache-line utilization
 - **Tiling / blocking**: cut a large problem into small tiles that fit in the cache (see
-  shared_memory_latency_blocking, which is itself a form of tiling)
+  shared_memory_blocking, which is itself a form of tiling)
 - **Loop fusion / fission**: merge operations on the same data to reduce data moving in and out of the cache
 - **Traversal-direction optimization**: choose row-major or column-major traversal based on the data layout
 
@@ -48,7 +48,7 @@ operations, thereby improving temporal/spatial locality.
 3. **Tiling**:
    - For large matrix operations, choose a tile size such that one tile fits entirely in L2 or shared memory
    - Too small a tile means high launch overhead; too large a tile does not fit in the cache
-   - See shared_memory_latency_blocking for details
+   - See shared_memory_blocking for details
 4. **Loop fusion**:
    - When two loops access the same array and have no dependencies, fuse them into one loop so the data
      is loaded only once
@@ -145,6 +145,15 @@ __global__ void transpose_tiled(float* out, const float* in, int N) {
   with the target architecture in mind.
 - **Register blocking is also cache-aware**: register blocking reuses data in registers (the fastest cache);
   it is the same idea applied at a different level of the hierarchy.
+
+## Runtime Pitfalls
+
+- **Interchange without dependence analysis** — swapping loops when a loop-carried dependency exists changes which iteration sees the updated value, producing wrong or run-dependent results. Fix/check: run dependence analysis and diff against the original kernel on random inputs.
+- **Fusion across a barrier** — merging loops that were separated by __syncthreads removes the cross-thread visibility point, so a thread reads a value another thread has not written yet. Fix/check: keep the barrier or fuse only loops with no cross-thread dependency, and run racecheck.
+- **Grid sized from the wrong dimension** — mapping threads to the strided dimension but launching with the other extent lets the last rows index past the allocation (cudaErrorIllegalAddress (700)) or corrupt adjacent rows. Fix/check: size the launch from the strided extent and predicate col < M.
+- **Tile read before all writers finish** — load and store use different boundary predicates, so edge cells were never written and the transposed output contains garbage. Fix/check: use identical bounds for the shared write and shared read, and zero-fill skipped cells.
+- **Layout change applied on one side only** — converting AoS to SoA in the kernel while the host or a later kernel still assumes the old layout silently permutes results. Fix/check: change all producers/consumers together and validate with index-encoded data.
+- **Tile exceeds the cache/smem budget** — growing the tile past shared-memory or L2 capacity drops occupancy or fails the launch with cudaErrorInvalidValue (1) (dynamic smem over the default limit). Fix/check: bound the tile by the per-block smem limit and measure hit rate per candidate.
 
 ## References
 

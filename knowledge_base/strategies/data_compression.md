@@ -1,9 +1,9 @@
 # data_compression
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores)
 - Bottleneck type: memory bandwidth / transfer bandwidth (PCIe/HBM)
-- Expected gain: high (1.5x-4x on bandwidth-bound kernels, depending on the compression ratio)
 
 ## Principle
 
@@ -83,6 +83,15 @@ __global__ void sparse_gemm_kernel(...) {
 - Hardware Compute Data Compression only helps specific data patterns (repeated values, zero padding, etc.) and must be opted in at allocation time through the Driver API
 - 2:4 sparsity requires training-time pruning, and only Ampere+ Tensor Cores support it
 - Watch alignment and vectorized-load efficiency when converting data types
+
+## Runtime Pitfalls
+
+- **FP16 range overflow in the quantize step** — values outside the half exponent range convert to infinity or flush to denormals, so the consumer kernel produces inf or NaN outputs with no CUDA error. Fix/check: clamp or scale before `__float2half` or use BF16 for wide dynamic range, and compare against an FP32 reference over the full input range.
+- **Vector load misaligned on the packed buffer** — reading the half buffer through `float4`/`uint4` pointers whose base or pitch is not 16-byte aligned raises `cudaErrorMisalignedAddress` (716). Fix/check: align packed allocations and rows to the vector width and use `half2`/`uint4` with matching packing.
+- **Sparsity metadata out of sync with packed values** — the 2:4 pattern encoded in the metadata fragment does not match the pruned values actually stored, so the sparse MMA reads the wrong elements and the GEMM result is silently wrong. Fix/check: generate metadata and packed weights with the same pruning routine, and validate against a dense reference on small matrices.
+- **Sparse row offsets past the payload** — an empty or short row decodes an offset that is not checked against the value and index array lengths, and the gather faults with `cudaErrorIllegalAddress` (700). Fix/check: validate every row start and end against the allocated length before the loop and skip empty rows explicitly.
+- **Compression opt-in on an unsupported device** — `cuMemCreate` with the generic-compression property fails when the device does not report support, and an unchecked error leaves the kernel with an unmapped pointer that faults with `cudaErrorIllegalAddress` (700). Fix/check: query `CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED` first and fall back to normal allocations.
+- **Decode cost overtaking the bandwidth saved** — unpacking and converting every element makes the kernel compute-bound, so it runs slower than the uncompressed version with no error. Fix/check: keep the decode in registers, combine it with vectorized loads, and confirm the kernel is still DRAM-bound in NCU.
 
 ## References
 

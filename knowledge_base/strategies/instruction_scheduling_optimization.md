@@ -1,9 +1,9 @@
 # instruction_scheduling_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: compute throughput / instruction mix (unbalanced ALU/SFU/FMA utilization)
-- Expected gain: medium (typically 10%-40%, depending on how unbalanced the instruction mix is)
 
 ## Principle
 
@@ -126,6 +126,15 @@ __global__ void ilp_kernel(float* out, const float* in, int N) {
 - FMA rounds differently than separate mul+add (FMA rounds only once), so numerical results may differ slightly
 - More ILP means more registers (more independent variables live simultaneously), which can lower occupancy; weigh the trade-off
 - The number and throughput of SFU/FMA units differ across architectures; confirm the target architecture's specifications before optimizing
+
+## Runtime Pitfalls
+
+- **`powf` rewritten as `exp2f(b * log2f(a))` for non-positive `a`** — `log2f` returns NaN for negative input and minus infinity at zero, so the result is silently NaN or zero where `powf` was defined, including negative bases with integer exponents. Fix/check: guard `a > 0` and route the remaining cases to `powf`.
+- **Fast intrinsic used on unbounded arguments** — replacing `sinf`/`cosf` with `__sinf`/`__cosf` loses accuracy for large inputs because the fast argument reduction is only valid over a limited range, and the error is silent. Fix/check: range-reduce the input before the intrinsic or keep the full-precision function for unbounded data.
+- **Integer indices kept in float** — computing addresses in `float` stops being exact beyond the float integer range, so the wrong element is read or written and the kernel can raise `cudaErrorIllegalAddress` (700). Fix/check: keep indices in `int` or `size_t` and convert only the data values.
+- **Multi-way ILP body without per-lane bounds** — the loop condition checks only the base index while the body touches `i + 3 * blockDim`, so the final group runs past `N` and raises `cudaErrorIllegalAddress` (700). Fix/check: guard each lane or restructure the loop so the group base is fully in range.
+- **FMA promotion changes the reference result** — replacing separate multiply and add with `fmaf` rounds once, so output bits differ from the previous version; exact-match tests fail and ill-conditioned sums can drift. Fix/check: compare against the old kernel with a tolerance and document the rounding change.
+- **ILP unrolling raises register pressure** — holding several independent input and output values per iteration pushes registers into local memory, and the kernel slows down instead of speeding up. Fix/check: check `-Xptxas=-v` and NCU local-memory traffic, and reduce the interleaving until spilling disappears.
 
 ## References
 

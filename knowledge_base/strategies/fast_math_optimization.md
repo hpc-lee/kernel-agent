@@ -1,9 +1,9 @@
 # fast_math_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (all architectures provide fast math instructions, but the exact instruction set varies by architecture)
 - Bottleneck type: compute throughput (dense use of slow instructions such as special functions, division, and square root)
-- Expected gain: medium (2x-5x for special-function-heavy kernels; typically < 1.2x for ordinary arithmetic kernels)
 
 ## Principle
 
@@ -89,6 +89,15 @@ __device__ float rsqrt_example(float x) {
 - In flush-to-zero (FTZ) mode, denormalized numbers are flushed to 0, so computations with very small magnitudes may underflow sooner, which can affect convergence in some iterative algorithms
 - Double precision (FP64) has no `__`-prefixed fast functions, but the PTX instructions `rcp.approx.ftz.f64` and `rsqrt.approx.ftz.f64` are available
 - Keep fast-math and full-precision code in separate translation units: `-use_fast_math` is applied per translation unit, so mixing both styles in the same unit makes the resulting precision inconsistent and hard to reason about
+
+## Runtime Pitfalls
+
+- **`-use_fast_math` applied to a whole translation unit** — precision-sensitive code compiled in the same unit silently picks up approximate division, square root, and flush-to-zero, so tolerance tests fail with no CUDA error. Fix/check: move fast-math kernels into their own translation unit and keep a reference build without the flag.
+- **`__fdividef` at the edge of its exponent range** — for denominators near the overflow boundary the intrinsic returns zero where `/` returns a finite result, and infinity divided by infinity produces NaN; the error is silent. Fix/check: keep full-precision division on that path or clamp the denominator before the intrinsic.
+- **Flush-to-zero underflow in an iterative solver** — very small residuals or gradients become zero, so the iteration stalls or converges to a different answer with no error. Fix/check: isolate the sensitive code in a unit compiled without `-use_fast_math` and compare convergence against the strict build.
+- **Large arguments into `__sinf`/`__cosf`** — the approximate argument reduction loses validity outside its intended range, so outputs drift far from `sinf` for large inputs with no indication. Fix/check: range-reduce the argument first or keep the full-precision function for unbounded inputs.
+- **Double-precision code switched to single-precision intrinsics** — there is no fast double variant, so a mechanical replacement computes in float and the result loses precision, with no error or warning. Fix/check: keep double paths on the full-precision functions and use the explicit PTX approximate instructions only where double accuracy is acceptable.
+- **Fast-math flag inherited by third-party code** — library sources compiled in the same translation unit also become approximate, changing their results outside the tested kernel. Fix/check: compile third-party and precision-critical sources separately and link the resulting objects.
 
 ## References
 

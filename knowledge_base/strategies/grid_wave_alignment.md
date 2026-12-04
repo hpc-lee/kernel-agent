@@ -1,9 +1,9 @@
 # grid_wave_alignment
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / tail effect (the last wave is underfull)
-- Expected gain: low-medium (typically 5%-15%, higher when the tail is severe)
 
 ## Principle
 
@@ -109,6 +109,14 @@ void launch_2d_aligned(int M, int N, int tile_m, int tile_n) {
 - The bounds check (`if (idx >= N) return;`) has a small cost, far lower than the cost of idle SMs
 - Wave alignment is a micro-optimization; consider it only after the major optimizations are done
 - With dynamic parallelism or multi-kernel scenarios, tail effects of multiple kernels can stack and become more significant
+
+## Runtime Pitfalls
+
+- **Aligned grid launched without the bounds guard** — rounding the block count up sends the extra blocks over the end of the array if they do not return early, raising `cudaErrorIllegalAddress` (700). Fix/check: keep the bounds check as the first statement of the kernel and verify it covers every access path.
+- **Reshaping an aligned flat count into a 2D grid** — rounding the total block count and then setting `grid_y = ceil(aligned_total / grid_x)` makes the final product `grid_x * grid_y`, which is not guaranteed to be a multiple of the wave size, so the partial wave returns. Fix/check: align each dimension so the product itself is an exact wave multiple, and log that product before launch.
+- **Hard-coded blocks per SM** — using a fixed residency number instead of querying it makes the wave size wrong whenever registers or shared memory change the real residency, so the grid is still misaligned and the extra blocks only add overhead. Fix/check: compute residency with `cudaOccupancyMaxActiveBlocksPerMultiprocessor` for the exact kernel and launch parameters.
+- **Extra blocks still take side effects** — a bounds guard placed after an atomic or a block-level counter increment lets padding blocks add phantom contributions, silently corrupting counts or reductions. Fix/check: return before any side effect and mask per-block results by validity.
+- **Alignment applied to an already multi-wave kernel** — adding a full wave of empty blocks to a grid with many waves only increases launch and scheduling cost, so the kernel slows down with no error. Fix/check: apply alignment only when the block count is near a wave boundary and confirm the gain with elapsed time.
 
 ## References
 

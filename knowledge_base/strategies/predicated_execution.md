@@ -1,9 +1,9 @@
 # predicated_execution
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: warp branch divergence / control flow
-- Expected gain: medium (typically 10%-60%, depending on the share of short branches and the degree of divergence)
 
 ## Principle
 
@@ -147,6 +147,15 @@ __device__ float blend(float a, float b, float t) {
   preferred way to predicate
 - Independent Thread Scheduling on Volta+ changed the branch execution model, but the basic
   predication principle still applies
+
+## Runtime Pitfalls
+
+- **Barrier inside a predicated region** — If a converted branch body contains `__syncthreads()`, or a ternary guards a path only some threads take, not all threads reach the barrier and the block hangs or behaves undefined. Fix/check: never predicate barrier-containing code and keep `__syncthreads()` outside any thread-varying condition.
+- **Predicating a long branch** — Replacing a large if/else with a ternary makes every instruction issue for all threads, so the kernel executes far more work and runs slower with no error. Fix/check: keep real branches for bodies longer than a few instructions and inspect the SASS for the predicated sequence.
+- **Boolean arithmetic with non-binary conditions** — `val_true * cond + val_false * (1 - cond)` is correct only when cond is exactly 0 or 1; a full-width mask or a float condition silently corrupts the result. Fix/check: normalize the condition to 0/1 explicitly and prefer `selp` / `fminf` / `fmaxf`.
+- **Clamp rewrites the loaded address** — Replacing a bounds check with `min(max(row,0),H-1)` makes invalid threads load the clamped element unconditionally; when H or W is zero or the index arithmetic overflows, the address is out of range and raises cudaErrorIllegalAddress (700). Fix/check: keep a real guard around the load or prove the clamped index is in range for every thread.
+- **NaN semantics of branchless compare-swap** — `fminf` / `fmaxf` drop NaN while an if/else comparison propagates it, so a sorting kernel built from predicated min/max orders NaN-bearing keys differently and returns an incorrectly sorted result. Fix/check: test with NaN inputs and add explicit NaN ordering where the contract requires it.
+- **Side-effect branches turned into selects** — Converting an if that performs a store or atomic into a ternary evaluates both expressions, so the side effect runs for threads that should not perform it or is lost when the select discards it. Fix/check: keep side-effecting code in a real branch and predicate only pure value selection.
 
 ## References
 

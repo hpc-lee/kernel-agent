@@ -1,9 +1,9 @@
 # tma_swizzle_bank_conflicts
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper / H100 Tensor Memory Accelerator)
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
-- Expected gain: high (hardware-level swizzle eliminates bank conflicts with zero software overhead)
 
 ## Principle
 
@@ -110,6 +110,15 @@ void configure_tma_with_swizzle() {
   differs from ordinary thread-level operations
 - Best performance requires combining TMA with **clusters** and **TMA multicast**
 - Debugging is hard; use the high-level CUTLASS / CuTe wrappers instead of handwritten PTX
+
+## Runtime Pitfalls
+
+- **Consumer reads ignore the swizzle** — indexing shared memory with plain row-major offsets after a swizzled TMA load reads permuted elements and silently computes wrong values. Fix/check: build the consumer tensor with the same `Swizzle<...>` composition (e.g., CuTe `make_tensor` over the swizzled layout) so `ldmatrix`/MMA addresses match the hardware mapping.
+- **Load and store descriptors disagree** — a load encoded with 128B swizzle and a store encoded with `CU_TENSOR_MAP_SWIZZLE_NONE` write data back in the wrong order, corrupting global output with no CUDA error. Fix/check: encode both tensor maps from one swizzle configuration and assert their modes match.
+- **Swizzle granularity exceeds the inner tile extent** — encoding a 128B swizzle for a tile whose innermost box dimension is narrower than the swizzle atom makes `cuTensorMapEncodeTiled` return an error; launching with the failed descriptor produces cudaErrorIllegalAddress (700). Fix/check: check the encoder return value and pick the swizzle mode the tile's inner byte extent can support.
+- **Double swizzling** — a manual XOR/padding scheme layered on top of TMA swizzle, or `SWIZZLE_NONE` on a layout consumers assume is swizzled, leaves bank conflicts or permuted data; the kernel is either slow or silently wrong. Fix/check: keep one swizzle owner and confirm with NCU shared-memory bank-conflict metrics plus an element-wise comparison.
+- **Every lane issues the same TMA copy** — issuing the transfer from all threads instead of one elected thread duplicates the copy and over-arrives the mbarrier, so consumers proceed on partially filled tiles or hang. Fix/check: issue from a single elected lane and initialize the barrier arrival count for exactly one transaction.
+- **Running on pre-Hopper hardware** — the sm_90-only path produces cudaErrorNoKernelImageForDevice (209) or cudaErrorInvalidDeviceFunction (98) at launch when the loaded image lacks the device's architecture. Fix/check: provide a non-TMA fallback chosen by a runtime capability query.
 
 ## References
 

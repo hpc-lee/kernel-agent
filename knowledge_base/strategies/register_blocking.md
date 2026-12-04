@@ -1,9 +1,9 @@
 # register_blocking
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / shared memory bandwidth
-- Expected gain: medium-high (typically 1.3x-2x; stacks even better with shared memory blocking)
 
 ## Principle
 
@@ -138,6 +138,14 @@ __global__ void gemm_regblock(float* C, const float* A, const float* B,
 - **FP16/BF16 WMMA/Tensor Core**: if the target is Tensor Cores, use `wmma` or `mma` PTX
   instructions; register blocking then shows up as fragments (A fragment / B fragment /
   C fragment).
+
+## Runtime Pitfalls
+
+- **Accumulator tile spills to local memory** — the TMxTN `c` array plus the `a[]`/`b[]` operand arrays push past the per-thread register ceiling, so ptxas spills them and the kernel slows sharply with local load/store traffic. Fix/check: compile with `-Xptxas=-v` and watch spill stores/loads and stack frame, then shrink TM/TN or split the tile.
+- **Occupancy collapse from an oversized tile** — raising TM/TN for more reuse raises registers per thread until fewer warps are resident, so latency hiding fails even though shared loads dropped. Fix/check: cap with `__launch_bounds__` and verify achieved occupancy plus `cudaOccupancyMaxActiveBlocksPerMultiprocessor` against the smaller-tile version.
+- **Shared tile overwritten while still being read** — omitting the second `__syncthreads()` before the next k iteration lets fast warps refill sA/sB while slow warps still consume them, producing intermittently wrong C with no API error. Fix/check: barrier after the TMxTN loop (or double-buffer the tiles) and test with compute-sanitizer racecheck.
+- **Stale or out-of-range tile loads at the edges** — the simplified cooperative load indexes `sA[threadIdx.y * TM + threadIdx.x][threadIdx.x]`, which runs past TILE_M and reads A beyond K on a partial tile, silently corrupting sA and C. Fix/check: use one linear load index over the tile with bounds guards and zero-fill the holes.
+- **Misaligned vector loads in the tile copy** — converting the sA/sB fill to float4 while the tile base or K offset is not 16-byte aligned raises cudaErrorMisalignedAddress (716) at the next synchronization. Fix/check: align the shared arrays and K strides, or fall back to scalar loads for unaligned edges.
 
 ## References
 

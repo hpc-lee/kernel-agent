@@ -1,9 +1,9 @@
 # stream_ordered_allocation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (introduced in CUDA 11.2+)
 - Bottleneck type: API overhead (frequent memory allocation/deallocation)
-- Expected gain: medium (1.5x-5x for workloads with frequent allocate/free)
 
 ## Principle
 
@@ -137,6 +137,14 @@ void custom_pool_example() {
 - `cudaMallocAsync` determines the memory's device based on the stream (not the current context)
 - Requires CUDA 11.2+; older versions need other approaches (pre-allocated pools, etc.)
 - Fully compatible with CUDA Graphs: can be captured and replayed
+
+## Runtime Pitfalls
+
+- **Cross-stream use without an event** — using a `cudaMallocAsync` pointer on a second stream with no `cudaEventRecord`/`cudaStreamWaitEvent` lets that stream run before the allocation is stream-ordered, giving garbage reads or cudaErrorIllegalAddress (700). Fix/check: record on the allocating stream, wait on the consumer stream, and mirror the ordering before the free.
+- **Free while another stream still reads** — `cudaFreeAsync` only orders against its own stream, so freeing on the allocation stream while a consumer still uses the buffer recycles memory underneath it and the next access faults with cudaErrorIllegalAddress (700). Fix/check: order the free after the last consumer via an event, or free on the consumer stream.
+- **Mixing cudaFree with pool memory** — plain `cudaFree` on a `cudaMallocAsync` pointer performs no synchronization, so the driver can return the block to the pool while a kernel still writes it. Fix/check: always use `cudaFreeAsync`, or synchronize the device first, and never mix the two APIs on one pointer.
+- **Pool exhaustion surfaces late** — when the pool cannot grow (release threshold or memory pressure), `cudaMallocAsync` fails with cudaErrorMemoryAllocation (2), often observed only at the next synchronizing call rather than at the allocation site. Fix/check: check each async allocation's return and tune `cudaMemPoolAttrReleaseThreshold` to the workload peak.
+- **Pointer allocated for the wrong device** — `cudaMallocAsync` selects the device from the stream, not the current device, so a pointer allocated on another GPU's stream used by a kernel on device 0 yields cudaErrorInvalidDevicePointer (17) or illegal accesses. Fix/check: verify stream/device affinity and enable peer access only where the pointer is genuinely used.
 
 ## References
 

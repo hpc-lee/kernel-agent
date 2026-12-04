@@ -1,9 +1,9 @@
 # occupancy_memory_codesign
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency / insufficient occupancy
-- Expected gain: medium (20%-60%)
 
 ## Principle
 
@@ -127,6 +127,15 @@ void launch_with_target_occupancy(void* kernel, float* data, int N,
 - Always verify with actual measurements: occupancy predictions are only theoretical values
 - Shared memory and registers can be limiting factors at the same time; optimize both together
 - On some architectures L1 cache and shared memory share resources; more smem means less L1 and vice versa
+
+## Runtime Pitfalls
+
+- **`__launch_bounds__` forcing spills** — Setting a high `minBlocksPerMultiprocessor` caps registers hard enough that the compiler spills, so local memory traffic grows and the kernel is slower despite higher theoretical occupancy. Fix/check: inspect `-Xptxas=-v` for spill bytes and relax the minimum blocks until they disappear.
+- **Grid sized from occupancy without a grid-stride loop** — Replacing the original grid with `sm_count * blocks_per_sm` processes only the first portion of N when the kernel is a plain one-element-per-thread launch, silently truncating the output. Fix/check: use a grid-stride loop covering all indices, or keep the original grid sized by N.
+- **Shared-memory phase reuse without a barrier** — Overwriting the same `smem` buffer in phase 2 before all warps finish phase 1 reads leaves some threads consuming overwritten data, giving nondeterministic results. Fix/check: keep a `__syncthreads()` at the phase boundary and verify the reuse with compute-sanitizer racecheck.
+- **Dynamic smem over the default limit** — A per-thread smem callback at a large block size can push the launch past the default dynamic limit, failing with cudaErrorInvalidValue (1) unless the opt-in attribute is set. Fix/check: compare the requested size to the device limit and call `cudaFuncSetAttribute` for the kernel before launching.
+- **Lower occupancy chosen for register headroom** — Cutting registers via `__launch_bounds__` or fewer temporaries can reduce ILP and increase instruction replays, so the kernel runs slower at higher occupancy with no error. Fix/check: benchmark each configuration and keep the occupancy point at the measured performance peak, not the maximum.
+- **Occupancy query and launch disagree on smem** — Querying with zero dynamic smem while launching with a nonzero size overestimates resident blocks and can select a configuration that does not actually fit, failing at launch with cudaErrorInvalidValue (1) or cudaErrorLaunchOutOfResources (701). Fix/check: feed the exact launch smem size into every occupancy query.
 
 ## References
 

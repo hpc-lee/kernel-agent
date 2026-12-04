@@ -1,9 +1,9 @@
 # cuda_graphs
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (introduced in CUDA 10.0; mature in CUDA 11+)
 - Bottleneck type: API launch overhead (many small kernels)
-- Expected gain: medium-high (2x-10x for small-kernel-intensive workloads)
 
 ## Principle
 
@@ -122,6 +122,15 @@ void update_and_launch(cudaGraphExec_t exec, cudaGraphNode_t kernel_node,
 - Debugging is harder than with the ordinary stream model
 - Programmatic Dependent Launch (sm_90+) can be combined with CUDA Graphs
 - Edge data (CUDA 12.3+) allows finer control of node-to-node dependencies
+
+## Runtime Pitfalls
+
+- **Uncapturable call inside the capture region** — a synchronous API such as `cudaDeviceSynchronize`, a blocking `cudaMemcpy`, or `cudaMalloc` invalidates the stream capture, so `cudaStreamEndCapture` reports an error and leaves the graph null; the follow-up `cudaGraphInstantiate` then returns `cudaErrorInvalidValue` (1). Fix/check: allocate buffers and synchronize before `cudaStreamBeginCapture`, and check the return of every capture call.
+- **Kernel arguments dangling after capture** — the graph stores the argument values seen at capture time, so a parameter pointing to a host local or a buffer freed before replay dereferences a bad address at launch and raises `cudaErrorIllegalAddress` (700). Fix/check: capture only device pointers whose lifetime spans every `cudaGraphLaunch`, and push per-iteration values through `cudaGraphExecKernelNodeSetParams`.
+- **Node update that changes structure** — `cudaGraphExecKernelNodeSetParams` only updates parameters of an existing node; swapping in a different kernel function, changing the node count, or adding edges after instantiation returns `cudaErrorInvalidValue` (1). Fix/check: treat the instantiated topology as fixed and rebuild plus re-instantiate the graph when the operation sequence changes.
+- **Forked capture streams never rejoined** — when capture forks work onto side streams, the fork must be joined back to the origin stream with an event before `cudaStreamEndCapture`, otherwise the side-stream work is missing from the graph or the capture is reported as invalid. Fix/check: record an event on each forked stream, make the origin stream wait on it, and only then end capture.
+- **Only one node of a multi-node chain updated** — changing the producer node's output pointer but not the consumer node's input pointer leaves the graph reading the old buffer, so the replay runs cleanly and computes results from stale data. Fix/check: update every node that references a changed buffer in the same pass, or rebuild the graph when buffer bindings change.
+- **Graph rebuilt on every call** — instantiating a new graph inside the hot loop costs more than the plain launches it replaces, so latency rises instead of falling with no CUDA error. Fix/check: build once per shape and cache the `cudaGraphExec_t`, rebuilding only when pointers or launch geometry change.
 
 ## References
 

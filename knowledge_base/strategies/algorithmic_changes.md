@@ -1,9 +1,9 @@
 # algorithmic_changes
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: algorithm / compute throughput / memory bandwidth
-- Expected gain: high (typically 2x-10x, depending on the asymptotic complexity of the original algorithm)
 
 ## Principle
 
@@ -91,6 +91,15 @@ __global__ void reduce_sum(float* out, const float* in, int N) {
 - Library calls have launch overhead (e.g., cuFFT plan creation, cuDNN algorithm search) and may not pay off for small inputs
 - Some algorithms impose constraints on input sizes (e.g., FFT requires padding to a power of two or to efficient sizes)
 - Strassen has poor numerical stability; do not use it unless n is very large (> 4096) and precision requirements are loose
+
+## Runtime Pitfalls
+
+- **Circular instead of linear convolution** — running the FFT product on buffers sized to the input performs circular convolution, so the kernel halo wraps around and corrupts the borders silently. Fix/check: zero-pad both operands to at least H+K-1 by W+K-1, crop the result, and diff against direct convolution.
+- **Real buffer cast to cufftComplex** — cufftExecC2C reads each element as two floats, so an input allocated as H*W*C floats is over-read, yielding garbage or cudaErrorIllegalAddress (700). Fix/check: allocate explicit complex buffers (or use R2C/C2R for real data) and keep element counts consistent with the plan.
+- **Unnormalized inverse FFT** — the C2C inverse is unscaled, so every output is off by the transform-size factor and numerically mismatches the reference. Fix/check: scale by 1/(H*W) after the inverse (or enable plan normalization) and assert max relative error.
+- **Collective called by a subset of the block** — returning early or wrapping the CUB BlockReduce in `if (idx < N)` leaves part of the block outside the collective, causing a hang or a garbage partial sum. Fix/check: keep every thread in the reduction with neutral values for out-of-range lanes, and guard only the final store.
+- **Per-block partials treated as the answer** — the kernel stores out[blockIdx.x], so treating that array as the final reduction returns a grid-sized set of partial sums that is silently wrong. Fix/check: add a second reduction kernel (or CUB DeviceReduce/atomics) and validate the full pipeline on one block and many blocks.
+- **Failed FFT plan ignored** — cufftPlanMany on an awkward size can fail or require a large workspace, and an unchecked cufftResult makes the later Exec calls fail with cudaErrorInvalidValue (1). Fix/check: check every cuFFT status/workspace query and pad to efficient transform sizes.
 
 ## References
 

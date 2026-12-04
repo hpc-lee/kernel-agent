@@ -1,9 +1,9 @@
 # grid_size_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: parallelism / occupancy
-- Expected gain: medium (10%-60%)
 
 ## Principle
 
@@ -87,6 +87,15 @@ void launch_my_kernel(float* data, int N) {
 - Heavy dynamic shared memory usage can lower the effective block size limit
 - The optimal configuration must be validated by measurement: occupancy projections are only theoretical
 - With cluster launches (sm_90+), cluster dimension optimization also matters
+
+## Runtime Pitfalls
+
+- **Empty input collapses the grid to zero blocks** — `(N + block - 1) / block` is 0 when `N` is 0, and launching a grid with no blocks fails with `cudaErrorInvalidConfiguration` (9). Fix/check: return early when there is no work, or clamp the grid to at least one block.
+- **Block size not a warp multiple** — a non-multiple block leaves a partial warp whose inactive lanes still participate in shuffle and warp-sync collectives, producing wrong reductions and wasted issue slots. Fix/check: round the block size up to a warp multiple and guard the extra threads with bounds checks.
+- **Occupancy API result used as the whole grid** — `cudaOccupancyMaxPotentialBlockSize` returns the grid that fills the machine, not the grid needed to cover `N`, so using it directly without a grid-stride loop leaves the tail unprocessed. Fix/check: take the maximum of the occupancy grid and `ceil(N / block_size)`, or make the kernel use a grid-stride loop.
+- **API failure leaves a zero block size** — if the occupancy call fails for a bad function pointer or unsupported shared-memory size, the out-parameter can stay zero and the launch with a zero block dimension fails with `cudaErrorInvalidConfiguration` (9). Fix/check: check the API return code and fall back to a known-good block size.
+- **Device properties queried on the wrong device** — reading the SM count from device 0 while the kernel runs on another device oversizes or undersizes the grid, leaving SMs idle or forcing extra waves with no error. Fix/check: call `cudaGetDevice` and query attributes for the device that will actually launch the work.
+- **Occupancy pushed past the register limit** — a larger block or a higher blocks-per-SM target reduces registers per thread and causes spilling, so the nominally better configuration runs slower with no error. Fix/check: measure each candidate configuration and watch `-Xptxas=-v` local memory instead of trusting theoretical occupancy.
 
 ## References
 

@@ -1,9 +1,9 @@
 # asynchronous_execution
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: API overhead / CPU-GPU synchronization latency
-- Expected gain: medium (1.5x-3x)
 
 ## Principle
 
@@ -138,6 +138,15 @@ void stream_dependency_example() {
 - The legacy default stream (stream 0) has special synchronization semantics; be careful when interacting with other streams
 - Non-blocking streams can be created with `cudaStreamCreateWithFlags(cudaStreamNonBlocking)`
 - Stream priorities can control the scheduling priority of different streams
+
+## Runtime Pitfalls
+
+- **Pageable host memory defeats overlap** — cudaMemcpyAsync from cudaMalloc'ed host memory is staged through a pinned buffer and effectively synchronizes, so the CPU still blocks and no copy/compute overlap appears. Fix/check: use cudaMallocHost/cudaHostAlloc and confirm concurrency in a timeline capture.
+- **Consumer launched without event ordering** — a kernel on another stream starts before the producer stream finished writing, so it reads partial data and results depend on timing. Fix/check: record an event on the producer stream and call cudaStreamWaitEvent on the consumer stream before its launch.
+- **Wait on an unrecorded event** — cudaStreamWaitEvent on an event that was never recorded completes immediately, so the dependent kernel runs early; the symptom is stale data with no error. Fix/check: record the event after the producer launch and check both return codes.
+- **Host buffer freed while the copy is in flight** — returning from the function or freeing the buffer before synchronization lets the DMA engine read freed memory, corrupting output or faulting at the next sync. Fix/check: cudaStreamSynchronize or wait on an event before freeing/reusing host and device buffers.
+- **Stream handle used on another device** — passing a cudaStream_t created on device A to a launch on device B fails with cudaErrorInvalidResourceHandle (400). Fix/check: create streams after cudaSetDevice and keep stream/device pairing explicit.
+- **Legacy default stream serializes everything** — mixing stream 0 with blocking streams inserts implicit synchronization, so kernels intended to run concurrently execute one after another (silent perf regression). Fix/check: use cudaStreamNonBlocking or the per-thread default stream and verify overlap.
 
 ## References
 

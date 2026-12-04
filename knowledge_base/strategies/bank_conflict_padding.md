@@ -1,9 +1,9 @@
 # bank_conflict_padding
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
-- Expected gain: high (shared throughput can improve 2x-32x after eliminating bank conflicts)
 
 ## Principle
 
@@ -91,6 +91,15 @@ __global__ void transpose_padded(float* out, const float* in, int N) {
 - Watch out for out-of-bounds: indexing ranges grow after padding; do not write past the padded region
 - The number of banks is 32 on all modern architectures, but effective conflict behavior can vary with
   the architecture, so the padding strategy should be tuned for the target architecture
+
+## Runtime Pitfalls
+
+- **Indexing still uses the unpadded stride** — declaring `tile[ROWS][COLS+PAD]` but computing flat offsets with COLS (or handing the buffer to code that assumes stride COLS) reads and writes different elements, silently corrupting the tile. Fix/check: derive every index from the declared second dimension and grep for stale COLS constants.
+- **Allocation size not updated for the pad** — for extern __shared__ tiles the launch still allocates ROWS*COLS elements (or the reverse), so padded writes run past the block's shared allocation and corrupt neighboring data (cudaErrorIllegalAddress (700)). Fix/check: compute the allocation from the padded footprint and pass the same size at launch.
+- **Padding breaks vector alignment** — a PAD that is not a multiple of the vector width (e.g., +1 float) makes row starts 132-byte offsets, so reinterpreting a row as float4 faults with cudaErrorMisalignedAddress (716). Fix/check: vectorize only along the unpadded axis or use a PAD multiple of the vector width.
+- **Pad not coprime with the bank count** — PAD values that share a factor with the bank count leave the effective stride conflicting, so runtime and the conflict metric barely move. Fix/check: require gcd(COLS+PAD, banks) == 1 and verify l1tex__data_bank_conflicts_pipe_lsu.sum drops.
+- **Only one dimension padded in 3D** — padding the innermost dimension fixes only that access direction; strided reads in the other dimensions still conflict, so the kernel stays slow. Fix/check: profile each access direction and pad/permute the dimension that is actually strided.
+- **Extra smem drops occupancy** — the padded array can cross the threshold for another resident block, so fewer warps offset the conflict gain and total time increases. Fix/check: query occupancy with the padded size before committing and keep PAD minimal.
 
 ## References
 

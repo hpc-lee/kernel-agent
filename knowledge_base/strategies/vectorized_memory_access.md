@@ -1,9 +1,9 @@
 # vectorized_memory_access
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth / instruction throughput (too many address computations and load instructions)
-- Expected gain: medium-high (usually 1.2x-2x for bandwidth-bound kernels)
 
 ## Principle
 
@@ -99,6 +99,14 @@ __device__ inline float4 operator*(float s, float4 v) {
   load-side gains
 - **Combining with ld.global.nc**: for read-only data, vector loads can also use the read-only
   cache path
+
+## Runtime Pitfalls
+
+- **Misaligned vector load** — casting an offset pointer to `float4*` when the address is not 16-byte aligned traps with cudaErrorMisalignedAddress (716). Fix/check: validate base-pointer alignment and handle leading and trailing scalars separately.
+- **Tail overrun** — a `float4` load guarded only by `vi < n` reads past the allocation for the final partial vector and produces cudaErrorIllegalAddress (700). Fix/check: guard with `vi + 3 < n` and use a scalar tail loop for the remainder.
+- **Vector load with scalar store** — vectorizing only the loads leaves the write path as scalar `st.global`, so the store side stays instruction-bound and bandwidth does not improve. Fix/check: build a vector output and use one vector store; verify `st.global.v4` appears in SASS.
+- **Register pressure from wide vectors** — a `float4` doubles the live registers per thread in a tight loop and can lower occupancy enough to offset the load savings. Fix/check: watch `-Xptxas -v` register counts and NCU occupancy, and fall back to `float2` where needed.
+- **Vectorizing across an AoS array** — casting a struct array to `float4*` mixes fields from adjacent elements and silently computes wrong values. Fix/check: convert to SoA first, or vectorize each field separately with matching strides.
 
 ## References
 

@@ -1,9 +1,9 @@
 # memory_compute_overlap
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (hardware-accelerated `cp.async`); all (software pipelining)
 - Bottleneck type: mixed compute + memory (hybrid bound)
-- Expected gain: high (1.5x-2x for iterative tiled algorithms such as GEMM/convolution)
 
 ## Principle
 
@@ -61,6 +61,18 @@ This overlap is most effective when the arithmetic intensity (FLOPs / Byte) is n
 #define TILE_K 32
 #define STAGES 4
 
+// Cooperative 16-byte cp.async copy of a [ROWS][COLS] tile with leading dimension LD.
+template <typename T, int ROWS, int COLS>
+__device__ __forceinline__ void cp_async_tile(T* dst, const T* src, int ld) {
+    constexpr int VEC = 16 / sizeof(T);
+    for (int r = 0; r < ROWS; ++r) {
+        for (int c = threadIdx.x * VEC; c < COLS; c += blockDim.x * VEC) {
+            __pipeline_memcpy_async(dst + r * COLS + c, src + r * ld + c,
+                                    sizeof(T) * VEC);
+        }
+    }
+}
+
 __global__ void gemm_pipelined(float* C, const float* A, const float* B,
                                int M, int N, int K) {
     __shared__ float sA[STAGES][TILE_M][TILE_K];
@@ -70,10 +82,10 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
     #pragma unroll
     for (int s = 0; s < STAGES - 1; s++) {
         int k = s;
-        __pipeline_memcpy_async(&sA[s][0][0], &A[(blockIdx.x * TILE_M) * K + k * TILE_K],
-                                sizeof(float) * TILE_M * TILE_K);
-        __pipeline_memcpy_async(&sB[s][0][0], &B[(k * TILE_K) * N + blockIdx.y * TILE_N],
-                                sizeof(float) * TILE_K * TILE_N);
+        cp_async_tile<float, TILE_M, TILE_K>(
+            &sA[s][0][0], A + (blockIdx.x * TILE_M) * K + k * TILE_K, K);
+        cp_async_tile<float, TILE_K, TILE_N>(
+            &sB[s][0][0], B + (k * TILE_K) * N + blockIdx.y * TILE_N, N);
         __pipeline_commit();
     }
 
@@ -84,12 +96,12 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
         if (k + STAGES - 1 < K / TILE_K) {
             int s_next = (k + STAGES - 1) % STAGES;
             int k_next = k + STAGES - 1;
-            __pipeline_memcpy_async(&sA[s_next][0][0],
-                &A[(blockIdx.x * TILE_M) * K + k_next * TILE_K],
-                sizeof(float) * TILE_M * TILE_K);
-            __pipeline_memcpy_async(&sB[s_next][0][0],
-                &B[(k_next * TILE_K) * N + blockIdx.y * TILE_N],
-                sizeof(float) * TILE_K * TILE_N);
+            cp_async_tile<float, TILE_M, TILE_K>(
+                &sA[s_next][0][0],
+                A + (blockIdx.x * TILE_M) * K + k_next * TILE_K, K);
+            cp_async_tile<float, TILE_K, TILE_N>(
+                &sB[s_next][0][0],
+                B + (k_next * TILE_K) * N + blockIdx.y * TILE_N, N);
         }
         // Always commit: keeps exactly STAGES groups in flight, so the wait below
         // always blocks until the current tile is ready, including in the drain
@@ -97,7 +109,7 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
         __pipeline_commit();
 
         // Wait for the current tile to be ready
-        __pipeline_wait_prior(STAGES - 1);
+        __pipeline_wait_prior(STAGES - 2);  // tile k is the oldest in flight
         __syncthreads();
 
         // Compute the current tile (overlaps with loading the next tile)
@@ -120,6 +132,15 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
 - Boundary handling: the last few tiles need special treatment (no more data to prefetch);
   make sure the drain phase still waits for the in-flight tiles before computing them
 - Correct synchronization barriers are required to guarantee data visibility across pipeline stages
+
+## Runtime Pitfalls
+
+- **Wait without a following `__syncthreads()`** — `__pipeline_wait_prior` orders only the calling thread's own async copies, so other warps can still be waiting on theirs when compute starts and read a partially filled tile. Fix/check: follow every wait with `__syncthreads()` before any thread consumes the shared tile.
+- **Skipped commits in the drain phase** — If `__pipeline_commit()` is omitted when no next tile exists, the in-flight group count shrinks and `__pipeline_wait_prior(STAGES - 1)` stops blocking, so the last tiles are computed before their copies land. Fix/check: commit an empty group every iteration to keep the group count constant.
+- **Every thread copying the whole tile** — Calling `__pipeline_memcpy_async` with the full tile size from all threads duplicates the copy per thread, and per-thread copies larger than the instruction limit fall back to synchronous loads; the result is redundant traffic with no overlap. Fix/check: partition the tile so each thread issues one small aligned `cp.async`, and confirm LDGSTS appears in SASS.
+- **Pipeline exceeds the shared-memory budget** — Multiple float stages for both A and B can pass the default static limit (compile error), and the equivalent dynamic allocation fails at launch with cudaErrorInvalidValue (1) until the opt-in size is raised. Fix/check: compute the exact stage footprint, reduce STAGES, or call `cudaFuncSetAttribute` for dynamic shared memory.
+- **cp.async silently downgraded** — On a target below sm_80, or with an unaligned or oversized copy, `__pipeline_memcpy_async` degrades to a synchronous copy: the pipeline serializes and performance drops with no API error. Fix/check: compile for sm_80+, keep copies small and aligned, and verify the async path in SASS/NCU.
+- **Accumulator tile truncated by integer division** — `float acc[TILE_M / 32][TILE_N / 32]` silently drops trailing rows or columns when a tile dimension is not a multiple of the warp tile, so those output elements are never accumulated. Fix/check: assert divisibility or round the dimensions up and mask the extra lanes.
 
 ## References
 

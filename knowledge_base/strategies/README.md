@@ -3,12 +3,13 @@
 Each file corresponds to one optimization technique in `optimization_database.json`.
 The filename MUST match the technique name exactly (`<technique>.md`).
 
-When `select_optimization` picks a strategy, the full markdown content of this
-directory is injected into the code-generation prompt; if the file is missing,
-the short description from the knowledge base is used as fallback.
+When `select_optimization` picks a strategy, the selection excerpt is injected into
+the selection prompt and the implementation excerpt into the generation prompt. If
+the file is missing, the short description from the knowledge base is used as fallback.
 
-Total: 104 strategy documents (106 entries in the JSON; `occupancy_api_tuning`
-and `SIMD_operations` are shared across two categories).
+Total: 102 strategy documents, matching the 102 techniques
+in the company 19-bottleneck set. A technique shared by several bottlenecks appears
+under each of them in the index.
 
 ## Document Template
 
@@ -16,43 +17,30 @@ and `SIMD_operations` are shared across two categories).
 # <technique>
 
 ## Overview
-- Target architecture: sm_XX+ (or "all")
-- Bottleneck type: memory bandwidth / latency / occupancy / parallelism / algorithm
-- Expected gain: high / medium / low
+<!-- TODO: risk profile stats pending from user -->
+- Target architecture: <arch or "all">
+- Bottleneck type: <memory bandwidth / latency / occupancy / ...>
 
 ## Principle
-(The hardware mechanism and why it works, 3-8 sentences)
-
 ## Applicable Scenarios
-(What kernel characteristics make this strategy suitable)
-
 ## Implementation Notes
-(Concrete steps)
-
 ## Code Example
-(CUDA code snippet)
-
 ## Caveats
-(Side effects, limitations, common pitfalls)
-
+## Runtime Pitfalls
 ## References
-- CUDA C++ Programming Guide §X
-- PTX ISA §Y
-- Other sources
 ```
-
-All documents are written in English. API names, instruction names, metric
-names, and architecture annotations are verified against the CUDA C++
-Programming Guide, PTX ISA, and Nsight Compute guides.
 
 ## Document Index by Bottleneck Category
 
-### high_level_inefficiency (3)
+### high_level_inefficiency (6)
 - algorithmic_changes.md
 - redundant_computation_elimination.md
 - data_structure_optimizations.md
+- stream_compaction.md
+- redundant_access_elimination.md
+- tensor_core_precision_tuning.md
 
-### memory_bandwidth_saturated (7)
+### memory_bandwidth_saturated (17)
 - vectorized_memory_access.md
 - memory_coalescing_optimization.md
 - shared_memory_tiling.md
@@ -60,9 +48,19 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - compression_techniques.md
 - tma_async_copy.md
 - redundant_access_elimination.md
+- bank_conflict_padding.md
+- cache_access_hints.md
+- fast_math_optimization.md
+- grid_size_optimization.md
+- mathematical_transformation.md
+- occupancy_memory_codesign.md
+- prefetching_strategies.md
+- resource_balanced_design.md
+- shared_memory_optimization.md
+- tma_swizzle_bank_conflicts.md
 
-### memory_latency_bound (9)
-- shared_memory_latency_blocking.md
+### memory_latency_bound (18)
+- shared_memory_blocking.md
 - register_blocking.md
 - prefetching_strategies.md
 - cache_aware_algorithms.md
@@ -71,12 +69,21 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - double_buffering.md
 - constant_memory_usage.md
 - mbarrier_pipeline_synchronization.md
+- occupancy_memory_codesign.md
+- hierarchical_tiling.md
+- resource_balanced_design.md
+- workload_restructuring.md
+- algorithmic_changes.md
+- cache_access_hints.md
+- data_layout_transformation.md
+- memory_layout_permutation.md
+- vectorized_memory_access.md
 
 ### memory_bank_conflicts (5)
 - bank_conflict_padding.md
 - access_pattern_swizzling.md
 - broadcast_optimization.md
-- shared_memory_layout_permutation.md
+- memory_layout_permutation.md
 - tma_swizzle_bank_conflicts.md
 
 ### cache_inefficient (5)
@@ -86,7 +93,7 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - read_only_cache_optimization.md
 - cache_access_hints.md
 
-### compute_throughput_saturated (14)
+### compute_throughput_saturated (15)
 - tensor_core_utilization.md
 - instruction_level_parallelism.md
 - fast_math_optimization.md
@@ -101,19 +108,21 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - tensor_core_precision_tuning.md
 - tcgen05_blackwell.md
 - tmem_allocation_tuning.md
+- tma_swizzle_bank_conflicts.md
 
-### instruction_mix_suboptimal (5)
+### instruction_mix_suboptimal (7)
 - instruction_scheduling_optimization.md
 - loop_fusion_optimization.md
 - mathematical_transformation.md
 - loop_unrolling.md
 - integer_arithmetic_optimization.md
+- bank_conflict_padding.md
+- memory_layout_permutation.md
 
-### thread_divergence_high (5)
+### thread_divergence_high (4)
 - predicated_execution.md
 - branch_reduction_techniques.md
 - warp_level_primitives.md
-- stream_compaction.md
 - work_distribution_optimization.md
 
 ### low_occupancy_register_pressure (7)
@@ -133,8 +142,7 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - occupancy_api_tuning.md
 - dynamic_smem_opt_in.md
 
-### insufficient_parallelism (11)
-- work_per_thread_increase.md
+### insufficient_parallelism (9)
 - thread_coarsening.md
 - persistent_kernels.md
 - grid_size_optimization.md
@@ -144,20 +152,14 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - atomic_optimization.md
 - thread_block_cluster.md
 - workload_balancing.md
-- cluster_geometry_tuning.md
 
-### hybrid_bound (5)
+### hybrid_bound (6)
 - memory_compute_overlap.md
-- input_adaptive_block_sizing.md
-- arithmetic_intensity_rebalancing.md
+- adaptive_block_sizing.md
+- algorithmic_optimization.md
 - fused_operations.md
 - SIMD_operations.md
-
-### compound_occupancy_memory_bound (4)
-- occupancy_memory_codesign.md
-- hierarchical_tiling.md
-- resource_balanced_design.md
-- workload_restructuring.md
+- bank_conflict_padding.md
 
 ### api_overhead_dominant (7)
 - kernel_fusion.md
@@ -175,16 +177,42 @@ Programming Guide, PTX ISA, and Nsight Compute guides.
 - unified_memory_optimization.md
 - pipeline_parallelism.md
 
-### wave_quantization (2)
+### wave_quantization (3)
 - grid_wave_alignment.md
 - tail_effect_mitigation.md
+- cluster_geometry_tuning.md
 
 ### synchronization_bound (3)
 - reduce_synchronization_frequency.md
 - warp_level_synchronization.md
 - async_pipeline_sync_reduction.md
 
-### dependency_latency_bound (3)
+### dependency_latency_bound (5)
 - multiple_accumulators.md
-- dependency_chain_reordering.md
+- instruction_reordering.md
 - fma_conversion.md
+- bank_conflict_padding.md
+- memory_layout_permutation.md
+
+### shared_memory_bandwidth_saturated (8)
+- data_layout_transformation.md
+- register_tiling_gemm.md
+- thread_coarsening.md
+- double_buffering.md
+- cp_async_pipelining.md
+- tma_swizzle_bank_conflicts.md
+- register_blocking.md
+- bank_conflict_padding.md
+
+### l2_bandwidth_saturated (11)
+- register_tiling_gemm.md
+- register_blocking.md
+- shared_memory_reuse.md
+- cache_blocking_algorithms.md
+- memory_layout_permutation.md
+- access_pattern_swizzling.md
+- bank_conflict_padding.md
+- data_layout_transformation.md
+- spill_elimination.md
+- integer_arithmetic_optimization.md
+- tma_async_copy.md

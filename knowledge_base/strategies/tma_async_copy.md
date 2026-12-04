@@ -1,9 +1,9 @@
 # tma_async_copy
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Hopper's Tensor Memory Accelerator)
 - Bottleneck type: memory bandwidth / instruction throughput (global<->shared copies consume thread instructions)
-- Expected gain: medium-high (another 10%-30% over cp.async; more for complex data movement)
 
 ## Principle
 
@@ -179,6 +179,14 @@ __global__ void tma_gemm_kernel(float* C, const void* tma_A, const void* tma_B,
 - **Performance ceiling**: if DRAM bandwidth itself is the bottleneck, TMA does not increase the
   total bandwidth; it only removes instruction overhead from the copy path. Real bandwidth gains
   require reducing the data volume (compression, etc.)
+
+## Runtime Pitfalls
+
+- **No kernel image for the target GPU** — a cubin built only for sm_90 fails at launch on an older device with cudaErrorNoKernelImageForDevice (209). Fix/check: build a fallback path for the deployed `-arch` and gate the TMA kernel on a runtime compute-capability check.
+- **Tensor map passed by host pointer** — dereferencing a host-side `CUtensorMap` address inside the kernel yields garbage coordinates or cudaErrorIllegalAddress (700), because the descriptor must live in kernel-visible memory. Fix/check: pass the `CUtensorMap` by value with `__grid_constant__` (or stage it in constant/global memory) and check `cuTensorMapEncodeTiled`'s return code.
+- **Barrier transaction bytes never registered** — if the expected byte count is not set on the mbarrier before `cp.async.bulk.tensor`, the consumer's `mbarrier.try_wait` spins forever and the launch ends in cudaErrorLaunchTimeout (702) or a hang. Fix/check: have the elected thread issue `mbarrier.arrive.expect_tx` with the tile byte count before starting the copy.
+- **Shared memory read before TMA completion** — consumers that skip the mbarrier wait or wait on the wrong stage/phase read partially written tiles and produce silently wrong results with no CUDA error. Fix/check: wait on the phase-tracked barrier for the exact stage and issue the async-proxy fence before consuming.
+- **Box size outside TMA limits or smem capacity** — an oversized box makes `cuTensorMapEncodeTiled` fail host-side, and launching with that failed descriptor leads to cudaErrorIllegalAddress (700); a tile larger than the allocated shared buffer lets TMA write past it with the same symptom. Fix/check: validate per-dimension box limits and compare tile bytes against the actual (dynamic) shared memory allocation.
 
 ## References
 

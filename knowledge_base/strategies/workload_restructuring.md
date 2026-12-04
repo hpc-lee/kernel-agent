@@ -1,9 +1,9 @@
 # workload_restructuring
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory latency (poor access patterns)
-- Expected gain: high (2x-10x for kernels with poor memory access patterns)
 
 ## Principle
 
@@ -135,6 +135,15 @@ for (int i = 0; i < M; i++)
 - Optimizing access patterns for 3D and higher-dimensional data is more complex and needs
   careful analysis
 - Use the `__restrict__` qualifier to help the compiler optimize the memory accesses
+
+## Runtime Pitfalls
+
+- **Layout mismatch between host and kernel** — converting to SoA on the device while the host still fills or reads an AoS buffer makes the kernel interpret fields as unrelated arrays and usually faults with cudaErrorIllegalAddress (700). Fix/check: convert at a single boundary and keep matching SoA field counts and sizes on both sides.
+- **Missing field allocation in SoA** — one field array left unallocated or sized for the wrong element count is dereferenced in the kernel and raises cudaErrorIllegalAddress (700). Fix/check: check every `cudaMalloc` return and allocate all field arrays from the same element count.
+- **Transpose grid rounded down** — launching `M/TILE` by `N/TILE` blocks ignores the remainder, so the last rows and columns are never written and the output is silently incomplete. Fix/check: use ceiling division for the grid and keep the per-element bounds guards.
+- **Unpadded transpose tile** — a `tile[TILE][TILE]` shared buffer makes the strided write-back hit the same banks, and the transpose runs far below expected bandwidth with no error. Fix/check: pad the leading dimension by one element and confirm bank-conflict metrics in NCU.
+- **Loop swap that breaks coalescing** — swapping loops so the inner loop is sequential per thread makes consecutive threads stride by a row, so warp accesses remain uncoalesced and performance does not improve. Fix/check: judge coalescing by the addresses of consecutive lanes, not by consecutive iterations of one thread.
+- **Dynamic shared tile above the default limit** — a large padded tile requested as dynamic shared memory beyond the default per-block limit fails the launch with cudaErrorInvalidValue (1). Fix/check: opt in with `cudaFuncSetAttribute(cudaFuncAttributeMaxDynamicSharedMemorySize, ...)` and size the launch against the device maximum.
 
 ## References
 

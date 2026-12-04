@@ -1,9 +1,9 @@
 # shared_memory_tiling
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (data reused, repeated global reads)
-- Expected gain: high (typically 2x-10x for kernels with data reuse, depending on the reuse factor)
 
 ## Principle
 
@@ -138,6 +138,14 @@ __global__ void matmul_tiled(float* C, const float* A, const float* B,
   copies, overlapping load latency with compute for further gains
 - **Read-only data optimization**: read-only tile data can be loaded via texture/read-only
   cache to improve hit rates
+
+## Runtime Pitfalls
+
+- **Barrier inside a bounds check deadlocks** — placing `__syncthreads()` inside `if (row < M && col < N)` makes edge threads skip the barrier while the rest wait, hanging the kernel (cudaErrorLaunchTimeout (702) or an indefinite hang). Fix/check: keep barriers outside all data-dependent conditionals so every thread in the block reaches them.
+- **Stale shared data on partial tiles** — when K is not a multiple of TILE_SIZE the last iteration loads only part of sA/sB; without an else zero-fill the remaining entries retain the previous tile's values and the result is wrong. Fix/check: zero-fill out-of-range elements on every iteration or guard the compute loop.
+- **Bank conflicts on the column access** — `sB[k][tx]` with TILE_SIZE a multiple of 32 maps all warp lanes to the same bank, serializing shared loads and collapsing throughput while the kernel stays correct. Fix/check: pad the leading dimension or swizzle, and verify bank-conflict counters.
+- **Tile growth breaks the launch** — increasing TILE_SIZE enlarges blockDim to TILE_SIZE x TILE_SIZE, so a 64x64 tile requests more threads than the device allows and the launch returns cudaErrorInvalidConfiguration (9); oversized static tiles also exceed the per-block smem limit at compile time, and dynamic ones fail with cudaErrorInvalidValue (1). Fix/check: decouple tile size from block size and clamp blockDim against the device limit.
+- **Out-of-range reads on non-multiple dimensions** — removing the `a_col < K` / `b_row < K` guards lets the tile loader read past A or B, raising cudaErrorIllegalAddress (700) (sticky, poisoning the context). Fix/check: keep the guards or pad the allocations; run compute-sanitizer.
 
 ## References
 

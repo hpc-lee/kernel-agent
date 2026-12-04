@@ -1,9 +1,9 @@
 # instruction_level_parallelism
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all (all architectures benefit; deeper-pipelined architectures benefit more)
 - Bottleneck type: compute throughput / latency (a single dependency chain cannot fill the pipeline slots)
-- Expected gain: medium (typically 1.2x-2x; 3x+ in extreme dependency-chain scenarios)
 
 ## Principle
 
@@ -92,6 +92,15 @@ __device__ void warp_gemm_ilp(...) {
 - The compiler already performs some ILP optimization at `-O3`, but is conservative with code that has side effects or pointer aliasing; explicit unrolling is more reliably beneficial
 - When using `#pragma unroll`, watch loop boundary alignment; handle the residual tail loop separately
 - ILP vs. occupancy is a trade-off: if more ILP causes register spilling and lower occupancy, the net effect may be negative; confirm with actual NCU profiling
+
+## Runtime Pitfalls
+
+- **Unrolled loop without a scalar tail** — when `n` is not a multiple of the unroll factor, the remaining elements are never accumulated and the dot product is silently wrong. Fix/check: keep the residual loop after the unrolled body and test lengths one below and one above each multiple.
+- **Partial sums not all combined** — returning only the first accumulator or folding the tail into a different variable loses part of the result with no CUDA error. Fix/check: combine every accumulator in the final expression and verify against a small hand-computed case.
+- **Split accumulators change the summation order** — the multi-way reduction differs in the low bits from the serial version, so bitwise tests fail and ill-conditioned sums drift beyond tolerance. Fix/check: use tolerance-based comparisons and pin a deterministic reduction order when reproducibility matters.
+- **Multi-way strided access guarded by a single bound** — a loop guarded only by `i < N` while the body touches `i + k * blockDim` writes past the array on the final group and raises `cudaErrorIllegalAddress` (700). Fix/check: check every lane's index or process a group base that is fully in range with per-lane predicates.
+- **`volatile` used to stop the compiler re-merging accumulators** — each update becomes a local-memory load and store, which removes the ILP the transformation was meant to add and can make the kernel slower than the scalar version. Fix/check: keep accumulators in separate named variables with `#pragma unroll` and inspect SASS for independent FFMAs.
+- **Unroll factor beyond the register budget** — more independent loads and partial sums raise live registers until the compiler spills, so the ILP gain is offset by local-memory traffic. Fix/check: compare register counts and local-memory bytes with `-Xptxas=-v`, and reduce the unroll factor until spilling stops.
 
 ## References
 

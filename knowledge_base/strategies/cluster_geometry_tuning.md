@@ -1,9 +1,9 @@
 # cluster_geometry_tuning
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90+ (Thread Block Clusters)
 - Bottleneck type: parallelism / data locality
-- Expected gain: medium (10%-50%)
 
 ## Principle
 
@@ -120,6 +120,15 @@ void launch_with_cluster(void* kernel, void** args,
 - Under MIG configurations the maximum cluster size may be smaller than on the native hardware;
   query at runtime
 - Different algorithms have different sensitivity to the cluster shape; benchmark to verify
+
+## Runtime Pitfalls
+
+- **Grid not divisible by the cluster shape** — a grid extent that is not a multiple of clusterDim makes cudaLaunchKernelEx fail with cudaErrorInvalidValue (1). Fix/check: round the grid up to a multiple of the cluster dimensions and mask excess blocks in the kernel.
+- **Cluster barrier skipped by unequal blocks** — boundary blocks that return early before cluster.sync() leave the rest waiting forever; the kernel hangs (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: every block in the cluster must reach every cluster barrier; guard only the work.
+- **DSMEM rank/pointer misuse** — mapping a shared pointer with a rank outside the cluster, or reading a peer's shared memory before cluster.sync(), yields stale data or an invalid access (cudaErrorIllegalAddress (700)). Fix/check: validate rank < cluster size and place the barrier between remote write and remote read.
+- **Cluster attribute not applied at launch** — launching with plain <<<>>> (or without cudaLaunchAttributeClusterDimension) runs ordinary blocks, so cluster-rank/size assumptions are invalid and results are wrong. Fix/check: launch through cudaLaunchKernelEx with the attribute set and assert the observed cluster rank/size.
+- **Cluster too large for the device or MIG slice** — the chosen shape exceeds the portable size or the slice limit, so the launch is rejected rather than degraded. Fix/check: query cudaOccupancyMaxPotentialClusterSize at runtime and clamp the shape to it.
+- **Large cluster reduces resident clusters** — a cluster occupying most of a GPC leaves too few concurrent clusters, so latency hiding drops and the tuned kernel is slower. Fix/check: compare active-cluster metrics and elapsed time across smaller shapes instead of assuming maximal DSMEM reuse wins.
 
 ## References
 

@@ -1,9 +1,9 @@
 # setmaxnreg_register_reallocation
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90a+ (H100/H200/B100/B200)
 - Bottleneck type: occupancy / register resources (warp specialization scenarios)
-- Expected gain: high (up to 1.5x-2x in warp-specialized producer/consumer designs)
 
 ## Principle
 
@@ -97,6 +97,15 @@ __global__ void specialized_kernel(...) {
   maximum register count
 - Prefer using it through libraries such as CUTLASS / cuBLAS; hand-written usage is complex
   and error-prone
+
+## Runtime Pitfalls
+
+- **Consumer blocks forever on .inc** — if the producer warpgroup never executes `setmaxnreg.dec` (early return, wrong branch, missing release), the consumer's `.inc` waits for registers that never free and the kernel hangs, surfacing as cudaErrorLaunchTimeout (702) on GPUs with a watchdog. Fix/check: guarantee every producer warpgroup reaches `.dec` and that inc <= the released amount.
+- **Divergent setmaxnreg inside a warpgroup** — executing the instruction under a condition that is not uniform across the warpgroup violates the `.aligned`/`.sync` contract and leaves register state undefined, showing up as garbage output or cudaErrorIllegalAddress (700). Fix/check: guard at warpgroup granularity (threadIdx range), never inside a data-dependent branch.
+- **Uninitialized registers from .inc** — code assumes registers acquired by `.inc` are zero or retain prior values, but their contents are undefined, so accumulators start from garbage and emit NaN or wrong results. Fix/check: explicitly initialize every accumulator and temporary after the `.inc`.
+- **Missing initial register ceiling** — without `-maxrregcount` or `__launch_bounds__` establishing the kernel's per-thread maximum, an `.inc` request above the initial allocation cannot be satisfied and behavior is undefined (hang or corrupted registers). Fix/check: compile with an explicit max register count and keep inc values within it.
+- **Instruction unsupported on the target** — `setmaxnreg` exists only on sm_90a and newer `-a` targets, so building for sm_90/sm_80 fails in ptxas and a binary carrying only the `-a` image fails to launch on other devices. Fix/check: build with `-arch=sm_90a`, ship a fallback path, and verify the device compute capability at runtime.
+- **Back-to-back setmaxnreg without a warpgroup sync** — issuing a second `setmaxnreg` before the warpgroup synchronizes after the first is undefined and can yield wrong register counts, corrupting live values. Fix/check: place a warpgroup barrier between consecutive `setmaxnreg` operations.
 
 ## References
 

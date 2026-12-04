@@ -1,9 +1,9 @@
 # mma_sync_instructions
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set)
 - Bottleneck type: compute throughput (Tensor Core operations need fine-grained control to maximize utilization)
-- Expected gain: high (4x-16x over scalar FMA; an extra 10%-30% over the wmma API through finer control)
 
 ## Principle
 
@@ -147,6 +147,15 @@ __device__ void mma_sync_m16n8k16_f16(
 - The row/col-major layout of the A/B matrices must match the instruction suffix (`.row.col` etc.)
 - Prefer the CUTLASS / CuTe TiledMMA wrapper to generate `mma.sync` code,
   avoiding the error-prone hand-written fragment layouts
+
+## Runtime Pitfalls
+
+- **Fragment layout mismatch** — Loading A, B, or D elements in an order that does not match the PTX fragment table for the chosen shape produces completely wrong products with no error; the kernel runs and returns garbage. Fix/check: validate one warp tile against a small reference GEMM, or let a CuTe TiledMMA generate the layout.
+- **Divergent `mma.sync`** — Placing the instruction under a lane-varying condition, inside a thread-varying loop, or in a partially populated warp violates the warp-collective contract and yields undefined results or a hang. Fix/check: ensure all 32 lanes reach every `mma.sync` and launch with blockDim a multiple of 32.
+- **Misaligned 32-bit fragment loads** — The half2 load pattern reinterprets a `half*` shared address as `uint32_t`; an odd half offset makes the address only 2-byte aligned and the load raises cudaErrorMisalignedAddress (716). Fix/check: align the tile base to 4 or 16 bytes and keep fragment strides even in halves.
+- **Shape not available on the target** — Emitting `m16n8k16` or FP8 `m16n8k32` PTX for a device below the required sm version fails at assembly, and a fatbin without a matching image fails to launch on that device (cudaErrorInvalidDeviceFunction (98) for function-pointer launches). Fix/check: guard with `__CUDA_ARCH__` and ship a fallback kernel for older architectures.
+- **Partial-warp launch** — A block size that is not a multiple of 32 leaves the last warp with fewer active lanes, so the collective `mma.sync` executes with an incomplete warp and undefined fragment data. Fix/check: round blockDim.x up to a multiple of 32 and mask the tail work instead of shrinking the warp.
+- **Out-of-bounds edge fragments** — When K or the tile dimension is not a multiple of the instruction shape, the final fragment load reads past the shared tile or global buffer, returning garbage or raising cudaErrorIllegalAddress (700). Fix/check: zero-pad the tile to the shape multiple or predicate the fragment load.
 
 ## References
 

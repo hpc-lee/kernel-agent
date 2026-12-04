@@ -1,9 +1,9 @@
 # mbarrier_pipeline_synchronization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (Ampere and newer)
 - Bottleneck type: memory latency / synchronization overhead
-- Expected gain: medium (compared with whole-block `__syncthreads` pipeline synchronization, typically 1.1x-1.5x)
 
 ## Principle
 
@@ -181,6 +181,15 @@ __device__ void consumer_phase(int expected_parity) {
   between pipeline stages.
 - **Performance tuning**: the number of stages (pipeline depth) must be tuned against the
   compute/load ratio. Too few stages under-hide latency; too many stages consume too much shared memory.
+
+## Runtime Pitfalls
+
+- **Mismatched expected arrival count** — If the count passed to `mbarrier.init` does not match the number of `arrive` operations (for example the set of loading threads changes), the phase either never completes and the consumer spins until cudaErrorLaunchTimeout (702), or completes early and the consumer reads a partial tile. Fix/check: derive the count from the actual participating threads and keep it constant across stages.
+- **Barrier used before initialization is visible** — Initializing the mbarrier in one thread without a following `__syncthreads()` (or `fence.mbarrier_init`) lets other warps arrive or wait on an uninitialized barrier, causing lost arrivals, stalls, or undefined behavior. Fix/check: initialize once, then issue `__syncthreads()` before any arrive or wait.
+- **Wrong phase parity tracking** — Reusing a stage without flipping the expected parity (or flipping it per loop iteration rather than per completed phase) makes `try_wait.parity` pass on stale data or block one phase too long, giving silent wrong results or a stall. Fix/check: keep one phase bit per stage and toggle it exactly once per completed wait.
+- **Producer overwrites a stage still being consumed** — Issuing the next `cp.async` into a buffer before the consumer releases it races the load against the compute and produces nondeterministic tiles. Fix/check: release the consumer token only after all reads of that stage finish, and acquire producer-side before issuing the copy.
+- **Commit before all copies are issued** — Calling `producer_commit()` before the last `cp.async` for a stage lets the mbarrier signal completion while part of the tile is still in flight, so compute runs on partial data. Fix/check: issue every copy for the stage, then commit exactly once.
+- **mbarrier PTX on a pre-sm_80 target** — `mbarrier.*` and `cp.async` PTX do not assemble for older architectures, and a binary without an sm_80 image fails to launch on an older device (cudaErrorInvalidDeviceFunction (98) when launched through a function pointer). Fix/check: guard with `__CUDA_ARCH__ >= 800` and provide a `__syncthreads()` fallback path.
 
 ## References
 

@@ -1,9 +1,9 @@
 # reduce_synchronization_frequency
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: synchronization overhead / latency (__syncthreads hotspots)
-- Expected gain: medium (typically 10%-30% after reducing the sync count; higher in hot loops)
 
 ## Principle
 
@@ -110,6 +110,15 @@ for (int i = 0; i < N; i++) {
 - Weigh the gain from fewer barriers against the shared memory and register pressure from larger tiles
 - Overly large k-tiles can exhaust shared memory and hurt performance instead
 - Using `__syncthreads()` inside divergent branches is dangerous (all threads must reach the same synchronization point); make sure the reduced-sync version does not introduce new branch-differentiated barriers
+
+## Runtime Pitfalls
+
+- **Enlarged tile without a matching load loop** — Doubling BK but still writing only one column per thread leaves most of the tile uninitialized, and the wider compute loop accumulates garbage or NaN. Fix/check: load the full tile with a strided loop over BK_LARGE and confirm every element is written before the barrier.
+- **Barrier removed across a true dependency** — Hoisting `__syncthreads()` out of the loop when iteration i+1 writes the tile iteration i still reads creates a data race and nondeterministic wrong output. Fix/check: prove the iterations are independent or double-buffer, and verify with compute-sanitizer racecheck.
+- **Larger k-tile exceeds shared memory** — Scaling the A and B tiles can pass the default static limit (compile error) or the default dynamic limit, failing at launch with cudaErrorInvalidValue (1). Fix/check: recompute the footprint, shrink the tile, or opt in with `cudaFuncAttributeMaxDynamicSharedMemorySize`.
+- **Partial k-tile boundary** — When K is not a multiple of the enlarged BK, the last iteration loads past the end of A or B (cudaErrorIllegalAddress (700)) or computes on uninitialized tile columns. Fix/check: guard the load with the matrix extent or pad K to the tile multiple.
+- **Occupancy lost to the bigger tile** — The reduced barrier count is offset by fewer resident blocks from the enlarged shared-memory footprint, so the kernel runs slower with no error. Fix/check: compare achieved occupancy and runtime against the many-sync version before keeping the change.
+- **Barrier left inside a divergent region** — Merging stages can move a `__syncthreads()` under an `if` whose condition varies across the block; threads that skip it never arrive and the block deadlocks. Fix/check: keep every barrier in uniform control flow and audit the reduced-sync version for thread-dependent conditions.
 
 ## References
 

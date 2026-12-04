@@ -1,9 +1,9 @@
 # transfer_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: PCIe transfer bandwidth / transfer overhead
-- Expected gain: high (1.5x-3x in PCIe-bound scenarios; order-of-magnitude gains after merging small transfers)
 
 ## Principle
 
@@ -118,6 +118,15 @@ void optimized_transfer(int batch_count, int batch_size) {
 - Overlapping transfers and compute requires: pinned memory + asynchronous APIs + multiple streams + hardware that supports concurrency
 - The default stream (NULL stream) has implicit synchronization with other streams; do not issue async transfers on the default stream
 - Mind the end-to-end data volume: transfer optimization cannot replace algorithmic reductions of the transfer volume (do not transfer what you do not have to)
+
+## Runtime Pitfalls
+
+- **Async copy over pageable memory** — `cudaMemcpyAsync` from a plain `malloc` buffer silently degrades to a synchronous copy, so streams never overlap and the timeline stays serialized with no error. Fix/check: allocate with `cudaMallocHost` and confirm pinning before measuring overlap.
+- **Host read before the async copy finishes** — touching `h_out` before `cudaStreamSynchronize` or an event wait returns stale or partially copied data and can later surface as cudaErrorInvalidValue (1). Fix/check: synchronize the copy's stream (or wait on its event) before reading the host buffer.
+- **Default-stream serialization** — issuing copies on the NULL stream while kernels run on other streams triggers implicit synchronization and kills overlap; performance regresses silently. Fix/check: create streams with `cudaStreamNonBlocking` and enqueue both copies and kernels on those streams.
+- **Pinned-memory allocation failure** — `cudaMallocHost` for large merged buffers exhausts the pinned pool and returns cudaErrorMemoryAllocation (2), leaving null pointers that fault later. Fix/check: check every allocation, keep pinned buffers small, and free them as soon as the transfer completes.
+- **Wrong copy direction** — passing `cudaMemcpyHostToDevice` for a host-bound or device-to-device transfer returns cudaErrorInvalidMemcpyDirection (21) and leaves the destination unchanged. Fix/check: derive the direction from the pointer locations and inspect every copy's return code.
+- **Freeing pinned memory with a transfer in flight** — `cudaFreeHost` before the asynchronous copy completes invalidates the DMA buffer and produces cudaErrorIllegalAddress (700) or corrupted results. Fix/check: synchronize the stream before freeing.
 
 ## References
 

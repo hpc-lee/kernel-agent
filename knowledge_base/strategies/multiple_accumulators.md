@@ -1,9 +1,9 @@
 # multiple_accumulators
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: instruction latency / serial dependency chain (a single accumulator yields low throughput)
-- Expected gain: medium (commonly 20%-50% on compute-intensive kernels)
 
 ## Principle
 
@@ -121,6 +121,15 @@ __device__ void gemm_micro_kernel(float* C, const float* A, const float* B,
 - `#pragma unroll` matters: without unrolling, the compiler may fail to schedule multiple accumulators as parallel instructions
 - Floating-point addition is not associative; multiple accumulators can differ from a single one by a tiny amount (usually negligible)
 - Integer computations benefit too (INT32 add/mul, bitwise ops): anywhere a serial dependency chain exists
+
+## Runtime Pitfalls
+
+- **Forgetting to merge all accumulators** — Writing back or reducing only `sum0` while `sum1` through `sum3` still hold valid partial sums silently undercounts the result with no runtime error. Fix/check: merge every accumulator into the final value and unit-test the merge against a single-accumulator reference.
+- **Missing tail iteration** — The loop guard `i + 3*stride < N` stops before the last elements, and without the remainder loop those inputs are never accumulated. Fix/check: add a scalar tail loop from the stopping index to N and test sizes not divisible by the stride multiple.
+- **Accumulator array pushed to local memory** — Indexing `acc[i][j]` with runtime loop variables prevents the compiler from keeping the tile in registers, so the array lives in local memory and each FMA becomes a load/store pair. Fix/check: fully unroll both loops so indices are compile-time constants and confirm zero local memory in `-Xptxas=-v`.
+- **Register pressure from extra accumulators** — Splitting into many accumulators plus a large unroll factor can cross the register budget, cutting occupancy or spilling values so the kernel is slower than the single-accumulator version. Fix/check: compare register counts and occupancy with `-Xptxas=-v` before and after the change.
+- **Numerical drift from a different summation order** — Merging several partial sums changes the floating-point addition order, so results differ from the reference in the last bits and exact comparisons fail. Fix/check: use tolerance-based validation or a deterministic tree merge when bitwise reproducibility matters.
+- **No ILP gain without unrolling** — Multiple accumulators in a loop the compiler does not unroll remain serialized across iterations, so throughput does not improve and the extra registers buy nothing. Fix/check: pair the split with `#pragma unroll` and verify the SASS interleaves the independent FFMA chains.
 
 ## References
 

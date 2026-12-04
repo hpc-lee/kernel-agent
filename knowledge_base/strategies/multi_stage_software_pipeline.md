@@ -1,9 +1,9 @@
 # multi_stage_software_pipeline
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software
 - Bottleneck type: memory latency / insufficient compute-load overlap (loads and compute are serial; pipeline depth too shallow)
-- Expected gain: high (1.3x-2x for GEMM/convolution-class kernels; larger gains when memory latency is high)
 
 ## Principle
 
@@ -71,6 +71,18 @@ controlled precisely.
 #define BLOCK_K 32
 #define STAGES 3
 
+// Cooperative 16-byte cp.async copy of a [ROWS][COLS] tile with leading dimension LD.
+template <typename T, int ROWS, int COLS>
+__device__ __forceinline__ void cp_async_tile(T* dst, const T* src, int ld) {
+    constexpr int VEC = 16 / sizeof(T);
+    for (int r = 0; r < ROWS; ++r) {
+        for (int c = threadIdx.x * VEC; c < COLS; c += blockDim.x * VEC) {
+            __pipeline_memcpy_async(dst + r * COLS + c, src + r * ld + c,
+                                    sizeof(T) * VEC);
+        }
+    }
+}
+
 __global__ void multistage_pipelined_gemm(
     const half* __restrict__ A,
     const half* __restrict__ B,
@@ -83,18 +95,11 @@ __global__ void multistage_pipelined_gemm(
     // === Prologue: preload the first STAGES tiles ===
     #pragma unroll
     for (int s = 0; s < STAGES && s * BLOCK_K < K; s++) {
-        // Asynchronously load A tile s into sA[s]
-        __pipeline_memcpy_async(
-            &sA[s][0][0],
-            &A[(s * BLOCK_K) * M + blockIdx.y * BLOCK_M],  // sketch address
-            sizeof(half) * BLOCK_M * BLOCK_K
-        );
-        // Asynchronously load B tile s into sB[s]
-        __pipeline_memcpy_async(
-            &sB[s][0][0],
-            &B[(s * BLOCK_K) * N + blockIdx.x * BLOCK_N],  // sketch address
-            sizeof(half) * BLOCK_K * BLOCK_N
-        );
+        // Each thread issues its own aligned 16-byte chunks.
+        cp_async_tile<half, BLOCK_K, BLOCK_M>(
+            &sA[s][0][0], A + (s * BLOCK_K) * M + blockIdx.y * BLOCK_M, M);
+        cp_async_tile<half, BLOCK_K, BLOCK_N>(
+            &sB[s][0][0], B + (s * BLOCK_K) * N + blockIdx.x * BLOCK_N, N);
         __pipeline_commit();
     }
 
@@ -104,7 +109,7 @@ __global__ void multistage_pipelined_gemm(
     for (int k = 0; k < k_tiles; k++) {
         // Wait until the current stage's data is ready
         // (groups earlier than the last STAGES-1 commits have completed)
-        __pipeline_wait_prior(STAGES - 1);
+        __pipeline_wait_prior(STAGES - 2);  // tile k is the oldest in flight
         __syncthreads();  // make the shared memory data visible to all threads in the block
 
         int cur_stage = k % STAGES;
@@ -118,16 +123,12 @@ __global__ void multistage_pipelined_gemm(
         int next_k = k + STAGES;
         if (next_k < k_tiles) {
             int next_stage = next_k % STAGES;
-            __pipeline_memcpy_async(
+            cp_async_tile<half, BLOCK_K, BLOCK_M>(
                 &sA[next_stage][0][0],
-                &A[(next_k * BLOCK_K) * M + blockIdx.y * BLOCK_M],
-                sizeof(half) * BLOCK_M * BLOCK_K
-            );
-            __pipeline_memcpy_async(
+                A + (next_k * BLOCK_K) * M + blockIdx.y * BLOCK_M, M);
+            cp_async_tile<half, BLOCK_K, BLOCK_N>(
                 &sB[next_stage][0][0],
-                &B[(next_k * BLOCK_K) * N + blockIdx.x * BLOCK_N],
-                sizeof(half) * BLOCK_K * BLOCK_N
-            );
+                B + (next_k * BLOCK_K) * N + blockIdx.x * BLOCK_N, N);
         }
         // Always commit: keeps exactly STAGES groups in flight, so the wait at the
         // top of the next iteration always blocks until the current tile is ready,
@@ -159,6 +160,15 @@ __global__ void multistage_pipelined_gemm(
   the multidimensional tile
 - Producer-consumer patterns (warp specialization) can be seen as a warp-level division-of-labor
   variant of pipelining; the latency-hiding idea is the same
+
+## Runtime Pitfalls
+
+- **Partial K/M/N tiles read out of bounds** — The pipeline issues full block-sized copies from `blockIdx`-derived offsets without checking matrix extents, so the last tile of a non-multiple dimension reads past the tensor and raises cudaErrorIllegalAddress (700). Fix/check: predicate the copy on the real extents or pad the allocations to the block multiples.
+- **Skipped commit in the drain phase** — Committing only when a next tile exists reduces the in-flight group count, so `__pipeline_wait_prior(STAGES - 1)` no longer blocks for the final tiles and they are computed while still in flight. Fix/check: always call `__pipeline_commit()` once per iteration, even for an empty group.
+- **Wait without block-wide visibility** — `__pipeline_wait_prior` orders only the issuing thread's copies; without a following `__syncthreads()`, other warps can start computing on a tile whose copies have not completed. Fix/check: keep the wait-then-`__syncthreads()` pair at the top of every main-loop iteration.
+- **Whole-tile copy per thread** — Issuing `__pipeline_memcpy_async` with the full A and B tile sizes from every thread duplicates the copies and exceeds the per-instruction size limit, forcing a synchronous fallback that provides no overlap. Fix/check: split each tile into aligned chunks, assign one per thread, and verify LDGSTS in SASS.
+- **Stage buffers exceed shared memory** — `STAGES` copies of both A and B tiles can pass the default static limit (compile error) or the default dynamic limit, failing at launch with cudaErrorInvalidValue (1). Fix/check: compute the exact footprint, reduce STAGES or tile size, or opt in with `cudaFuncAttributeMaxDynamicSharedMemorySize`.
+- **cp.async alignment fallback** — An odd leading dimension or a row start that is not aligned to the copy size makes the bulk copy ineligible for `cp.async`, so `memcpy_async` silently uses a software copy and the overlap disappears. Fix/check: keep the K stride and tile offsets multiples of the copy size and inspect the generated SASS.
 
 ## References
 

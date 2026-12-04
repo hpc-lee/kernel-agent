@@ -1,9 +1,9 @@
 # warp_level_primitives
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_50+ (warp shuffle supported since sm_50; the `*_sync` variants must be used on sm_70+)
 - Bottleneck type: warp divergence / shared memory latency / reduction performance
-- Expected gain: high (usually 2x-5x over shared-memory-based warp-level operations)
 
 ## Principle
 
@@ -207,6 +207,14 @@ __global__ void early_exit_kernel(const float* data, int N, float threshold) {
   is more type-safe
 - **Performance**: shuffle instructions have a latency of a few cycles, far less than a shared
   memory read/write (~20 cycles plus bank-conflict risk)
+
+## Runtime Pitfalls
+
+- **Full mask in a partial warp** — calling `__shfl_down_sync(0xffffffff, ...)` when earlier `if (i < N)` guards left lanes inactive is undefined; the kernel can hang or fold garbage into the reduction. Fix/check: build the mask from `__activemask()`/`__ballot_sync` and ensure every lane in it reaches the same instruction.
+- **Shuffling from an inactive source lane** — with a `width` smaller than the warp, reading a lane that is not participating returns an undefined value and silently corrupts the scan or reduction. Fix/check: match `width` and mask to the active sub-group.
+- **Using the lane-0 result everywhere** — after a `__shfl_down_sync` tree only lane 0 holds the total, so letting other lanes store or reuse the value yields wrong output. Fix/check: broadcast with `__shfl_sync(mask, val, 0)` before other lanes consume it.
+- **Illegal shuffle width** — a non-power-of-two `width` is undefined in the shuffle implementation and produces a wrong lane mapping rather than a launch error. Fix/check: restrict `width` to a power of two no greater than the warp size.
+- **Early returns across a `_sync` call** — a warp vote or shuffle placed while some lanes of the mask have already returned causes a hang or cudaErrorLaunchTimeout (702). Fix/check: restructure so all lanes named in the mask execute the primitive together.
 
 ## References
 

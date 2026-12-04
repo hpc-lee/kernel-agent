@@ -1,9 +1,9 @@
 # wgmma_async
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)
 - Bottleneck type: compute throughput (warp-level MMA cannot saturate the Tensor Cores, or MMA latency blocks instruction issue)
-- Expected gain: high (1.5x-3x on H100 GEMM vs. sm_80 warp-level MMA)
 
 ## Principle
 
@@ -151,6 +151,15 @@ __device__ void wgmma_pipeline() {
   m64n256k16.f32 holds N/2 = 128 FP32 registers per thread, counting 128 threads per warpgroup),
   which can hurt occupancy
 - Use CUTLASS 3.x's Gmma kernels as a reference instead of hand-writing wgmma
+
+## Runtime Pitfalls
+
+- **Wrong architecture target** — building the wgmma path for `sm_90` instead of `sm_90a` fails at compile time; loading an sm_90a-only cubin on a non-`a` device fails the launch with cudaErrorNoDevice (100). Fix/check: compile with `-arch=sm_90a` and dispatch by runtime capability.
+- **Misaligned warpgroup** — a block size that is not a multiple of the warpgroup size, or warps whose warp-rank does not start at a multiple of four, make `wgmma.sync.aligned` execute with a partial warpgroup and hang or abort with cudaErrorLaunchFailure (719). Fix/check: keep 128/256-thread blocks and derive warpgroup membership from linear warp-rank.
+- **Missing async-proxy fence** — writing shared memory and immediately issuing wgmma without `wgmma.fence` lets the async proxy read stale operands, producing silently wrong accumulators. Fix/check: fence after the shared-memory writes and before the first wgmma of the group.
+- **Consuming before `wait_group`** — reading the accumulator registers or overwriting the operand buffer before `wgmma.wait_group` guarantees completion races the async MMA and corrupts results. Fix/check: insert `wait_group N` before any dependent read or buffer reuse, with N sized to the pipeline depth.
+- **Malformed shared-memory descriptor** — a hand-built descriptor with the wrong stride, swizzle, or leading dimension makes wgmma read the wrong addresses, yielding wrong results or cudaErrorIllegalAddress (700). Fix/check: build descriptors with CuTe's `make_smem_desc` or the CUTLASS helpers and validate against a small reference MMA.
+- **Accumulator register overflow** — a large `m64n256` accumulator holds many FP32 registers per thread; when the requested register count cannot be met the launch fails with cudaErrorLaunchOutOfResources (701) or the kernel spills heavily. Fix/check: size the N tile to the register budget and check `-Xptxas -v`.
 
 ## References
 

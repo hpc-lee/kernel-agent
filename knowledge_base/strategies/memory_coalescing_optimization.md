@@ -1,9 +1,9 @@
 # memory_coalescing_optimization
 
 ## Overview
+<!-- TODO: risk profile stats pending from user -->
 - Target architecture: all
 - Bottleneck type: memory bandwidth (inefficient global memory access)
-- Expected gain: high (2x-10x after fixing uncoalesced access, depending on how bad the initial pattern is)
 
 ## Principle
 
@@ -117,6 +117,15 @@ __global__ void strided_via_smem(float* out, const float* in,
   in by a fully coalesced request may waste bandwidth; judge based on the access pattern
 - **Indirect indexing (gather)**: for fully random index access, coalescing optimization helps
   little; consider sorting/bucketing or using a sorted index array instead
+
+## Runtime Pitfalls
+
+- **Missing barrier after the smem transpose load** — The shared-memory intermediary writes `tile[ty][tx]` and then reads `tile[tx][ty]`; dropping the `__syncthreads()` between them lets warps read slots other warps have not written, giving nondeterministic output. Fix/check: keep the barrier between the coalesced load and the strided read, and verify with compute-sanitizer racecheck.
+- **Uninitialized smem for out-of-range tile elements** — When the bounds guard skips a `tile` write, that slot holds garbage that the transposed read consumes for valid output elements. Fix/check: zero-fill the tile before the load or predicate the read with the same bounds.
+- **Bank conflicts after the layout change** — Removing the `+1` padding (or swizzle) makes the column-wise read hit one bank for all threads in a row, so the kernel slows down with no error. Fix/check: keep the padding or swizzle and confirm with NCU's shared-memory bank-conflict counters.
+- **Misaligned vectorized load** — Switching to `float4` loads through a pointer offset that is not 16-byte aligned (an offset base or a packed AoS field) raises cudaErrorMisalignedAddress (716) at the first access. Fix/check: align the base to 16 bytes and keep the thread index times the vector width a multiple of the alignment.
+- **Permutation error from loop interchange** — Swapping the row and column index to get coalescing without swapping them consistently in the store writes results to the wrong elements, or past the array (cudaErrorIllegalAddress (700)). Fix/check: verify the read and write index maps form a consistent bijection and test against a small reference matrix.
+- **Reinterpreting an AoS buffer as SoA** — Pointing the rewritten kernel at separate field arrays while the host still allocates one interleaved struct array makes each load read adjacent fields as a different array, producing garbage and likely reading past the allocation. Fix/check: convert the layout on the host and keep the element type and stride in one shared declaration.
 
 ## References
 
