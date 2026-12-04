@@ -255,63 +255,69 @@ launch 与 kernel 各自有对应的瓶颈类别，均来自知识库。瓶颈�
 - 当前不做 resume：每次运行清空该算子的 output 目录，从 initialize 重新开始。
 - 代码里只保留当前流程实际使用的函数和模块；删除无生产调用方的死代码。
 
-## 九、实现状态
+## 九、实现状态（V2）
 
-已完成：
+已完成（Phase 1–5）：
 
-- 共享编译/GPU 服务、源码上传、二进制执行、健康检查；
-- 初始化只做编译 + 验证，修复成功回写 `init.cu`；初始化不做 NCU；
-- 步首轻量 NCU duration + 20% launcher/kernel 路由；
-- kernel 路线对 top-1 kernel 做详细 NCU；
-- 两类瓶颈 prompt、策略选择 prompt、生成 prompt、修复 prompt 分阶段构造；
-- 瓶颈菜单按 `route` 与 `diagnosis_method` 从 JSON 渲染：launcher 只给
-  launcher 类别，kernel 给其余类别，并按 code / code+ncu / ncu 分组；
-- 策略菜单包含跨瓶颈通用策略；组合成员统一 `->`；
-- step 与 retry 独立计数，日志输出 `step N, retry X/10`；
-- 错误提取器 `utils/error_report.py` 按 numerics / runtime / compile 截取；
-- 策略文档按 selection / generation 两段注入；
-- LLM 提案落盘到算子目录下的 `proposals/`；
-- lint（nvcc 语法）→ 编译 → 执行 → 精度验证；失败修复 10 次；
-- 提交判据只用 e2e 几何加速比 > 1.02，无 cycles 判据；
-- 删除 resume、旧的 cycles 逻辑、路径式编译、本地服务启动、GPU 枚举等旧代码。
+- 执行层：evaluator、七类 Failure、错误报告、5d 修复指引、16 次稳定性压测；
+  稳定性片段默认执行 1 次，`KB_STABILITY_STRESS=1` 时执行 16 次；
+- 知识/prompt 层：`KnowledgeBase` 启动时严格加载 JSON/markdown；策略 8 段、
+  组合 5 段切片；cheating/pitfall matcher；5 个 prompt builder +
+  `InjectionPolicy`；SOL + 30 指标 + NCU ADVICE；
+- 编排层：measure/route、两阶段诊断/选型、生成、10 次修复循环、
+  `KernelAgent` initialize/run/commit、artifacts；
+- NCU：probe/detail 均带 `--target-processes all`；`<unnamed>::` / `void` /
+  模板名清洗后用于 `-k`；probe/detail 失败抛 `NcuError`（含完整
+  stdout/stderr），不再降级 code-only；日志记录指标行数与 ADVICE；
+- 单 shape 边界：003/021/037 最小 2 步验证；003 V0 2.1709 → V1 0.5000 ms
+  （4.34x）；021 识别 `KERNEL_OPTIMAL` 保留 V0；037 V0 1.8309 → V1
+  1.0632 ms（1.72x）。NCU detail 均为 30/31 metric lines + advice=yes；
+- 测试：95 项 unittest；`scripts/validate_knowledge.py` 校验知识库计数/段格式。
 
-待完成：
+待完成 / P2：
 
-- 提案的人工审核/并入流程（当前只作为额外建议落盘）。
+- 提案的人工审核/并入流程（当前只落盘）；
+- launcher share prior / escalation、prompt budget、cuobjdump kernel 名、
+  确定性 BIND 判定。
 
-## 十、模块结构（单 shape）
+## 十、模块结构（单 shape，V2）
 
-- `src/agents/opt_agent.py`：迭代主循环、launcher/kernel 路由、
-  两类瓶颈 / 策略选择 / 生成 / 修复 prompt。
-- `src/agents/evaluator.py`：编译 + GPU 执行 + 精度验证 +
-  `BENCH_LINE` / e2e 解析。
-- `src/agents/ncu_profiler.py`：NCU kernel duration 与 top-1 详细指标采集。
-- `src/agents/utils/`：
-  - `services.py`：共享编译 / GPU 服务的 HTTP 客户端；
-  - `protocol.py`：源码 kernel 名 / launch 声明、`passed`、`BENCH_LINE` 解析；
-  - `ncu.py`：NCU CSV 解析与指标列表；
-  - `query.py`：流式 LLM 请求；
-  - `error.py`：`FeedbackError` 及 Lint / Compile / Execution / Numerics /
-    Protocol 类型化错误；
-  - `error_report.py`：按 numerics / runtime / compile 三类截取错误，
-    过滤构建进度、警告、include 栈和 make 噪音，最多 120 行。
+- `agent.py`：`KernelAgent` 状态机（initialize / run / commit）。
+- `selection.py`：测量/路由、诊断、选型、生成、修复循环。
+- `prompts.py`：`Prompt` / `PromptSection` / `InjectionPolicy`、5 个 builder、
+  菜单渲染。
+- `knowledge.py`：`KnowledgeBase` 加载/校验、8/5 段切片、统计、
+  cheating/pitfall matcher。
+- `llm.py`：`ChatModel` / OpenAI 客户端/重试、字段与 code fence 解析。
+- `execution.py`：七类 Failure、evaluator、错误报告、5d 修复指引、
+  稳定性注入/判定。
+- `protocol.py`：driver 输出、launch 头、kernel 名解析。
+- `profiling.py`：NCU probe/detail、SOL + 30 指标、ADVICE 渲染。
+- `artifacts.py`：版本、日志、history、proposal、prompt trace。
+- `adapters.py`：编译/GPU HTTP 客户端、GPU info。
+- 旧 `opt_agent.py` / `database.py` / `anti_cheat.py` / `code_pitfalls.py` /
+  `utils/*` 已删除。
 
-## 十一、知识库与 prompt 扩展点
+## 十一、知识库与 prompt 扩展点（V2）
 
-- 知识库规模（本轮）：22 个瓶颈、158 条策略条目（103 个唯一策略）、30 个组合。
-- 每个瓶颈的 JSON 字段：
-  - `bottleneck_definition`
-  - `profiler_signals`
-  - `diagnosis_method`: `code` / `code+ncu` / `ncu`
-  - `route`: `kernel` / `launcher`
-  - `optimizations`: `[{technique, description, document?}]`
+- 规模：19 个瓶颈、147 条 optimization 条目、102 个唯一 technique、
+  102 篇策略、30 个组合；39 synergy / 85+21 risk / 3 BIND / 6 type priors；
+  C1–C10 / 19 策略映射 / 12 Pitfalls。
+- 源数据：`optimization_database.json` + `strategies/*.md` +
+  `combinations/*.md` + `reference/*.md` + `cheating_by_strategy.json` +
+  `code_pitfalls.json`；启动时 `KnowledgeBase.load()` 一次性加载并严格校验，
+  无 compiled 产物。
+- 每个瓶颈的 JSON 字段：`bottleneck_definition`、`profiler_signals`、
+  `diagnosis_method`、`route`、`optimizations`。
 - 路由：launcher 只注入 `route=launcher` 的类别；kernel 注入其余类别。
-  类别名全部来自 JSON，prompt 和代码不写死。
-- 诊断方式：瓶颈菜单按 `code` / `code+ncu` / `ncu` 分组；
-  code 类别从源码判断，code+ncu 需源码 + 指标，ncu 类别必须引用指标。
-- 策略选择：菜单包含该瓶颈的策略 + 跨瓶颈通用策略（已在 JSON 交叉挂载）；
-  组合成员统一用 `->` 分隔。
-- 扩展点：`OptimizationDatabase._normalize_database` 是唯一 schema 适配点；
-  JSON 可内嵌 strategy `document` 和 `combinations`，明天可直接替换数据。
+  菜单由 `prompts.py` 渲染，知识层只提供结构化数据。
+- 诊断方式：菜单按 `code` / `code+ncu` / `ncu` 分组；当前 3/3/13，
+  `thread_divergence_high` 为 `code+ncu`。
+- 策略/组合：策略 8 段、组合 5 段；selection/generation 分界为
+  `Implementation Notes` / `Code Example`；组合成员用 `->` 分隔。
+- 注入：generation 只注入命中的 C 条（组合取成员并集并标注“继承、未单独
+  审计”）；repair 只注入 top-2 Pitfall，不含策略/NCU/history/反作弊。
+- 扩展：改 JSON/markdown 即可；`KnowledgeBase.load()` 的计数/段校验是唯一
+  门禁；`scripts/validate_knowledge.py` 只校验不生成。
 - step / retry：step 只随策略迭代递增；step 内 repair retry 为 1..10；
   日志与 JSONL 含 `step N, retry X/10`。
