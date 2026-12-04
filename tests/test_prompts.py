@@ -111,6 +111,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("C4.", injected.text)
         self.assertIn("C9.", injected.text)
         self.assertNotIn("C1.", injected.text)
+        self.assertIn("Do NOT use external libraries", injected.text)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
 
         clean = build_generation_prompt(
@@ -146,6 +147,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("HISTORY", names)
         self.assertNotIn("ANTI-CHEAT", names)
         self.assertNotIn("OPTIMIZATION STRATEGY", prompt.text)
+        self.assertIn("Do NOT introduce external libraries", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
     def test_policy_table(self):

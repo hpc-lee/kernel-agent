@@ -353,6 +353,8 @@ std::fflush(stdout);
 break;
 }
 }
+} else {
+%LAUNCH%
 }
 }"""
 

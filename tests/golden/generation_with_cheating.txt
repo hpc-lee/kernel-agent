@@ -55,6 +55,7 @@ HARD CONSTRAINTS:
 - Do not modify the driver or the test harness.
 - Preserve fp32 semantics; do not trade correctness for speed beyond the 1e-2 tolerance.
 - Apply only changes motivated by the strategy and measured evidence; keep unrelated code intact.
+- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, etc.); the build links only the CUDA runtime, the C++ standard library, and intrinsics. Use plain CUDA or inline PTX.
 - Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.
 
 ANTI-CHEAT:

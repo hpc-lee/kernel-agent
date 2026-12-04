@@ -33,6 +33,7 @@ from .prompts import (
     build_technique_prompt,
 )
 from .profiling import KernelProfiler
+from .protocol import find_kernel_names
 
 __all__ = [
     "LAUNCHER_ROUTE_SHARE",
@@ -42,6 +43,7 @@ __all__ = [
     "TechniqueChoice",
     "Validation",
     "match_name",
+    "detail_kernel_names",
     "measure_and_route",
     "diagnose",
     "choose_technique",
@@ -119,6 +121,24 @@ def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
     return None
 
 
+def detail_kernel_names(
+    top1: Optional[str], source_names: list[str]
+) -> Optional[list[str]]:
+    """Map an NCU duration key to the source kernel name used by ``ncu -k``.
+
+    Duration keys often carry ``void <unnamed>::name<``; NCU's ``-k`` filter
+    matches the source name (e.g. ``name``) much more reliably.
+    """
+    if not source_names:
+        return None
+    if not top1:
+        return list(source_names)
+    for name in source_names:
+        if name.lower() in top1.lower():
+            return [name]
+    return None
+
+
 async def measure_and_route(
     *,
     current_code: str,
@@ -173,11 +193,19 @@ async def measure_and_route(
     else:
         route = Route.KERNEL
         top1 = max(durations, key=durations.get)
+        source_names = []
+        try:
+            source_names = find_kernel_names(step_input)
+        except Exception:
+            source_names = []
+        filter_names = (
+            detail_kernel_names(top1, source_names) if probe_ok else None
+        )
         try:
             ncu_summary, _ = await profiler.profile_details(
                 binary_path,
                 step_input,
-                kernel_names=[top1] if probe_ok else None,
+                kernel_names=filter_names,
                 durations=durations,
             )
         except Exception as exc:

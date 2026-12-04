@@ -620,6 +620,9 @@ def build_generation_prompt(
             "beyond the 1e-2 tolerance.\n"
             "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
+            "- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, "
+            "etc.); the build links only the CUDA runtime, the C++ standard "
+            "library, and intrinsics. Use plain CUDA or inline PTX.\n"
             "- Put kernel, __device__ and template definitions at file scope, "
             "outside launch_gpu_implementation.",
         ),
@@ -662,6 +665,9 @@ def build_repair_prompt(
         "inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work "
         "to a private stream outside the timed window. Fix the real defect "
         "instead.\n"
+        "- Do NOT introduce external libraries (cuBLAS, cuDNN, CUTLASS, "
+        "Thrust, etc.); use only the CUDA runtime, the C++ standard library, "
+        "and intrinsics.\n"
         "- Change the minimum necessary to clear the error and pass "
         "validation. The rest of the code is presumed correct — leave it "
         "byte-for-byte identical where it is not implicated in the error.\n"

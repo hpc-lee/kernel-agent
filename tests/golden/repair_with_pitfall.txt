@@ -32,6 +32,7 @@ Your job is to fix the defect ONLY:
 - Do NOT rewrite, restructure, or 'improve' the implementation.
 - Do NOT revert optimizations to a simpler, unoptimized version just to make it compile or pass.
 - Do NOT change WHAT the kernel computes to clear a numerics error: the output must stay the exact function of the input values for arbitrary values. Banned shortcuts that can still pass the accuracy check: expected-value constants, sampling/subsampling of reduction inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work to a private stream outside the timed window. Fix the real defect instead.
+- Do NOT introduce external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, etc.); use only the CUDA runtime, the C++ standard library, and intrinsics.
 - Change the minimum necessary to clear the error and pass validation. The rest of the code is presumed correct — leave it byte-for-byte identical where it is not implicated in the error.
 - Budget your analysis: reason about the code directly, settle on the most probable defect, fix it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate every alternative hypothesis. Keep the thinking short so the full corrected code fits the output limit.
 

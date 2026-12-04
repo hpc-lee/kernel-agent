@@ -106,8 +106,10 @@ class StabilityInjectionTests(unittest.TestCase):
         text, injected = inject_stability_stress(self.DRIVER)
         self.assertTrue(injected)
         self.assertEqual(text.count("for (int _kb_stress_i"), 1)
-        self.assertEqual(text.count("launch_gpu_implementation(a, b)"), 1)
+        # The first call appears in the stress loop and in the else branch.
+        self.assertEqual(text.count("launch_gpu_implementation(a, b)"), 2)
         self.assertEqual(text.count("launch_gpu_implementation(c, d)"), 1)
+        self.assertIn("} else {", text)
         # The second call must sit outside the injected block.
         self.assertGreater(
             text.index("launch_gpu_implementation(c, d)"),

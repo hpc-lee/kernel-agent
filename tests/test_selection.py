@@ -11,6 +11,7 @@ from src.agents.selection import (
     Measurement,
     TechniqueChoice,
     choose_technique,
+    detail_kernel_names,
     diagnose,
     generate,
     match_name,
@@ -100,6 +101,23 @@ class MatchNameTests(unittest.TestCase):
         self.assertIsNone(match_name(candidates, "nope"))
 
 
+class DetailFilterTests(unittest.TestCase):
+    def test_maps_namespace_and_template_to_source_name(self):
+        self.assertEqual(
+            detail_kernel_names(
+                "void <unnamed>::bmm_optimized_kernel<",
+                ["bmm_optimized_kernel"],
+            ),
+            ["bmm_optimized_kernel"],
+        )
+
+    def test_returns_none_when_no_source_match(self):
+        self.assertIsNone(
+            detail_kernel_names("void <unnamed>::x<", ["other_kernel"])
+        )
+        self.assertIsNone(detail_kernel_names("k", []))
+
+
 class MeasureTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -115,7 +133,7 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             new=AsyncMock(return_value="/tmp/bin"),
         ):
             result = await measure_and_route(
-                current_code="code",
+                current_code="__global__ void k() {}\n",
                 current_e2e=1.0,
                 folder=self.folder,
                 driver_path=Path("driver.cpp"),

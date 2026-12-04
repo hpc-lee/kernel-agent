@@ -10,7 +10,7 @@ SCRIPT_DIR = Path(__file__).parent
 ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-from src.agents import SimpleOptimizationAgent
+from src.agents.agent import KernelAgent
 from src.config import config
 from src.resources import TCPClient
 from src.servers.management import test_server_connection
@@ -51,7 +51,7 @@ async def process_problem(entry, folder, semaphore):
             shutil.rmtree(folder)
             job_logger.info(f"Cleared previous artifacts: {folder}")
 
-        agent = SimpleOptimizationAgent(
+        agent = KernelAgent(
             agent_name="ncu_optimization",
             base_folder=folder,
             logger=job_logger,
