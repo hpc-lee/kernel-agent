@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.errors import CompileError
+from src.agents.errors import CompileError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
     Diagnosis,
@@ -42,9 +42,10 @@ class FakeChat:
 
 
 class FakeProfiler:
-    def __init__(self, durations, summary="NCU"):
+    def __init__(self, durations, summary="NCU", fail_detail=False):
         self.durations = durations
         self.summary = summary
+        self.fail_detail = fail_detail
         self.detail_calls = []
 
     async def profile_kernel_durations(self, binary_path, source):
@@ -54,6 +55,8 @@ class FakeProfiler:
         self, binary_path, source, kernel_names=None, durations=None
     ):
         self.detail_calls.append(kernel_names)
+        if self.fail_detail:
+            raise NcuError("NCU detail failed with stderr details")
         return self.summary, kernel_names or []
 
 
@@ -168,26 +171,41 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.ncu_summary, "")
         self.assertEqual(profiler.detail_calls, [])
 
-    async def test_probe_failure_falls_back_to_details_without_filter(self):
-        profiler = FakeProfiler({}, summary="fallback")
+    async def test_probe_failure_raises(self):
+        profiler = FakeProfiler({})
         with patch(
             "src.agents.selection.compile_cu",
             new=AsyncMock(return_value="/tmp/bin"),
         ):
-            result = await measure_and_route(
-                current_code="code",
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
-        self.assertEqual(result.route, Route.KERNEL)
-        self.assertEqual(result.top_kernel, None)
-        self.assertEqual(result.ncu_summary, "fallback")
-        self.assertEqual(profiler.detail_calls, [None])
+            with self.assertRaises(NcuError):
+                await measure_and_route(
+                    current_code="__global__ void k() {}\n",
+                    current_e2e=1.0,
+                    folder=self.folder,
+                    driver_path=Path("driver.cpp"),
+                    ncu_driver_path=None,
+                    gpu_sm="sm_86",
+                    profiler=profiler,
+                    logger=DummyLogger(),
+                )
+
+    async def test_detail_failure_raises(self):
+        profiler = FakeProfiler({"k": 0.9}, fail_detail=True)
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            with self.assertRaises(NcuError):
+                await measure_and_route(
+                    current_code="__global__ void k() {}\n",
+                    current_e2e=1.0,
+                    folder=self.folder,
+                    driver_path=Path("driver.cpp"),
+                    ncu_driver_path=None,
+                    gpu_sm="sm_86",
+                    profiler=profiler,
+                    logger=DummyLogger(),
+                )
 
 
 class DiagnoseTests(unittest.IsolatedAsyncioTestCase):

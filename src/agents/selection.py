@@ -8,7 +8,7 @@ from typing import Optional
 
 from . import artifacts
 from .adapters import compile_cu, lint_cu
-from .errors import FeedbackError
+from .errors import FeedbackError, NcuError
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -161,13 +161,16 @@ async def measure_and_route(
         job_name=f"{step_input} (step-start)",
     )
 
-    durations: dict = {}
-    probe_ok = True
-    try:
-        durations = await profiler.profile_kernel_durations(binary_path, step_input)
-    except Exception as exc:
-        probe_ok = False
-        logger.warning(f"NCU duration probe failed: {exc}")
+    if ncu_driver_path is None:
+        logger.warning(
+            f"ncu_driver.cpp not found next to {driver_path}; profiling driver.cpp"
+        )
+
+    durations = await profiler.profile_kernel_durations(binary_path, step_input)
+    if not durations:
+        raise NcuError(
+            f"NCU duration probe returned no kernel durations for {step_input}"
+        )
 
     kernel_ms = sum(durations.values())
     non_kernel_ms = max(0.0, current_e2e - kernel_ms)
@@ -175,43 +178,29 @@ async def measure_and_route(
 
     top1 = None
     ncu_summary = ""
-    if not durations:
-        logger.warning(
-            "No kernel durations collected; defaulting to kernel route"
-        )
-        route = Route.KERNEL
-        try:
-            ncu_summary, _ = await profiler.profile_details(
-                binary_path, step_input, kernel_names=None
-            )
-        except Exception as exc:
-            logger.warning(
-                f"Fallback NCU details failed (diagnosing from code only): {exc}"
-            )
-    elif share > LAUNCHER_ROUTE_SHARE:
+    if share > LAUNCHER_ROUTE_SHARE:
         route = Route.LAUNCHER
     else:
         route = Route.KERNEL
         top1 = max(durations, key=durations.get)
-        source_names = []
         try:
             source_names = find_kernel_names(step_input)
-        except Exception:
-            source_names = []
-        filter_names = (
-            detail_kernel_names(top1, source_names) if probe_ok else None
-        )
-        try:
-            ncu_summary, _ = await profiler.profile_details(
-                binary_path,
-                step_input,
-                kernel_names=filter_names,
-                durations=durations,
-            )
         except Exception as exc:
-            logger.warning(
-                f"Detailed NCU for {top1} failed (diagnosing from code only): {exc}"
+            raise NcuError(
+                f"cannot parse source kernel names from {step_input}: {exc}"
+            ) from exc
+        filter_names = detail_kernel_names(top1, source_names)
+        if filter_names is None:
+            raise NcuError(
+                f"cannot map NCU kernel {top1!r} to source kernel names "
+                f"{source_names!r} for {step_input}"
             )
+        ncu_summary, _ = await profiler.profile_details(
+            binary_path,
+            step_input,
+            kernel_names=filter_names,
+            durations=durations,
+        )
 
     evidence = (
         f"- Route: {route.value}\n"
@@ -221,10 +210,6 @@ async def measure_and_route(
     )
     if top1 is not None:
         evidence += f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms)\n"
-    else:
-        evidence += (
-            "- note: kernel duration collection failed; diagnose from code.\n"
-        )
 
     return Measurement(
         e2e_ms=current_e2e,
@@ -235,7 +220,7 @@ async def measure_and_route(
         top_kernel=top1,
         route=route,
         ncu_summary=ncu_summary,
-        probe_ok=probe_ok,
+        probe_ok=True,
         evidence=evidence,
     )
 

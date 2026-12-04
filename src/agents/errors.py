@@ -18,6 +18,7 @@ __all__ = [
     "NumericsError",
     "ProtocolError",
     "StabilityError",
+    "NcuError",
     "classify_failure",
 ]
 
@@ -73,6 +74,10 @@ class ProtocolError(FeedbackError):
 
 class StabilityError(FeedbackError):
     kind = FailureKind.STABILITY
+
+
+class NcuError(RuntimeError):
+    """NCU collection failed; callers must not degrade to code-only diagnosis."""
 
 
 _HANG_MARKERS = ("timeout", "timed out", "time-out", "hang", "deadlock")

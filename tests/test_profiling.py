@@ -1,10 +1,11 @@
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pandas as pd
 
-from src.agents.errors import ExecutionError
+from src.agents.errors import ExecutionError, NcuError
 from src.agents.profiling import (
     KernelProfiler,
     NcuRunner,
@@ -15,15 +16,31 @@ DURATION = "gpu__time_duration.sum"
 
 
 class KernelFilterTests(unittest.TestCase):
-    def test_single_name_is_shell_quoted(self):
-        arg = KernelProfiler._kernel_filter(["<unnamed>::kernel"])
-        self.assertTrue(arg.startswith("-k "))
-        self.assertIn("unnamed", arg)
-        self.assertIn("'", arg)
+    def test_cleans_unnamed_namespace_and_template(self):
+        self.assertEqual(
+            KernelProfiler._kernel_filter(["<unnamed>::kernel"]),
+            "-k kernel",
+        )
+        self.assertEqual(
+            KernelProfiler._kernel_filter(
+                ["void <unnamed>::bmm_optimized_kernel<"]
+            ),
+            "-k bmm_optimized_kernel",
+        )
 
     def test_multiple_names_use_regex(self):
         arg = KernelProfiler._kernel_filter(["k1", "k2"])
         self.assertIn("regex:k1|k2", arg)
+
+    def test_commands_include_target_processes_and_sol_section(self):
+        profiler = KernelProfiler(_DummyLogger())
+        probe = profiler._probe_command(["<unnamed>::k"])
+        self.assertIn("--target-processes all", probe)
+        self.assertIn("-k k", probe)
+        detail = profiler._detail_command(["<unnamed>::k"])
+        self.assertIn("--target-processes all", detail)
+        self.assertIn("--section=SpeedOfLight", detail)
+        self.assertIn("-k k", detail)
 
 
 class DurationTests(unittest.TestCase):
@@ -99,6 +116,45 @@ class _DummyLogger:
 
     def warning(self, *args, **kwargs):
         pass
+
+    def error(self, *args, **kwargs):
+        pass
+
+
+class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_no_kernels_raises_with_stderr(self):
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".cu", delete=False
+        ) as handle:
+            handle.write("__global__ void k() {}\n")
+            path = Path(handle.name)
+        self.addCleanup(path.unlink, missing_ok=True)
+        profiler = KernelProfiler(_DummyLogger())
+        fake = AsyncMock(
+            return_value=(
+                "==WARNING== No kernels were profiled.",
+                "stderr details",
+            )
+        )
+        with patch("src.agents.profiling.run_gpu_executable", new=fake):
+            with self.assertRaises(NcuError) as ctx:
+                await profiler.profile_kernel_durations(Path("/tmp/bin"), path)
+        self.assertIn("stderr details", str(ctx.exception))
+
+    async def test_detail_no_kernels_raises_with_stderr(self):
+        profiler = KernelProfiler(_DummyLogger())
+        fake = AsyncMock(
+            return_value=(
+                "==WARNING== No kernels were profiled.",
+                "stderr detail",
+            )
+        )
+        with patch("src.agents.profiling.run_gpu_executable", new=fake):
+            with self.assertRaises(NcuError) as ctx:
+                await profiler.profile_details(
+                    Path("/tmp/bin"), Path("current.cu"), ["k"]
+                )
+        self.assertIn("stderr detail", str(ctx.exception))
 
 
 class NcuReplayTests(unittest.IsolatedAsyncioTestCase):

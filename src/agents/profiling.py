@@ -23,7 +23,7 @@ from typing import Optional, Protocol, Tuple, runtime_checkable
 import pandas as pd
 
 from .adapters import run_gpu_executable
-from .errors import ExecutionError
+from .errors import ExecutionError, NcuError
 from .protocol import find_kernel_names
 
 __all__ = [
@@ -221,6 +221,21 @@ class NcuRunner(Protocol):
     ) -> Tuple[str, list]: ...
 
 
+def _clean_kernel_name(name: str) -> str:
+    """Reduce an NCU-displayed kernel name to the source name for ``-k``.
+
+    NCU often reports ``void <unnamed>::kernel<...>``; the ``-k`` filter
+    should match the kernel name itself (``kernel``).
+    """
+    name = (name or "").strip()
+    if "<unnamed>::" in name:
+        name = name.rsplit("<unnamed>::", 1)[-1]
+    name = name.strip()
+    if name.startswith("void "):
+        name = name[len("void "):].strip()
+    return name.split("<", 1)[0].strip()
+
+
 _DURATION_METRIC = "gpu__time_duration.sum"
 
 _NOT_COLLECTED = (
@@ -238,11 +253,35 @@ class KernelProfiler:
 
     @staticmethod
     def _kernel_filter(kernel_names: list) -> str:
-        """-k argument for NCU, shell-quoted (names may contain ``<unnamed>::``)."""
-        if len(kernel_names) == 1:
-            return f"-k {shlex.quote(kernel_names[0])}"
-        pattern = "regex:" + "|".join(re.escape(n) for n in kernel_names)
+        """-k argument for NCU, cleaned of ``void``/``<unnamed>::``/templates."""
+        cleaned = []
+        for name in kernel_names:
+            value = _clean_kernel_name(name)
+            if value and value not in cleaned:
+                cleaned.append(value)
+        if not cleaned:
+            raise NcuError(f"no usable kernel name in {kernel_names!r}")
+        if len(cleaned) == 1:
+            return f"-k {shlex.quote(cleaned[0])}"
+        pattern = "regex:" + "|".join(re.escape(n) for n in cleaned)
         return f"-k {shlex.quote(pattern)}"
+
+    def _probe_command(self, kernel_names: list) -> str:
+        return (
+            f"ncu --target-processes all {self._kernel_filter(kernel_names)} "
+            f"--clock-control none --cache-control none --csv "
+            f"--metrics {_DURATION_METRIC}"
+        )
+
+    def _detail_command(self, kernel_names: Optional[list]) -> str:
+        filter_arg = (
+            f"{self._kernel_filter(kernel_names)} " if kernel_names else ""
+        )
+        return (
+            f"ncu --target-processes all {filter_arg}"
+            f"--page details --section=SpeedOfLight --csv --metrics "
+            + ",".join(PROFILE_METRICS)
+        )
 
     @staticmethod
     def _base_kernel_names(df: pd.DataFrame) -> pd.Series:
@@ -286,54 +325,71 @@ class KernelProfiler:
     async def profile_kernel_durations(
         self, binary_path: Path, filepath: Path
     ) -> dict:
-        """Probe pass: per-kernel median duration (ms), all kernels, 1 metric."""
-        kernel_names = find_kernel_names(filepath)
+        """Probe pass; failure is fatal (no code-only fallback)."""
+        try:
+            kernel_names = find_kernel_names(filepath)
+        except Exception as exc:
+            message = f"failed to find kernel names in {filepath}: {exc}"
+            self.logger.error(message)
+            raise NcuError(message) from exc
         self.logger.info(f"Collecting durations for {kernel_names}")
 
-        command = (
-            f"ncu {self._kernel_filter(kernel_names)} --clock-control none "
-            f"--cache-control none --csv --metrics {_DURATION_METRIC}"
-        )
-        stdout, stderr = await run_gpu_executable(
-            binary_path,
-            3600,
-            job_name=f"{filepath} (durations)",
-            prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {command} ",
-        )
+        command = self._probe_command(kernel_names)
+        try:
+            stdout, stderr = await run_gpu_executable(
+                binary_path,
+                3600,
+                job_name=f"{filepath} (durations)",
+                prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {command} ",
+            )
+        except Exception as exc:
+            message = f"NCU duration probe failed for {filepath}: {exc}"
+            self.logger.error(message)
+            raise NcuError(message) from exc
 
         if "No Kernels were profiled" in stdout:
-            raise RuntimeError(
-                f"NCU profiled no kernels for {filepath}\n{stderr[-2000:]}"
+            message = (
+                f"NCU profiled no kernels for {filepath}\n"
+                f"stdout:\n{stdout[-4000:]}\nstderr:\n{stderr[-4000:]}"
             )
+            self.logger.error(message)
+            raise NcuError(message)
 
         try:
             df = format_ncu_details_as_csv(stdout)
         except ValueError as e:
-            raise RuntimeError(f"Failed to parse NCU duration CSV: {e}") from e
+            message = (
+                f"failed to parse NCU duration CSV for {filepath}: {e}\n"
+                f"stdout:\n{stdout[-4000:]}\nstderr:\n{stderr[-4000:]}"
+            )
+            self.logger.error(message)
+            raise NcuError(message) from e
 
         if "Metric Name" not in df.columns or "Metric Value" not in df.columns:
-            raise RuntimeError("NCU duration CSV lacks Metric Name/Metric Value")
+            raise NcuError(
+                f"NCU duration CSV for {filepath} lacks Metric Name/Metric Value"
+            )
         df = df[df["Metric Name"] == _DURATION_METRIC].copy()
         if df.empty:
-            raise RuntimeError(f"NCU returned no {_DURATION_METRIC} rows")
+            raise NcuError(
+                f"NCU returned no {_DURATION_METRIC} rows for {filepath}"
+            )
 
         df["_kernel"] = self._base_kernel_names(df)
         durations = {
             str(name): self._duration_ms(group)
             for name, group in df.groupby("_kernel")
         }
+        if not durations:
+            raise NcuError(f"NCU returned no kernel durations for {filepath}")
         self.logger.info(f"Kernel durations (ms): {durations}")
         return durations
 
     async def _run_detail_command(
         self, binary_path: Path, filepath: Path, kernel_names: Optional[list]
     ) -> Tuple[str, str]:
-        """Run the detail command, retrying with application replay on LaunchFailed."""
-        filter_arg = f"{self._kernel_filter(kernel_names)} " if kernel_names else ""
-        base = (
-            f"ncu {filter_arg}--page details --section=SpeedOfLight --csv "
-            f"--metrics " + ",".join(PROFILE_METRICS)
-        )
+        """Run the detail command; only application replay is retried."""
+        base = self._detail_command(kernel_names)
         for replay_mode in ("", " --replay-mode application"):
             command = base + replay_mode
             try:
@@ -351,14 +407,22 @@ class KernelProfiler:
                         "application replay"
                     )
                     continue
-                raise
+                message = f"NCU detail command failed for {filepath}: {text}"
+                self.logger.error(message)
+                raise NcuError(message) from e
+            except Exception as e:
+                message = f"NCU detail command failed for {filepath}: {e}"
+                self.logger.error(message)
+                raise NcuError(message) from e
             if "LaunchFailed" in stdout and not replay_mode:
                 self.logger.warning(
                     "NCU kernel replay LaunchFailed; retrying with application replay"
                 )
                 continue
             return stdout, stderr
-        raise RuntimeError(f"NCU detail pass failed for {filepath}")
+        raise NcuError(
+            f"NCU detail pass failed for {filepath} after application replay"
+        )
 
     async def profile_details(
         self,
@@ -367,32 +431,44 @@ class KernelProfiler:
         kernel_names: Optional[list] = None,
         durations: Optional[dict] = None,
     ) -> Tuple[str, list]:
-        """Detail pass: 30 metrics for the heaviest kernel.
+        """Detail pass: SOL section + 30 metrics for the selected kernel.
 
-        *kernel_names* is the probe's top-1; when None the command runs
-        without ``-k`` (probe fallback) and the top-1 is re-selected from the
-        detail CSV itself.
+        Failure is fatal; there is no code-only fallback.
         """
-        if kernel_names is not None:
-            kernel_names = list(kernel_names)
-            self.logger.info(f"Profiling {kernel_names} in detail")
-        else:
-            self.logger.info("Probe unavailable; profiling all kernels in detail")
+        if kernel_names is None:
+            raise NcuError(f"detailed NCU requires a kernel name for {filepath}")
+        kernel_names = list(kernel_names)
+        self.logger.info(f"Profiling {kernel_names} in detail")
 
-        details_stdout, _ = await self._run_detail_command(
+        details_stdout, details_stderr = await self._run_detail_command(
             binary_path, filepath, kernel_names
         )
         if "No Kernels were profiled" in details_stdout:
-            self.logger.warning(f"No kernels were profiled for {filepath}")
-            return "", kernel_names or []
+            message = (
+                f"NCU profiled no kernels for {filepath}\n"
+                f"stdout:\n{details_stdout[-4000:]}\n"
+                f"stderr:\n{details_stderr[-4000:]}"
+            )
+            self.logger.error(message)
+            raise NcuError(message)
 
         try:
             all_df = format_ncu_details_as_csv(details_stdout)
         except ValueError as e:
-            raise RuntimeError(f"Failed to parse NCU details CSV: {e}") from e
+            message = (
+                f"failed to parse NCU details CSV for {filepath}: {e}\n"
+                f"stdout:\n{details_stdout[-4000:]}\n"
+                f"stderr:\n{details_stderr[-4000:]}"
+            )
+            self.logger.error(message)
+            raise NcuError(message) from e
 
-        if "Kernel Name" not in all_df.columns:
-            raise RuntimeError("NCU details CSV lacks a 'Kernel Name' column")
+        required = {"Section Name", "Kernel Name", "Metric Name", "Metric Value"}
+        missing = required - set(all_df.columns)
+        if missing:
+            raise NcuError(
+                f"NCU details CSV for {filepath} lacks columns: {sorted(missing)}"
+            )
 
         all_df = all_df.copy()
         all_df["_kernel"] = self._base_kernel_names(all_df)
@@ -400,27 +476,27 @@ class KernelProfiler:
             str(name): self._duration_ms(group)
             for name, group in all_df.groupby("_kernel")
         }
+        if not csv_durations:
+            raise NcuError(f"NCU details CSV for {filepath} has no duration rows")
 
-        if kernel_names is None:
-            if not csv_durations:
-                raise RuntimeError("NCU details CSV has no duration rows")
-            top = max(csv_durations, key=csv_durations.get)
-            kernel_names = [top]
-            durations = csv_durations
-        else:
-            top = kernel_names[0]
-            if top not in csv_durations:
-                matches = [
-                    name for name in csv_durations if top.lower() in name.lower()
-                ]
-                top = matches[0] if matches else top
+        top = kernel_names[0]
+        if top not in csv_durations:
+            matches = [
+                name for name in csv_durations if top.lower() in name.lower()
+            ]
+            if not matches:
+                raise NcuError(
+                    f"NCU returned no details for kernel '{top}' in {filepath}; "
+                    f"available kernels: {sorted(csv_durations)}"
+                )
+            top = matches[0]
 
         kernel_df = all_df[all_df["_kernel"] == top].copy()
         if kernel_df.empty:
-            raise RuntimeError(
-                f"NCU returned no details for kernel '{top}'. Check NCU "
-                "permissions (NVreg_RestrictProfilingToAdminUsers) and that no "
-                "other profiler instance is running."
+            raise NcuError(
+                f"NCU returned no details for kernel '{top}' in {filepath}; "
+                f"stdout:\n{details_stdout[-4000:]}\n"
+                f"stderr:\n{details_stderr[-4000:]}"
             )
 
         coverage = self._coverage_note(top, durations or csv_durations)
@@ -428,6 +504,25 @@ class KernelProfiler:
         summary = "\n\n".join(
             part for part in (summary, coverage, _NOT_COLLECTED) if part
         )
+        metric_lines = sum(
+            1
+            for line in summary.splitlines()
+            if (
+                line.startswith("  ")
+                or line.startswith("Duration (SpeedOfLight)")
+            )
+            and ":" in line
+        )
+        has_advice = "NCU ADVICE" in summary
+        self.logger.info(
+            f"NCU details for {top}: {metric_lines} metric lines, "
+            f"advice={'yes' if has_advice else 'no'}"
+        )
+        if metric_lines < len(PROFILE_METRICS):
+            self.logger.warning(
+                f"NCU returned {metric_lines}/{len(PROFILE_METRICS)} requested "
+                f"metric lines for {top}"
+            )
         return summary, kernel_names
 
     async def probe(self, binary_path: Path, source: Path) -> dict:
@@ -466,6 +561,7 @@ class KernelProfiler:
     def _build_ncu_summary(self, df: pd.DataFrame, kernel_name: str) -> str:
         """Render the parsed detail CSV using the 30-metric group order."""
         lines = [f"Kernel: {kernel_name}"]
+        has_unit = "Metric Unit" in df.columns
 
         sol = df[df["Section Name"] == "GPU Speed Of Light Throughput"]
         duration_rows = sol[sol["Metric Name"].isin([_DURATION_METRIC, "Duration"])]
@@ -476,7 +572,11 @@ class KernelProfiler:
             )
         if not duration_rows.empty:
             row = duration_rows.iloc[0]
-            unit = row["Metric Unit"] if pd.notna(row["Metric Unit"]) else ""
+            unit = (
+                row["Metric Unit"]
+                if has_unit and pd.notna(row["Metric Unit"])
+                else ""
+            )
             lines.append(
                 f"Duration (SpeedOfLight): {row['Metric Value']} {unit}".rstrip()
             )
@@ -490,7 +590,11 @@ class KernelProfiler:
                 if rows.empty:
                     continue
                 row = rows.iloc[0]
-                unit = row["Metric Unit"] if pd.notna(row["Metric Unit"]) else ""
+                unit = (
+                    row["Metric Unit"]
+                    if has_unit and pd.notna(row["Metric Unit"])
+                    else ""
+                )
                 group_lines.append(
                     f"  {display}: {row['Metric Value']} {unit}".rstrip()
                 )
@@ -498,7 +602,10 @@ class KernelProfiler:
                 lines.append(f"Group: {group_name}")
                 lines.extend(group_lines)
 
-        advice = df[df["Rule Name"].notna() & df["Rule Description"].notna()]
+        if "Rule Name" in df.columns and "Rule Description" in df.columns:
+            advice = df[df["Rule Name"].notna() & df["Rule Description"].notna()]
+        else:
+            advice = df.iloc[0:0]
         if not advice.empty:
             lines.append("NCU ADVICE:")
             for _, row in advice.iterrows():
