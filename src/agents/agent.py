@@ -177,6 +177,7 @@ class KernelAgent:
                     gpu_info=self.gpu_info,
                     history=self._history(),
                     folder=self.folder,
+                    step=self.step_count,
                     logger=self.agent_logger,
                     model=self.model,
                 )
@@ -193,6 +194,7 @@ class KernelAgent:
                     gpu_info=self.gpu_info,
                     history=self._history(),
                     folder=self.folder,
+                    step=self.step_count,
                     logger=self.agent_logger,
                     model=self.model,
                 )
@@ -234,6 +236,7 @@ class KernelAgent:
                     driver_code=self.test_code,
                     gpu_info=self.gpu_info,
                     folder=self.folder,
+                    step=self.step_count,
                     logger=self.agent_logger,
                 )
                 validation = await selection.repair_until_valid(

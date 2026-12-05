@@ -51,7 +51,14 @@ class ParseTests(unittest.TestCase):
 
 
 class FakeChat:
-    async def complete(self, prompt: str, *, purpose: str = "") -> str:
+    async def complete(
+        self,
+        prompt: str,
+        *,
+        step: int,
+        purpose: str = "",
+        attempt: int | None = None,
+    ) -> str:
         return "ok"
 
 
@@ -96,24 +103,27 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 "src.agents.llm.llm_request_retry",
                 new=AsyncMock(return_value=response),
             ):
-                text = await chat.complete("prompt", purpose="generate")
+                text = await chat.complete(
+                    "prompt", step=1, purpose="generate"
+                )
 
             self.assertEqual(text, "answer")
             self.assertEqual(
-                (root / "llm_requests" / "0001_generate.txt").read_text(),
+                (root / "llm_requests" / "step1_generate.txt").read_text(),
                 "prompt",
             )
             self.assertEqual(
-                (root / "llm_reasonings" / "0001_generate.txt").read_text(),
+                (root / "llm_reasonings" / "step1_generate.txt").read_text(),
                 "thinking",
             )
             self.assertEqual(
-                (root / "llm_responses" / "0001_generate.txt").read_text(),
+                (root / "llm_responses" / "step1_generate.txt").read_text(),
                 "answer",
             )
             record = json.loads(
                 (root / "llm_calls.jsonl").read_text(encoding="utf-8")
             )
+            self.assertEqual(record["call"], "step1_generate")
             self.assertEqual(record["status"], "ok")
             self.assertEqual(record["purpose"], "generate")
             self.assertEqual(record["usage"], {"total_tokens": 3})
@@ -128,14 +138,17 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(side_effect=RuntimeError("boom")),
             ):
                 with self.assertRaises(RuntimeError):
-                    await chat.complete("prompt", purpose="repair")
+                    await chat.complete(
+                        "prompt", step=2, purpose="repair", attempt=3
+                    )
 
             self.assertTrue(
-                (root / "llm_requests" / "0001_repair.txt").exists()
+                (root / "llm_requests" / "step2_repair_3.txt").exists()
             )
             record = json.loads(
                 (root / "llm_calls.jsonl").read_text(encoding="utf-8")
             )
+            self.assertEqual(record["call"], "step2_repair_3")
             self.assertEqual(record["status"], "error")
             self.assertEqual(record["error"], "boom")
             self.assertIsNone(record["response"])

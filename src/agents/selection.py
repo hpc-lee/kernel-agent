@@ -235,6 +235,7 @@ async def diagnose(
     gpu_info: str,
     history,
     folder: Path,
+    step: int,
     logger,
     model: str = "",
 ) -> Diagnosis:
@@ -266,7 +267,7 @@ async def diagnose(
         raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
 
     try:
-        text = await chat.complete(prompt.text, purpose="diagnose")
+        text = await chat.complete(prompt.text, step=step, purpose="diagnose")
     except Exception as exc:
         logger.warning(f"LLM bottleneck selection failed: {exc}")
         return Diagnosis(
@@ -337,6 +338,7 @@ async def choose_technique(
     gpu_info: str,
     history,
     folder: Path,
+    step: int,
     logger,
     model: str = "",
 ) -> Optional[TechniqueChoice]:
@@ -367,7 +369,9 @@ async def choose_technique(
     artifacts.append_prompt_trace(folder, prompt)
 
     try:
-        text = await chat.complete(prompt.text, purpose="technique")
+        text = await chat.complete(
+            prompt.text, step=step, purpose="technique"
+        )
     except Exception as exc:
         logger.warning(f"LLM technique selection failed: {exc}")
         text = ""
@@ -465,6 +469,7 @@ async def generate(
     driver_code: str,
     gpu_info: str,
     folder: Path,
+    step: int,
     logger,
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
@@ -481,7 +486,7 @@ async def generate(
         ncu_summary=measurement.ncu_summary,
     )
     artifacts.append_prompt_trace(folder, prompt)
-    text = await chat.complete(prompt.text, purpose="generate")
+    text = await chat.complete(prompt.text, step=step, purpose="generate")
     try:
         return parse_code_fence(text)
     except ParseError:
@@ -490,7 +495,7 @@ async def generate(
         )
     reformat = build_reformat_prompt(code=code)
     artifacts.append_prompt_trace(folder, reformat)
-    text = await chat.complete(reformat.text, purpose="reformat")
+    text = await chat.complete(reformat.text, step=step, purpose="reformat")
     try:
         return parse_code_fence(text)
     except ParseError as exc:
@@ -569,7 +574,9 @@ async def repair_until_valid(
                 max_attempts=max_attempts,
             )
             artifacts.append_prompt_trace(folder, prompt)
-            text = await chat.complete(prompt.text, purpose="repair")
+            text = await chat.complete(
+                prompt.text, step=step, purpose="repair", attempt=attempt
+            )
             try:
                 code = parse_code_fence(text)
             except ParseError as parse_exc:

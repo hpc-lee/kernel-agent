@@ -6,7 +6,6 @@ the ``ChatModel`` protocol so tests can supply a fake.
 from __future__ import annotations
 
 import asyncio
-import itertools
 import json
 import random
 import re
@@ -59,7 +58,14 @@ class ParseError(ValueError):
 
 @runtime_checkable
 class ChatModel(Protocol):
-    async def complete(self, prompt: str, *, purpose: str = "") -> str: ...
+    async def complete(
+        self,
+        prompt: str,
+        *,
+        step: int,
+        purpose: str = "",
+        attempt: int | None = None,
+    ) -> str: ...
 
 
 class OpenAIChatModel:
@@ -67,7 +73,8 @@ class OpenAIChatModel:
 
     When ``trace_dir`` is provided, every logical call is stored under that
     operator folder as request / reasoning / response text files plus a
-    ``llm_calls.jsonl`` index.
+    ``llm_calls.jsonl`` index. Files are named ``step{step}_{purpose}``;
+    retries within one step add ``_{attempt}`` (e.g. ``step2_repair_1``).
     """
 
     def __init__(
@@ -81,10 +88,18 @@ class OpenAIChatModel:
         self.logger = logger
         self.max_retries = max_retries
         self.trace_dir = Path(trace_dir) if trace_dir else None
-        self._call_ids = itertools.count(1)
 
-    async def complete(self, prompt: str, *, purpose: str = "") -> str:
-        call_id = f"{next(self._call_ids):04d}_{self._purpose_slug(purpose)}"
+    async def complete(
+        self,
+        prompt: str,
+        *,
+        step: int,
+        purpose: str = "",
+        attempt: int | None = None,
+    ) -> str:
+        call_id = f"step{step}_{self._purpose_slug(purpose)}"
+        if attempt is not None:
+            call_id += f"_{attempt}"
         if self.trace_dir:
             self._write_text(
                 self.trace_dir / "llm_requests" / f"{call_id}.txt", prompt

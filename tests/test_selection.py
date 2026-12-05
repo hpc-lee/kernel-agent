@@ -35,9 +35,11 @@ class FakeChat:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self.steps = []
 
-    async def complete(self, prompt, *, purpose=""):
+    async def complete(self, prompt, *, step=None, purpose="", attempt=None):
         self.calls.append(purpose)
+        self.steps.append((step, purpose, attempt))
         return self.responses.pop(0)
 
 
@@ -238,6 +240,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history=[],
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
             model="m",
         )
@@ -262,6 +265,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertTrue(result.optimal)
@@ -277,6 +281,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
@@ -297,6 +302,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
             model="m",
         )
@@ -318,6 +324,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(result.bottleneck, "api_overhead_dominant")
@@ -349,6 +356,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(choice.name, "algorithmic_changes")
@@ -367,6 +375,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(choice.name, "splitk_reduction")
@@ -384,6 +393,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(choice.name, "algorithmic_changes")
@@ -405,6 +415,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             gpu_info="gpu",
             history="",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
             model="m",
         )
@@ -440,10 +451,12 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             driver_code="driver",
             gpu_info="gpu",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(code, "int x;\n")
         self.assertEqual(chat.calls, ["generate"])
+        self.assertEqual(chat.steps, [(1, "generate", None)])
 
     async def test_one_format_retry(self):
         chat = FakeChat(["no code", "```cuda\nint y;\n```"])
@@ -459,10 +472,15 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             driver_code="driver",
             gpu_info="gpu",
             folder=self.folder,
+            step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(code, "int y;\n")
         self.assertEqual(chat.calls, ["generate", "reformat"])
+        self.assertEqual(
+            chat.steps,
+            [(1, "generate", None), (1, "reformat", None)],
+        )
 
 
 class FakeEvaluator:
@@ -516,6 +534,7 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(validation.e2e_ms, 0.8)
         self.assertEqual(validation.attempt, 2)
+        self.assertEqual(chat.steps, [(1, "repair", 1)])
         lines = (
             self.folder / "optimization_log.jsonl"
         ).read_text(encoding="utf-8").splitlines()
@@ -545,6 +564,7 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                     max_attempts=2,
                 )
         self.assertEqual(evaluator.calls, 2)
+        self.assertEqual(chat.steps, [(1, "repair", 1)])
 
 
 if __name__ == "__main__":
