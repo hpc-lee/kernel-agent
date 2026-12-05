@@ -12,7 +12,7 @@
 - PCIe Gen4 x16: 64 GB/s
 - NVLink: 112.5 GB/s bidirectional (2-way low-profile bridge)
 
-## Performance (TFLOPS)
+## Performance
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP32 | 37.4 | - |
@@ -24,20 +24,20 @@
 | INT4 (TOPS) | 598.7 | 1,197.4 |
 | RT Core | 73.1 | - |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_86)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 100 KB per SM (99 KB per block, above 48 KB needs dynamic opt-in)
 - Max threads per SM: 1536; max blocks per SM: 16
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (CUDA Guide §20.7, sm_86)
+## SM Architecture Details
 - Per SM: 128 FP32 cores, 64 INT32 cores, 4 third-generation tensor cores, 1 RT core, 16 SFUs, 4 warp schedulers
 - FP64 runs at 1:32 of the FP32 rate on A40 (1.2 TFLOPS)
 - Unified L1/shared-memory data cache: 128 KB per SM (configurable carveout)
 - Constant cache per SM: 8 KB working set (64 KB total constant memory)
 
-## Notes
+## Hardware Notes
 - A40 does have NVLink: a 2-way low-profile bridge at 112.5 GB/s bidirectional.
 - Same SM generation (sm_86) as RTX 3090/RTX A6000; no FP8 support (FP8 starts at sm_89).
 - cp.async (sm_80+) available for global-to-shared asynchronous copies.

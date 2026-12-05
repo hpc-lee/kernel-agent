@@ -12,7 +12,7 @@
 - Interconnect: PCIe Gen4 x16, 64 GB/s; no NVLink and no MIG
 - Display: 4x DisplayPort 1.4a
 
-## Performance (TFLOPS)
+## Performance
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP32 | 90.5 | - |
@@ -24,7 +24,7 @@
 | INT4 (TOPS) | 724 | 1,448 |
 | RT Core | 209 | - |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_89)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 100 KB per SM (99 KB per block; above 48 KB requires dynamic
   shared-memory opt-in)
@@ -32,17 +32,15 @@
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (Ada Lovelace whitepaper, sm_89)
+## SM Architecture Details
 - 142 SMs; per SM: 128 FP32 cores, 64 INT32 cores, 4 fourth-generation Tensor
   cores, 1 RT core, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 96 MB
 - FP64 throughput is not published; omitted.
 
-## Notes
-- L40 is a data-center graphics/compute card (Omniverse, rendering, inference)
-  with the full AD102 die and 48 GB of GDDR6.
+## Hardware Notes
 - No NVLink and no MIG; vGPU is supported.
 - FP8 and 2:4 structured sparsity are available on sm_89.
-- The 48 GB frame buffer and 864 GB/s bandwidth make it suitable for
-  memory-bound inference, but its vector/tensor throughput is below Hopper.
+- The 48 GB frame buffer and 864 GB/s bandwidth suit memory-bound inference;
+  vector/tensor throughput is below Hopper.

@@ -13,7 +13,7 @@
 - TDP: 400 W (SXM4)
 - Interconnect: NVLink 400 GB/s (SXM4 via HGX)
 
-## Performance (TFLOPS)
+## Performance
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP32 | 19.5 | - |
@@ -24,20 +24,20 @@
 | BF16 Tensor Core | 312 | 624 |
 | INT8 (TOPS) | 624 | 1,248 |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_80)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 164 KB per SM (163 KB per block, above 48 KB needs dynamic opt-in)
 - Max threads per SM: 2048; max blocks per SM: 32
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (CUDA Guide §20.7, sm_80)
+## SM Architecture Details
 - Per SM: 64 FP32 cores, 32 FP64 cores, 64 INT32 cores, 4 third-generation
   tensor cores, 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 192 KB per SM (configurable carveout)
 - Clock: up to 1410 MHz boost
 
-## Notes
+## Hardware Notes
 - A800 is the restricted-export variant of A100 for the China market: memory
   capacity and bandwidth are unchanged; NVLink is reduced to 400 GB/s
   (A100 SXM4: 600 GB/s).

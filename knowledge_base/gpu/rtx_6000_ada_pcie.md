@@ -12,7 +12,7 @@
 - Interconnect: PCIe Gen4 x16, 64 GB/s; no NVLink
 - Display: 4x DisplayPort 1.4a
 
-## Performance (TFLOPS)
+## Performance
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP32 | 91.1 | - |
@@ -24,7 +24,7 @@
 | INT8/INT4 (TOPS) | 728.9 | 1,457.8 |
 | RT Core | 210.6 | - |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_89)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 100 KB per SM (99 KB per block; above 48 KB requires dynamic
   shared-memory opt-in)
@@ -32,7 +32,7 @@
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (Ada Lovelace whitepaper, sm_89)
+## SM Architecture Details
 - 142 SMs (full AD102-class die); per SM: 128 FP32 cores, 64 INT32 cores,
   2 FP64 cores (1/64 of the FP32 rate), 4 fourth-generation Tensor cores,
   1 RT core, 16 SFUs, and 4 warp schedulers
@@ -40,11 +40,9 @@
 - L2 cache: 96 MB
 - Clock: 915 MHz base / ~2.5 GHz boost
 
-## Notes
-- Professional workstation card: ECC GDDR6, vGPU profiles, and Quadro Sync II
-  support; no MIG and no NVLink.
-- The full AD102 die and 48 GB frame buffer make it suitable for
-  memory-bound inference/fine-tuning; tensor throughput is in the same class as
-  L40S but with professional drivers and ECC.
+## Hardware Notes
+- ECC GDDR6, vGPU profiles, and Quadro Sync II support; no MIG and no NVLink.
+- The 48 GB frame buffer suits memory-bound inference/fine-tuning; tensor
+  throughput is in the L40S class.
 - FP8 and 2:4 structured sparsity are available on sm_89.
 - AI figure: 1,457.8 TOPS (FP8 with sparsity); dense is half.

@@ -13,7 +13,7 @@
 - TDP: up to 1000 W
 - Interconnect: NVLink 5, 1.8 TB/s bidirectional; PCIe Gen5
 
-## Performance (TFLOPS, dense / with sparsity)
+## Performance
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP4 | 9,000 | 18,000 |
@@ -24,20 +24,20 @@
 | FP32 | 75 | - |
 | FP64 | 37 | - |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_100)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread; setmaxnreg range 24-256 on sm_100a)
 - Shared memory: 228 KB per SM (227 KB per block)
 - Max threads per SM: 2048; max blocks per SM: 32
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (CUDA Guide §20.9, sm_100)
+## SM Architecture Details
 - Per SM: 128 FP32 cores, 64 FP64 cores, 64 INT32 cores, 4 fifth-generation tensor cores (tcgen05), 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 256 KB per SM; smem carveout options: 0/8/16/32/64/100/132/164/196/228 KB
 - Constant cache per SM: 8 KB working set (64 KB total constant memory)
 - SM count: NVIDIA does not publish it; query cudaDeviceProp.multiProcessorCount at runtime.
 
-## Notes
+## Hardware Notes
 - Same GB100 dual-die silicon as B100 with a higher power envelope (1000 W vs 700 W), hence higher clocks and throughput.
 - tcgen05.mma with TMEM accumulators; TMEM is a scarce per-CTA resource (256 KB) that must be managed explicitly.
 - The NVIDIA Blackwell Technical Brief Table 3 lists 7.7 TB/s for the 192 GB config; NVIDIA HGX/DGX B200 documentation quotes 8 TB/s. Both refer to the same HBM3e part.

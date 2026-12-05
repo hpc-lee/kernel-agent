@@ -23,7 +23,7 @@
 
 Other per-precision dense/sparse TFLOPS figures are intentionally omitted.
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_120)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 100 KB per SM (99 KB per block; above 48 KB requires dynamic
   shared-memory opt-in)
@@ -31,13 +31,13 @@ Other per-precision dense/sparse TFLOPS figures are intentionally omitted.
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (Blackwell, sm_120)
+## SM Architecture Details
 - Per SM: 128 FP32 cores, 64 INT32 cores, 4 fifth-generation Tensor cores,
   1 fourth-generation RT core, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 size: not published; omitted
 
-## Notes
+## Hardware Notes
 - Professional Blackwell card: ECC GDDR7, MIG, vGPU/workstation drivers, and
   RTX PRO Sync support; there is no NVLink.
 - Compute capability 12.0 (`sm_120`); compile with `-arch=sm_120`.

@@ -13,7 +13,7 @@
 - TDP: 350 W (PCIe)
 - Interconnect: PCIe Gen5 x16, 128 GB/s; 2-way NVLink bridge, 400 GB/s
 
-## Performance (TFLOPS; tensor figures with sparsity)
+## Performance
 | Precision | PCIe |
 |---|---|
 | FP64 | 0.8 |
@@ -25,21 +25,21 @@
 | FP8 Tensor Core | 3,026 |
 | INT8 (TOPS) | 3,026 |
 
-## Architecture Limits (CUDA Programming Guide Table 27, sm_90)
+## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
 - Shared memory: 228 KB per SM (227 KB per block)
 - Max threads per SM: 2048; max blocks per SM: 32
 - Warp size: 32; max 1024 threads per block
 - Constant memory: 64 KB
 
-## SM Architecture Details (CUDA Guide §20.8, sm_90)
+## SM Architecture Details
 - Per SM: 128 FP32 cores, 64 INT32 cores, 4 fourth-generation tensor cores
   (FP8 E4M3/E5M2 + Transformer Engine), 16 SFUs, 4 warp schedulers; FP64 is
   restricted to 0.8 TFLOPS on the PCIe card
 - Unified L1/shared-memory data cache: 256 KB per SM
 - Clock: lower than the SXM5 card
 
-## Notes
+## Hardware Notes
 - H800 PCIe uses HBM2e at 2.0 TB/s, not the SXM5 card's HBM3 at 3.35 TB/s.
 - The PCIe card has lower FP32/tensor throughput than SXM5 (see table) and a
   350 W TDP.

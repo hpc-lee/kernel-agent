@@ -16,7 +16,7 @@ SM count, memory bandwidth, L2 size, TDP, dense FP4, FP8, INT8, FP64, and clock
 figures are not published. Those values are omitted rather than filled from
 third-party estimates.
 
-## Notes
+## Hardware Notes
 - Blackwell Ultra is tuned for FP4/FP8 inference; no full SM-level specification
   is published.
 - The `sm_103a` compile target follows the a-variant policy and must be
