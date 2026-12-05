@@ -9,6 +9,10 @@ MEASURED EVIDENCE:
 - Route: kernel
 - e2e: 2.0 ms
 
+MODIFICATION SCOPE:
+Scope: kernel body.
+Modify the kernel implementation; do not modify the driver or test harness.
+
 APPLY THIS TECHNIQUE:
 OPTIMIZATION STRATEGY: algorithmic_changes
 

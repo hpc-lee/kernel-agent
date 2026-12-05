@@ -230,6 +230,38 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertNotIn("ANTI-CHEAT", self.names(clean))
 
+    def test_generation_modification_scope(self):
+        kernel_prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            target_kernel="k2",
+        )
+        self.assertIn("MODIFICATION SCOPE", self.names(kernel_prompt))
+        self.assertIn("kernel `k2`", kernel_prompt.text)
+        self.assertIn("Keep other kernels", kernel_prompt.text)
+
+        launcher_prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="api_overhead_dominant",
+            route="launcher",
+            evidence=EVIDENCE,
+            technique_name="cuda_graphs",
+            generation_excerpt="Capture the launch sequence.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+        )
+        self.assertIn("launcher / host-side call path", launcher_prompt.text)
+        self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
+
     def test_repair_has_no_strategy_ncu_or_history(self):
         error = "error: expression must have a constant value"
         prompt = build_repair_prompt(

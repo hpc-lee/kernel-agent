@@ -744,6 +744,30 @@ def build_technique_prompt(
     return _make_prompt("technique", sections)
 
 
+def _modification_scope(route: str, target_kernel: str) -> str:
+    """State exactly where the generated change is allowed to land."""
+    if route == "launcher":
+        return (
+            "Scope: launcher / host-side call path.\n"
+            "Modify the host launch/setup code inside "
+            "launch_gpu_implementation.\n"
+            "Do NOT optimize kernel internals unless the selected strategy "
+            "explicitly requires kernel changes."
+        )
+    if target_kernel:
+        return (
+            f"Scope: kernel `{target_kernel}`.\n"
+            f"Modify kernel `{target_kernel}` and its device helpers.\n"
+            "Keep other kernels and the host launch path unchanged unless the "
+            "selected strategy explicitly requires it."
+        )
+    return (
+        "Scope: kernel body.\n"
+        "Modify the kernel implementation; do not modify the driver or test "
+        "harness."
+    )
+
+
 def build_generation_prompt(
     kb: KnowledgeBase,
     *,
@@ -760,13 +784,6 @@ def build_generation_prompt(
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
-    target_rule = (
-        "- Focus changes on the target kernel; keep other kernels unchanged "
-        "unless the selected strategy explicitly requires a cross-kernel "
-        "change.\n"
-        if target_kernel
-        else ""
-    )
     sections = [
         _section(
             "ROLE",
@@ -781,6 +798,10 @@ def build_generation_prompt(
             f"- Route: {route}\n"
             + (f"- Target kernel: {target_kernel}\n" if target_kernel else "")
             + f"\nMEASURED EVIDENCE:\n{evidence or '- (not provided)'}",
+        ),
+        _section(
+            "MODIFICATION SCOPE",
+            _modification_scope(route, target_kernel),
         ),
         _section(
             "APPLY THIS TECHNIQUE",
@@ -820,8 +841,7 @@ def build_generation_prompt(
             "- Preserve the exact input/output dtype, accumulation precision, "
             "and tolerance defined by driver.cpp; do not assume fp32 or a "
             "fixed tolerance.\n"
-            + target_rule
-            + "- Apply only changes motivated by the strategy and measured "
+            "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
             "- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, "
             "etc.); the build links only the CUDA runtime, the C++ standard "
