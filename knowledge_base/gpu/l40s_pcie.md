@@ -3,7 +3,8 @@
 ## Overview
 - Architecture: Ada Lovelace (AD102), sm_89
 - 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
-- Dual-slot PCIe card; 350 W; launched 2023
+- Dual-slot PCIe card; 350 W
+- Release: announced 2023-08-08 at SIGGRAPH
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 864 GB/s
@@ -16,7 +17,6 @@
 | Precision | Dense | With sparsity |
 |---|---|---|
 | FP32 | 91.6 | - |
-| FP64 | ~1.43 | - |
 | TF32 Tensor Core | 183 | 366 |
 | BF16 Tensor Core | 362.05 | 733 |
 | FP16 Tensor Core | 362.05 | 733 |
@@ -33,12 +33,11 @@
 - Constant memory: 64 KB
 
 ## SM Architecture Details (Ada Lovelace whitepaper, sm_89)
-- 142 SMs; per SM: 128 FP32 cores, 64 INT32 cores, 2 FP64 cores (1/64 of the FP32
-  rate), 4 fourth-generation Tensor cores, 1 RT core, 16 SFUs, and 4 warp
-  schedulers
+- 142 SMs; per SM: 128 FP32 cores, 64 INT32 cores, 4 fourth-generation Tensor
+  cores, 1 RT core, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 96 MB
-- Clock: up to ~2.52 GHz boost
+- FP64 throughput is not listed in the official L40S datasheet; omitted.
 
 ## Notes
 - L40S is the higher-power L40 variant (350 W vs 300 W) with slightly higher
@@ -50,5 +49,6 @@
 
 ## Source
 - NVIDIA L40S GPU Datasheet
+- NVIDIA SIGGRAPH 2023 L40S announcement (2023-08-08)
 - NVIDIA Ada Lovelace GPU Architecture Whitepaper
 - CUDA C++ Programming Guide Table 27 (sm_89)

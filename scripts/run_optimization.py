@@ -58,6 +58,7 @@ async def process_problem(entry, folder, semaphore):
             model=config.MODEL,
             gpu_model=config.GPU_MODEL,
             gpu_sm=config.GPU_SM,
+            gpu_form_factor=config.GPU_FORM_FACTOR,
             test_code_path=entry["driver_cpp_path"],
             init_code_path=entry["init_cu_path"],
         )
@@ -171,10 +172,11 @@ async def async_main():
 
     config.print_config(logger)
 
-    if not config.GPU_MODEL or not config.GPU_SM:
+    if not config.GPU_MODEL or not config.GPU_SM or not config.GPU_FORM_FACTOR:
         logger.error(
-            "GPU_MODEL and GPU_SM must be set in scripts/run_kernel_agent.sh "
-            "(e.g. export GPU_MODEL=a40; export GPU_SM=sm_86)."
+            "GPU_MODEL, GPU_SM, and GPU_FORM_FACTOR must be set in "
+            "scripts/run_kernel_agent.sh (e.g. export GPU_MODEL=a40; "
+            "export GPU_SM=sm_86; export GPU_FORM_FACTOR=pcie)."
         )
         return
 

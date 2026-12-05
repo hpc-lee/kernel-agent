@@ -25,6 +25,7 @@ export REASONING_EFFORT=max
 # GPU_SM is the nvcc architecture flag.
 export GPU_MODEL=a40
 export GPU_SM=sm_86
+export GPU_FORM_FACTOR=pcie
 
 # Shared compile / GPU services (already running; may be remote).
 # Start them separately with scripts/start_shared_services.sh.

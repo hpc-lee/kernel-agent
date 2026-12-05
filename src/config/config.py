@@ -33,9 +33,11 @@ class SystemConfig:
     )
 
     # Fixed target GPU hardware, provided by the launcher script.
-    # GPU_MODEL selects knowledge_base/gpu/<model>.md; GPU_SM is passed to nvcc.
+    # GPU_MODEL + GPU_FORM_FACTOR select knowledge_base/gpu/<model>_<form>.md;
+    # GPU_SM is passed to nvcc.
     GPU_MODEL = _GPU_MODEL
     GPU_SM = _GPU_SM
+    GPU_FORM_FACTOR = os.getenv("GPU_FORM_FACTOR", "").strip()
 
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     NUM_ITERATIONS = int(os.getenv("NUM_ITERATIONS", "200"))
@@ -67,7 +69,7 @@ class SystemConfig:
         config_str = f"""
 - Using {cls.MODEL} for generation
 - Output model directory: {cls.OUTPUT_MODEL_NAME}
-- GPU: {cls.GPU_MODEL} ({cls.GPU_SM})
+- GPU: {cls.GPU_MODEL} / {cls.GPU_FORM_FACTOR} ({cls.GPU_SM})
 - Compiler server: {cls.COMPILE_SERVER_URL}
 - GPU server: {cls.GPU_SERVER_URL}
 - Iterations: {cls.NUM_ITERATIONS}

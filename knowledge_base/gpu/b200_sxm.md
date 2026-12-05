@@ -4,7 +4,8 @@
 - Architecture: Blackwell (GB100, dual-die), sm_100a (architecture-specific target)
 - 208 billion transistors
 - Fifth-generation Tensor cores (tcgen05)
-- Form factor: SXM; launched 2024
+- Form factor: SXM
+- Release: announced 2024-03-18 at GTC; shipping from late 2024
 
 ## Key Specifications
 - Memory: up to 192 GB HBM3e (HGX/DGX B200 systems ship 180 GB), 8 TB/s bandwidth
@@ -34,7 +35,7 @@
 - Per SM: 128 FP32 cores, 64 FP64 cores, 64 INT32 cores, 4 fifth-generation tensor cores (tcgen05), 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 256 KB per SM; smem carveout options: 0/8/16/32/64/100/132/164/196/228 KB
 - Constant cache per SM: 8 KB working set (64 KB total constant memory)
-- SM count: 148 total (2 dies x 74 enabled), third-party consensus; NVIDIA does not publish it. Query cudaDeviceProp.multiProcessorCount at runtime.
+- SM count: NVIDIA does not publish it; query cudaDeviceProp.multiProcessorCount at runtime.
 
 ## Notes
 - Same GB100 dual-die silicon as B100 with a higher power envelope (1000 W vs 700 W), hence higher clocks and throughput.
@@ -43,5 +44,6 @@
 
 ## Source
 - NVIDIA Blackwell Architecture Technical Brief (official PDF, per-GPU table)
+- NVIDIA GTC 2024 Blackwell announcement (2024-03-18)
 - NVIDIA HGX/DGX B200 documentation (180 GB, 8 TB/s)
 - CUDA C++ Programming Guide Table 27 (sm_100); Blackwell Tuning Guide

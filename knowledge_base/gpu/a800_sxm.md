@@ -1,16 +1,17 @@
-# NVIDIA A800 GPU
+# NVIDIA A800 GPU (SXM4 80GB)
 
 ## Overview
 - Architecture: Ampere (GA100), sm_80 (same die as A100, China-market variant)
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
-- Form factors: SXM4 and PCIe (80 GB)
-- Scope: 80 GB SXM4 and PCIe variants only; the 40 GB variant is out of scope.
+- Form factor: SXM4 (HGX A800)
+- Release: 2022-11 (NVIDIA confirmed; production in Q3 2022)
+- Scope: SXM4 80 GB only. The PCIe and 40 GB variants are out of scope.
 
 ## Key Specifications
-- SXM4 80 GB: HBM2e, 2,039 GB/s, TDP 400 W
-- PCIe 80 GB: HBM2e, 1,935 GB/s, TDP 300 W
+- Memory: 80 GB HBM2e, 2,039 GB/s
 - L2 cache: 40 MB
-- Interconnect: NVLink 400 GB/s (SXM4) / 2-way NVLink bridge 400 GB/s (PCIe); PCIe Gen4 64 GB/s
+- TDP: 400 W (SXM4)
+- Interconnect: NVLink 400 GB/s (SXM4 via HGX)
 
 ## Performance (TFLOPS)
 | Precision | Dense | With sparsity |
@@ -21,7 +22,7 @@
 | TF32 Tensor Core | 156 | 312 |
 | FP16 Tensor Core | 312 | 624 |
 | BF16 Tensor Core | 312 | 624 |
-| INT8 (TOPS) | 624 | 1248 |
+| INT8 (TOPS) | 624 | 1,248 |
 
 ## Architecture Limits (CUDA Programming Guide Table 27, sm_80)
 - Registers per SM: 64 K (255 per thread)
@@ -31,15 +32,21 @@
 - Constant memory: 64 KB
 
 ## SM Architecture Details (CUDA Guide §20.7, sm_80)
-- Per SM: 64 FP32 cores, 32 FP64 cores, 64 INT32 cores, 4 third-generation tensor cores, 16 SFUs, 4 warp schedulers
+- Per SM: 64 FP32 cores, 32 FP64 cores, 64 INT32 cores, 4 third-generation
+  tensor cores, 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 192 KB per SM (configurable carveout)
-- Constant cache per SM: 8 KB working set (64 KB total constant memory)
 - Clock: up to 1410 MHz boost
 
 ## Notes
-- A800 is the restricted-export variant of A100 for the China market: memory capacity and bandwidth are unchanged; NVLink is reduced to 400 GB/s (A100: 600 GB/s).
-- Optimization implication: single-GPU kernel performance is identical to A100; only multi-GPU scale-up differs.
+- A800 is the restricted-export variant of A100 for the China market: memory
+  capacity and bandwidth are unchanged; NVLink is reduced to 400 GB/s
+  (A100 SXM4: 600 GB/s).
+- Optimization implication: single-GPU kernel performance is identical to A100;
+  only multi-GPU scale-up differs.
+- Supports `cp.async`, TF32/BF16, and 2:4 structured sparsity; no FP8.
 
 ## Source
-- NVIDIA A800 launch/OEM specifications (SXM4 80 GB, PCIe 80 GB)
+- NVIDIA A800 OEM specifications (SXM4 80 GB)
+- NVIDIA statement on A800 availability (2022-11, as reported by Reuters and
+  Bloomberg)
 - CUDA C++ Programming Guide Table 27 (sm_80)

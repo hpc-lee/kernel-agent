@@ -3,6 +3,7 @@
 ## Overview
 - Architecture: Hopper (GH100), sm_90a
 - Form factor: SXM5 (8-GPU HGX board)
+- Release: 2024 (China market; no official NVIDIA launch date)
 - China-market variant; NVIDIA has not published a public H20 datasheet
 
 ## Key Specifications (official OEM source)

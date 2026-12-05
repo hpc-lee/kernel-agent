@@ -3,7 +3,8 @@
 ## Overview
 - Architecture: Ampere (GA102), sm_86
 - 84 SMs, 10,752 CUDA cores, 336 third-generation Tensor cores, 84 RT cores
-- Dual-slot PCIe card; launched 2020
+- Dual-slot PCIe card
+- Release: announced 2020-10-05 at GTC; availability December 2020
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 768 GB/s
@@ -50,5 +51,6 @@
 
 ## Source
 - NVIDIA RTX A6000 Datasheet
+- NVIDIA GTC 2020 RTX A6000 announcement (2020-10-05)
 - NVIDIA Ampere Architecture Whitepaper
 - CUDA C++ Programming Guide Table 27 (sm_86)

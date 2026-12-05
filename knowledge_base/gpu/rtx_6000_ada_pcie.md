@@ -3,7 +3,8 @@
 ## Overview
 - Architecture: Ada Lovelace (AD102), sm_89
 - 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
-- Dual-slot PCIe card; launched 2022
+- Dual-slot PCIe card
+- Release: announced 2022-09-20 at GTC; released December 2022
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 960 GB/s
@@ -51,5 +52,6 @@
 
 ## Source
 - NVIDIA RTX 6000 Ada Generation Datasheet
+- NVIDIA GTC 2022 RTX 6000 Ada announcement (2022-09-20)
 - NVIDIA Ada Lovelace GPU Architecture Whitepaper
 - CUDA C++ Programming Guide Table 27 (sm_89)

@@ -29,6 +29,7 @@ class KernelAgent:
         gpu_sm: str,
         test_code_path: Path,
         init_code_path: Path,
+        gpu_form_factor: str = "",
         *,
         knowledge: KnowledgeBase | None = None,
         chat: ChatModel | None = None,
@@ -45,6 +46,7 @@ class KernelAgent:
         self.model = model
         self.gpu_model = gpu_model
         self.gpu_sm = gpu_sm
+        self.gpu_form_factor = gpu_form_factor
 
         self.test_code_path = Path(test_code_path)
         self.test_code = self.test_code_path.read_text()
@@ -53,7 +55,7 @@ class KernelAgent:
         self.init_code_path = Path(init_code_path)
         self.init_code = self.init_code_path.read_text()
 
-        self.gpu_info = load_gpu_info(gpu_model)
+        self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
         self.chat = chat or OpenAIChatModel(model, self.agent_logger)
         self.profiler = profiler or KernelProfiler(self.agent_logger)

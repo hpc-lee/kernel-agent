@@ -3,7 +3,8 @@
 ## Overview
 - Architecture: Ampere (GA102), sm_86
 - 84 SMs, 10,752 FP32 cores, 336 third-generation Tensor cores, 84 RT cores
-- Form factor: PCIe dual-slot, launched 2020
+- Form factor: PCIe dual-slot
+- Release: announced 2020-10-05 at GTC; A40 availability Q1 2021
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 696 GB/s bandwidth
@@ -45,4 +46,5 @@
 ## Source
 - NVIDIA A40 datasheet / product brief (compute, memory, NVLink, power)
 - NVIDIA A40 product page (NVLink 112.5 GB/s, PCIe Gen4, 300 W)
+- NVIDIA GTC 2020 A40 announcement (2020-10-05)
 - CUDA C++ Programming Guide Table 27 (sm_86)

@@ -128,12 +128,14 @@ export GPU_FORM_FACTOR=sxm     # sxm | pcie
 | a100, a800 | sm_80 |
 | h100, h200, h800, h20 | sm_90a |
 | b100, b200 | sm_100a |
-| b300 | sm_103a |
+| b300 | verify with installed CUDA toolchain (official datasheet does not state) |
 | a40, rtx_a6000 | sm_86 |
 | l40, l40s, rtx_6000_ada | sm_89 |
 | rtx_pro_6000 | sm_120 |
 
 脚本里的 `GPU_SM` 必须等于表中值；表格写死在 `scripts/check_shared_services.py`。
+B300 的 `sm_103a` 没有官方 datasheet 来源，因此预检只校验 nvcc 支持与实际
+`compute_cap`，并要求脚本显式给出 `GPU_SM`；不要把 `sm_103a` 当作官方事实。
 
 ### 4.2 型号支持的形态
 

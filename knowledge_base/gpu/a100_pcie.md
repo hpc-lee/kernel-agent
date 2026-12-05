@@ -1,17 +1,17 @@
-# NVIDIA A100 GPU
+# NVIDIA A100 GPU (PCIe 80GB)
 
 ## Overview
 - Architecture: Ampere (GA100), sm_80
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
-- Form factors: SXM4 and PCIe (80 GB); launched 2020
-- Scope: 80 GB SXM4 and PCIe variants only; 40 GB variants are out of scope.
+- Form factor: PCIe
+- Release: 80 GB announced 2020-11-16; partner systems from H1 2021
+- Scope: PCIe 80 GB only. The SXM4 and 40 GB variants are out of scope.
 
 ## Key Specifications
-- Memory: 80 GB HBM2e
-- Memory bandwidth: 2,039 GB/s (SXM4); 1,935 GB/s (PCIe 80 GB)
+- Memory: 80 GB HBM2e, 1,935 GB/s
 - L2 cache: 40 MB
-- TDP: 400 W (SXM4); 300 W (PCIe 80 GB)
-- Interconnect: NVLink 600 GB/s (SXM4 via HGX); PCIe Gen4 64 GB/s; 2-way NVLink bridge 600 GB/s on PCIe cards
+- TDP: 300 W (PCIe 80 GB)
+- Interconnect: PCIe Gen4 x16, 64 GB/s; 2-way NVLink bridge, 600 GB/s
 
 ## Performance (TFLOPS)
 | Precision | Dense | With sparsity |
@@ -22,7 +22,7 @@
 | TF32 Tensor Core | 156 | 312 |
 | FP16 Tensor Core | 312 | 624 |
 | BF16 Tensor Core | 312 | 624 |
-| INT8 (TOPS) | 624 | 1248 |
+| INT8 (TOPS) | 624 | 1,248 |
 
 ## Architecture Limits (CUDA Programming Guide Table 27, sm_80)
 - Registers per SM: 64 K (255 per thread)
@@ -32,16 +32,20 @@
 - Constant memory: 64 KB
 
 ## SM Architecture Details (CUDA Guide §20.7, sm_80)
-- Per SM: 64 FP32 cores, 32 FP64 cores, 64 INT32 cores, 4 third-generation tensor cores, 16 SFUs, 4 warp schedulers
+- Per SM: 64 FP32 cores, 32 FP64 cores, 64 INT32 cores, 4 third-generation
+  tensor cores, 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 192 KB per SM (configurable carveout)
-- Constant cache per SM: 8 KB working set (64 KB total constant memory)
 - Clock: up to 1410 MHz boost
 
 ## Notes
-- First generation with TF32, BF16, and 2:4 structured sparsity on tensor cores.
+- Same GA100 SM and 108-SM count as the SXM4 card; the PCIe 80 GB card has
+  1,935 GB/s instead of 2,039 GB/s and a 300 W TDP.
+- 2-way NVLink bridge is available on the PCIe card; it is not an SXM/HGX
+  scale-out fabric.
 - No FP8 support (FP8 starts at sm_89).
-- cp.async (sm_80+) available for global-to-shared asynchronous copies.
 
 ## Source
-- NVIDIA A100 Tensor Core GPU Datasheet (80 GB SXM4 / PCIe)
+- NVIDIA Newsroom, "NVIDIA Doubles Down: Announces A100 80GB GPU"
+  (2020-11-16)
+- NVIDIA A100 Tensor Core GPU Datasheet (PCIe 80 GB)
 - CUDA C++ Programming Guide Table 27 (sm_80)

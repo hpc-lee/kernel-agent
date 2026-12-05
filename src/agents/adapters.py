@@ -48,10 +48,11 @@ class GpuRunner(Protocol):
     ) -> tuple[str, str]: ...
 
 
-def load_gpu_info(gpu_model: str) -> str:
+def load_gpu_info(gpu_model: str, form_factor: str = "") -> str:
     """Load the target GPU hardware document, or "" if unavailable."""
     repo_root = Path(__file__).resolve().parents[2]
-    gpu_path = repo_root / "knowledge_base" / "gpu" / f"{gpu_model}.md"
+    name = f"{gpu_model}_{form_factor}" if form_factor else gpu_model
+    gpu_path = repo_root / "knowledge_base" / "gpu" / f"{name}.md"
     if gpu_path.exists():
         return gpu_path.read_text(encoding="utf-8")
     return ""

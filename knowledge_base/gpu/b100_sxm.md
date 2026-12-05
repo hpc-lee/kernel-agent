@@ -3,7 +3,8 @@
 ## Overview
 - Architecture: Blackwell (GB100, dual-die), sm_100a (architecture-specific target)
 - Fifth-generation Tensor cores (tcgen05)
-- Form factor: SXM; launched 2024
+- Form factor: SXM
+- Release: announced 2024-03-18 at GTC; Blackwell products expected later in 2024
 
 ## Key Specifications
 - Memory: 192 GB HBM3e, 8 TB/s bandwidth
@@ -16,8 +17,10 @@
 |---|---|---|
 | FP4 | 7,000 | 14,000 |
 | FP8 | 3,500 | 7,000 |
-| FP16/BF16 | ~1,750 | ~3,500 |
 | FP64 | 30 | - |
+
+FP16/BF16 figures are not published in the cited launch material and are
+omitted rather than estimated.
 
 ## Architecture Limits (CUDA Programming Guide Table 27, sm_100)
 - Registers per SM: 64 K (255 per thread; setmaxnreg range 24-256 on sm_100a)
@@ -40,5 +43,5 @@
 
 ## Source
 - NVIDIA Blackwell Architecture Technical Brief (official PDF)
-- NVIDIA GTC 2024 B100 launch figures (memory, bandwidth, FP4/FP8, TDP)
+- NVIDIA GTC 2024 Blackwell announcement (2024-03-18)
 - CUDA C++ Programming Guide Table 27 (sm_100); Blackwell Tuning Guide
