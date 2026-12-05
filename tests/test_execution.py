@@ -209,6 +209,8 @@ class RepairGuidanceTests(unittest.TestCase):
             "NUMERICS VERIFICATION FAILURE", 3, "", "failed: 2/10\nFAIL x"
         )
         self.assertIn("repair attempt 3", late)
+        self.assertIn("most suspicious or complex construct", late)
+        self.assertNotIn("most recently changed", late)
         async_late = repair_guidance(
             "NUMERICS VERIFICATION FAILURE", 3, "cp.async", "failed: 1/2"
         )

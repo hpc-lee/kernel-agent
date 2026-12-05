@@ -496,9 +496,9 @@ def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) ->
                 "any read-before-ready path.\n"
             )
         return diagnostics + (
-            f"This is repair attempt {attempt} of this defect - previous "
-            "hypotheses have NOT located it by exhaustive analysis. Do NOT "
-            "re-derive the whole pipeline by hand again.\n"
+            f"This is repair attempt {attempt} of this defect. Earlier fixes "
+            "have not resolved it. Do NOT re-derive the whole pipeline by "
+            "hand again.\n"
             + async_note
             + "If the mismatch magnitudes are comparable to the output scale "
             "(not a sparse few elements), treat this as an "
@@ -507,7 +507,8 @@ def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) ->
             "fp32 accumulation, fp32 for fp16) in one pass instead of hunting "
             "further. Re-check only the indexing of the FIRST mismatched "
             "element above. If you cannot pinpoint the defect, SIMPLIFY the "
-            "most recently changed construct (not the whole kernel).\n"
+            "most suspicious or complex construct in the current kernel (not "
+            "the whole kernel).\n"
         )
     if "stability" in kind:
         return (

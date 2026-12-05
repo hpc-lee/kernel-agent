@@ -1,5 +1,6 @@
 import unittest
 
+from src.agents.errors import FailureKind
 from src.agents.knowledge import (
     COMBINATION_SECTIONS,
     STRATEGY_SECTIONS,
@@ -104,6 +105,33 @@ class MatcherTests(unittest.TestCase):
 
     def test_unknown_pitfall_is_empty(self):
         self.assertEqual(self.kb.match_pitfall("everything is fine"), "")
+
+    def test_pitfall_filtered_by_failure_kind(self):
+        compile_text = "error: expression must have a constant value"
+        self.assertIn(
+            "Pitfall 1",
+            self.kb.match_pitfall(
+                compile_text, kind=FailureKind.COMPILE
+            ),
+        )
+        self.assertNotIn(
+            "Pitfall 1",
+            self.kb.match_pitfall(compile_text, kind=FailureKind.RUNTIME),
+        )
+        self.assertIn(
+            "Pitfall 10",
+            self.kb.match_pitfall(
+                "CUDA error: misaligned address",
+                kind=FailureKind.RUNTIME,
+            ),
+        )
+        self.assertNotIn(
+            "Pitfall 10",
+            self.kb.match_pitfall(
+                "CUDA error: misaligned address",
+                kind=FailureKind.NUMERICS,
+            ),
+        )
 
 
 if __name__ == "__main__":

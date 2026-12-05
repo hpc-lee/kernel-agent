@@ -601,6 +601,9 @@ async def repair_until_valid(
             logger.warning(
                 f"Step {step}, retry {attempt}/{max_attempts} failed: {report}"
             )
+            pitfalls = kb.match_pitfall(
+                report, kind=classify_failure(exc)
+            )
             prompt = build_repair_prompt(
                 error_type=error_type,
                 error_report=report,
@@ -611,7 +614,7 @@ async def repair_until_valid(
                 defect_guidance=repair_guidance(
                     error_type, attempt, code, report
                 ),
-                pitfalls=kb.match_pitfall(report),
+                pitfalls=pitfalls,
                 max_attempts=max_attempts,
             )
             text = await chat.complete(

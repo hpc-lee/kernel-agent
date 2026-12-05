@@ -14,6 +14,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from .errors import FailureKind
+
 __all__ = [
     "KnowledgeError",
     "Route",
@@ -447,11 +449,23 @@ class KnowledgeBase:
             raise KnowledgeError(
                 f"expected 12 pitfalls, got {len(self._pitfalls)}"
             )
+        valid_kinds = {kind.value for kind in FailureKind}
         for pitfall in self._pitfalls:
             patterns = pitfall.get("regex", [])
             if not pitfall.get("exact") and not patterns:
                 raise KnowledgeError(
                     f"pitfall {pitfall.get('id')} has no exact or regex pattern"
+                )
+            kinds = pitfall.get("kinds")
+            if not isinstance(kinds, list) or not kinds:
+                raise KnowledgeError(
+                    f"pitfall {pitfall.get('id')} has no applicable kinds"
+                )
+            invalid = set(kinds) - valid_kinds
+            if invalid:
+                raise KnowledgeError(
+                    f"pitfall {pitfall.get('id')} has invalid kinds "
+                    f"{sorted(invalid)}"
                 )
             for pattern in patterns:
                 try:
@@ -633,13 +647,19 @@ class KnowledgeBase:
             )
         return header + "\n\n" + "\n\n".join(entries)
 
-    def match_pitfall(self, error_text: str) -> str:
-        """Return the top-2 pitfalls matched from the error text only."""
+    def match_pitfall(
+        self,
+        error_text: str,
+        kind: FailureKind | None = None,
+    ) -> str:
+        """Return the top-2 pitfalls matching the error text and failure kind."""
         text = error_text or ""
         if not text.strip():
             return ""
         scored = []
         for pitfall in self._pitfalls:
+            if kind is not None and kind.value not in pitfall.get("kinds", []):
+                continue
             exact_hits = sum(
                 1
                 for exact in pitfall.get("exact", [])
@@ -663,7 +683,7 @@ class KnowledgeBase:
         if not scored:
             return ""
         scored.sort(key=lambda item: item[:4], reverse=True)
-        lines = ["RELEVANT CODE PITFALLS (matched from the error report):"]
+        lines: list[str] = []
         for _, _, _, _, pitfall in scored[:2]:
             lines.append(
                 f"Pitfall {pitfall['id']} - {pitfall['title']}\n"

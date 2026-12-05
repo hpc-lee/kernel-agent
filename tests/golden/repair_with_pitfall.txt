@@ -39,8 +39,9 @@ Your job is to fix the defect ONLY:
 DEFECT GUIDANCE:
 Fix only the concrete error lines.
 
-RELEVANT CODE PITFALLS:
-RELEVANT CODE PITFALLS (matched from the error report):
+CANDIDATE CODE PITFALLS:
+Auto-matched from the error text; verify before applying.
+
 Pitfall 1 - Variable-length arrays in __shared__ memory
   Observed error: error: expression must have a constant value / a variable length array cannot have static storage duration
   Wrong: __shared__ float sA[M_TILE][K_pad] where K_pad is computed from a kernel argument (const int from runtime is NOT a constant expression).

@@ -141,7 +141,8 @@ class PromptBoundaryTests(unittest.TestCase):
             pitfalls=self.kb.match_pitfall(error),
         )
         names = self.names(prompt)
-        self.assertIn("RELEVANT CODE PITFALLS", names)
+        self.assertIn("CANDIDATE CODE PITFALLS", names)
+        self.assertIn("verify before applying", prompt.text)
         self.assertIn("Pitfall 1", prompt.text)
         self.assertNotIn("NCU PROFILE", names)
         self.assertNotIn("HISTORY", names)
@@ -149,6 +150,32 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("OPTIMIZATION STRATEGY", prompt.text)
         self.assertIn("Do NOT introduce external libraries", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
+
+    def test_repair_numerics_explains_driver_format(self):
+        prompt = build_repair_prompt(
+            error_type="NUMERICS VERIFICATION FAILURE",
+            error_report="FAIL 001 dist=0 fp16 maxdiff=0.125",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Check precision and indexing.",
+        )
+        self.assertIn("DRIVER OUTPUT FORMAT", self.names(prompt))
+        self.assertIn("FAIL <key> dist=<n> <tag> maxdiff=<x>", prompt.text)
+        self.assertIn("failed: N/M checks", prompt.text)
+
+    def test_repair_compile_has_no_driver_format(self):
+        prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report="error: bad thing",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix only the concrete error lines.",
+        )
+        self.assertNotIn("DRIVER OUTPUT FORMAT", self.names(prompt))
 
     def test_policy_table(self):
         self.assertFalse(POLICIES["generation"].include_pitfalls)

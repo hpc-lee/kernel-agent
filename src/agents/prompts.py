@@ -690,33 +690,57 @@ def build_repair_prompt(
             f"{error_type} (repair attempt {attempt}/{max_attempts})",
         ),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
-        _section(
-            "EXECUTION HARNESS / CONTRACT",
-            "This is the fixed test side; DO NOT modify it. It defines the "
-            "input precision, the real dimensions, the "
-            "launch_gpu_implementation entry signature (argument "
-            "count/types/order) and the numerical verification:\n"
-            f"```cpp\n{driver_code}\n```",
-        ),
-        _section(
-            "CURRENT KERNEL IMPLEMENTATION",
-            f"```cuda\n{code}\n```",
-        ),
-        _section(
-            "TARGET GPU",
-            f"```\n{gpu_info}\n```" if gpu_info else "",
-        ),
-        _section("REPAIR CONTRACT", repair_contract),
-        _section("DEFECT GUIDANCE", defect_guidance),
-        _section("RELEVANT CODE PITFALLS", pitfalls),
-        _section(
-            "RESPONSE FORMAT",
-            "Respond with ONLY the corrected, complete init.cu code in one "
-            "```cuda code block — nothing else, no explanations. Keep comments "
-            "minimal: at most one short line per non-obvious algorithm point; "
-            "no file headers, no banner lines.",
-        ),
     ]
+    if "NUMERICS" in (error_type or "").upper():
+        sections.append(
+            _section(
+                "DRIVER OUTPUT FORMAT",
+                "The driver reports numerical failures as:\n"
+                "FAIL <key> dist=<n> <tag> maxdiff=<x>\n"
+                "failed: N/M checks\n"
+                "`key` identifies the shape, `dist` and `tag` identify the "
+                "failing check, and `maxdiff` is the maximum absolute "
+                "difference for that check.",
+            )
+        )
+    sections.extend(
+        [
+            _section(
+                "EXECUTION HARNESS / CONTRACT",
+                "This is the fixed test side; DO NOT modify it. It defines the "
+                "input precision, the real dimensions, the "
+                "launch_gpu_implementation entry signature (argument "
+                "count/types/order) and the numerical verification:\n"
+                f"```cpp\n{driver_code}\n```",
+            ),
+            _section(
+                "CURRENT KERNEL IMPLEMENTATION",
+                f"```cuda\n{code}\n```",
+            ),
+            _section(
+                "TARGET GPU",
+                f"```\n{gpu_info}\n```" if gpu_info else "",
+            ),
+            _section("REPAIR CONTRACT", repair_contract),
+            _section("DEFECT GUIDANCE", defect_guidance),
+            _section(
+                "CANDIDATE CODE PITFALLS",
+                (
+                    "Auto-matched from the error text; verify before applying."
+                    f"\n\n{pitfalls}"
+                    if pitfalls
+                    else ""
+                ),
+            ),
+            _section(
+                "RESPONSE FORMAT",
+                "Respond with ONLY the corrected, complete init.cu code in one "
+                "```cuda code block — nothing else, no explanations. Keep "
+                "comments minimal: at most one short line per non-obvious "
+                "algorithm point; no file headers, no banner lines.",
+            ),
+        ]
+    )
     return _make_prompt("repair", sections)
 
 

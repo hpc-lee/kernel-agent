@@ -12,6 +12,10 @@
         "variable length array"
       ],
       "priority": 10,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: expression must have a constant value / a variable length array cannot have static storage duration",
       "wrong": "__shared__ float sA[M_TILE][K_pad] where K_pad is computed from a kernel argument (const int from runtime is NOT a constant expression).",
       "correct": "Use constexpr/#define/template tile sizes, or extern __shared__ with the byte size passed at launch."
@@ -30,6 +34,10 @@
         "was not declared in this scope"
       ],
       "priority": 7,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: identifier \"half4\" is undefined / \"mbarrier_t\" is undefined / undeclared macro",
       "wrong": "half8/half4/make_half4, lowercase mbarrier_t, __ldg on a user struct or bool, undefined operator macro such as GROUPNORM_EPS.",
       "correct": "Use only real vector types (half2 is the largest half vector); __ldg supports built-in scalars/vectors only; use __mbarrier_t (cuda_pipeline.h) or cuda::barrier<cuda::thread_scope_block>; define macros before use. For a real CUDA name that is undefined, add the missing #include instead of renaming it."
@@ -47,6 +55,10 @@
         "\\bwmma\\b"
       ],
       "priority": 6,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: name followed by \"::\" must be a class or namespace name / incomplete type \"nvcuda::wmma::fragment<...>\"",
       "wrong": "wmma::fragment<...> without `using namespace nvcuda;`.",
       "correct": "Add `using namespace nvcuda;` or fully qualify nvcuda::wmma::fragment<...>. load_matrix_sync(matrix_a/b) takes no layout argument; only accumulator load and store_matrix_sync take wmma::layout_t."
@@ -64,6 +76,10 @@
         "\\bcast_cast\\b"
       ],
       "priority": 5,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: identifier \"static_cast_cast\" is undefined",
       "wrong": "static_cast_cast<...>, reinterpret_case<...>.",
       "correct": "static_cast / dynamic_cast / const_cast / reinterpret_cast only."
@@ -83,6 +99,10 @@
         "namespace \"cuda\" has no member"
       ],
       "priority": 8,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: identifier \"__mbarrier_wait\" is undefined / namespace \"cuda\" has no member \"barrier_init\" / \"pipeline_shared_state\"",
       "wrong": "Mixing the legacy intrinsic family with the libcu++ class family, or using cuda_pipeline.h for cuda::pipeline classes.",
       "correct": "Legacy: #include <cuda_pipeline.h>, __mbarrier_init/_arrive/_test_wait, __pipeline_*; libcu++: #include <cuda/barrier>, #include <cuda/pipeline>, init(&bar, count), bar.arrive()/wait(), cuda::make_pipeline(group, &state)."
@@ -101,6 +121,10 @@
         "size\\(8\\) does not match"
       ],
       "priority": 10,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: asm operand type size(8) does not match constraint 'r' / an asm operand must be an integral constant expression",
       "wrong": "Passing a 64-bit shared address under \"r\", or a runtime int under \"n\"; adapting a cvt form by guesswork.",
       "correct": "uint32_t saddr = __cvta_generic_to_shared(ptr); use \"r\"(saddr) and \"l\"(gmem); make wait distances template parameters used with \"n\"(N); copy the exact cvt/wgmma operand shape from the PTX ISA table."
@@ -117,6 +141,10 @@
         "operands to the \\?: operator"
       ],
       "priority": 6,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: cannot determine which instance of overloaded function \"min\" is intended / operands to the ?: operator have different types",
       "wrong": "min<int64_t>(...), min(desired_blocks, num_tiles) with mixed widths, cond ? __float2half(x) : 0.0f.",
       "correct": "CUDA min/max are non-template overloads: cast BOTH operands to the same type. Convert both ternary arms explicitly (__float2half_rn(x) : __float2half_rn(0.0f))."
@@ -135,6 +163,10 @@
         "no instance of overloaded function \"__ldg\""
       ],
       "priority": 7,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: too few arguments in function call / no operator[] matches these operands / no instance of overloaded function \"__ldg\"",
       "wrong": "cuda::device::barrier_arrive_tx(bar, 128) (needs three args), indexing a scalar, __ldg on bool or a custom struct.",
       "correct": "Mirror the exact header signature; barrier_arrive_tx takes (bar, arrive_count_update, transaction_count_update); index only pointers/arrays; use a plain dereference for custom load types."
@@ -151,6 +183,10 @@
         "uses too many registers"
       ],
       "priority": 9,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "ptxas error: uses too much shared data / uses too many registers",
       "wrong": "Requesting more stages/tiles than fit; >48 KB static shared memory; register demand above the launch-bounds budget.",
       "correct": "Compute stages x BM x BN x sizeof(T) first; reduce stages/tile size or move to dynamic shared memory; issue cudaFuncSetAttribute(MaxDynamicSharedMemorySize) before launch; tune __launch_bounds__."
@@ -177,6 +213,10 @@
         "undefined reference to symbol"
       ],
       "priority": 9,
+      "kinds": [
+        "compile",
+        "runtime"
+      ],
       "error_text": "CUDA error: invalid argument / misaligned address / no kernel image is available / illegal memory access / unspecified launch failure / illegal instruction",
       "wrong": "Dynamic smem >48 KB without the opt-in; CUtensorMap passed by plain value; launch geometry out of limits; 16-byte vector access at a non-16-byte address; vector tail guard idx < count instead of idx + VEC <= count; reading a past kernel's asynchronous fault.",
       "correct": "Call cudaFuncSetAttribute before the first launch; declare TMA descriptors const __grid_constant__ CUtensorMap (or pass by pointer); keep grid/block/cluster within limits; guard vector paths with alignment + vec_count = count/VEC and a scalar tail; run compute-sanitizer to localize unspecified launch failures."
@@ -192,6 +232,10 @@
         "deadlock"
       ],
       "priority": 6,
+      "kinds": [
+        "hang",
+        "stability"
+      ],
       "error_text": "Timeout / hang; passes call 1 and hangs on a later call",
       "wrong": "Spin-waiting on an atomicAdd arrival counter across blocks in a plain launch - co-residency is not guaranteed.",
       "correct": "Use a two-kernel split (partials -> reduce/apply, stream order), or __syncthreads-style intra-block coordination; grid.sync() requires cudaLaunchCooperativeKernel and a one-wave grid."
@@ -208,6 +252,10 @@
         "arguments mismatch for instruction 'wgmma"
       ],
       "priority": 8,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
       "error_text": "error: Arguments mismatch for instruction 'wgmma.mma_async' / Illegal instruction types specified ... shape '.m64n8k16'",
       "wrong": "f16 form missing the final two transpose immediates; copying the f16 tail onto tf32; tf32 written at k16; d-list length not N/2; descriptors passed as 32-bit 'r'.",
       "correct": "f16/bf16: m64nNk16, d-list N/2, tail = p + scale-d/a/b + two trans immediates (7 groups). tf32: m64nNk8, tail = p + scale-d/a/b (5 groups). Descriptors are 64-bit 'l'; scale immediates are 1 or -1."
