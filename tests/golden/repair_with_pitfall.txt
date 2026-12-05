@@ -2,7 +2,7 @@ ROLE:
 You are an expert CUDA kernel optimization engineer. A kernel you are working on needs a correction — this is a normal part of the iterative optimization process. Everything you need to produce the corrected version is provided below.
 
 ERROR TYPE:
-COMPILATION ERROR (repair attempt 1/10)
+COMPILATION ERROR — repair attempt 1/10
 
 ERROR KIND:
 compile
@@ -12,8 +12,12 @@ ERROR REPORT:
 error: expression must have a constant value
 ```
 
+REPAIR SCOPE:
+Scope: current init.cu.
+Fix the defect in the seed; do not modify the driver or test harness.
+
 EXECUTION HARNESS / CONTRACT:
-This is the fixed test side; DO NOT modify it. It defines the input precision, the real dimensions, the launch_gpu_implementation entry signature (argument count/types/order) and the numerical verification:
+This is the fixed test side; DO NOT modify it. It provides the extracted kernel-relevant contract; fields not present in driver.cpp are omitted:
 HARNESS CONTRACT (extracted from driver.cpp; the driver is fixed):
 - Entry: void launch_gpu_implementation(float* x, int n);
 - Kernel launches per timed call: 0

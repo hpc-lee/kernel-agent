@@ -549,6 +549,12 @@ def build_bottleneck_prompt(
 
 
 _LAUNCHER_GPU_SECTIONS = ("Overview", "Key Specifications", "Hardware Notes")
+_REPAIR_GPU_SECTIONS = (
+    "Overview",
+    "Architecture Limits",
+    "SM Architecture Details",
+    "Hardware Notes",
+)
 
 
 def _select_markdown_sections(text: str, names) -> str:
@@ -893,9 +899,15 @@ def _modification_scope(route: str, target_kernel: str) -> str:
             "Keep other kernels and the host launch path unchanged unless the "
             "selected strategy explicitly requires it."
         )
+    if route == "kernel":
+        return (
+            "Scope: kernel body.\n"
+            "Modify the kernel implementation; do not modify the driver or "
+            "test harness."
+        )
     return (
-        "Scope: kernel body.\n"
-        "Modify the kernel implementation; do not modify the driver or test "
+        "Scope: current init.cu.\n"
+        "Fix the current kernel file; do not modify the driver or test "
         "harness."
     )
 
@@ -991,6 +1003,35 @@ def build_generation_prompt(
     return _make_prompt("generation", sections)
 
 
+def _repair_scope(route: str, target_kernel: str) -> str:
+    """State where the defect may be fixed; repair must not optimize."""
+    if route == "launcher":
+        return (
+            "Scope: launcher / host-side call path.\n"
+            "Fix the defect in the host launch/setup code inside "
+            "launch_gpu_implementation.\n"
+            "Do NOT optimize kernel internals unless the defect requires it."
+        )
+    if target_kernel:
+        return (
+            f"Scope: kernel `{target_kernel}`.\n"
+            f"Fix the defect in kernel `{target_kernel}` and its device "
+            "helpers.\n"
+            "Do NOT rewrite or optimize unrelated code; keep other kernels "
+            "and the host launch path unchanged unless the defect requires it."
+        )
+    if route == "kernel":
+        return (
+            "Scope: kernel body.\n"
+            "Fix the defect in the kernel; do not modify the driver or test "
+            "harness."
+        )
+    return (
+        "Scope: current init.cu.\n"
+        "Fix the defect in the seed; do not modify the driver or test harness."
+    )
+
+
 def build_repair_prompt(
     *,
     error_type: str,
@@ -1003,11 +1044,14 @@ def build_repair_prompt(
     error_kind: str = "",
     pitfalls: str = "",
     max_attempts: int = 10,
+    route: str = "",
+    target_kernel: str = "",
 ) -> Prompt:
     """Repair one failing candidate.
 
     The signature deliberately has no strategy, bottleneck, NCU, history, or
-    anti-cheat parameter: those cannot leak into the repair prompt.
+    anti-cheat parameter: those cannot leak into the repair prompt. Route and
+    target kernel only define the allowed modification scope.
     """
     repair_contract = (
         "Your job is to fix the defect ONLY:\n"
@@ -1043,10 +1087,14 @@ def build_repair_prompt(
         ),
         _section(
             "ERROR TYPE",
-            f"{error_type} (repair attempt {attempt}/{max_attempts})",
+            f"{error_type} — repair attempt {attempt}/{max_attempts}",
         ),
         _section("ERROR KIND", error_kind),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
+        _section(
+            "REPAIR SCOPE",
+            _repair_scope(route, target_kernel),
+        ),
     ]
     if "NUMERICS" in (error_type or "").upper():
         sections.append(
@@ -1064,10 +1112,9 @@ def build_repair_prompt(
         [
             _section(
                 "EXECUTION HARNESS / CONTRACT",
-                "This is the fixed test side; DO NOT modify it. It defines the "
-                "input precision, the real dimensions, the "
-                "launch_gpu_implementation entry signature (argument "
-                "count/types/order) and the numerical verification:\n"
+                "This is the fixed test side; DO NOT modify it. It provides "
+                "the extracted kernel-relevant contract; fields not present "
+                "in driver.cpp are omitted:\n"
                 f"{_harness_contract_text(driver_code)}",
             ),
             _section(
@@ -1076,7 +1123,11 @@ def build_repair_prompt(
             ),
             _section(
                 "TARGET GPU",
-                f"```\n{gpu_info}\n```" if gpu_info else "",
+                (
+                    f"```\n{_select_markdown_sections(gpu_info, _REPAIR_GPU_SECTIONS)}\n```"
+                    if gpu_info
+                    else ""
+                ),
             ),
             _section("REPAIR CONTRACT", repair_contract),
             _section("DEFECT GUIDANCE", defect_guidance),

@@ -289,6 +289,8 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     logger=self.agent_logger,
+                    route=diagnosis.route.value,
+                    target_kernel=diagnosis.target_kernel or "",
                 )
             except Exception as exc:
                 report = extract_error_report(exc)

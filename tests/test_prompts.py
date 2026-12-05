@@ -295,6 +295,60 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("launcher / host-side call path", launcher_prompt.text)
         self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
 
+    def test_repair_modification_scope_and_gpu_trim(self):
+        gpu_doc = (
+            "## Overview\n- Architecture: Ampere\n\n"
+            "## Key Specifications\n- Memory: 48 GB\n\n"
+            "## Performance\n- TFLOPS table\n\n"
+            "## Architecture Limits\n- Shared memory: 100 KB\n\n"
+            "## SM Architecture Details\n- 128 FP32 cores\n\n"
+            "## Hardware Notes\n- NVLink bridge\n"
+        )
+        kernel_prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report="cuda_model.cu:10:5: error: bad thing",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=gpu_doc,
+            attempt=1,
+            defect_guidance="Fix only the concrete error lines.",
+            error_kind="compile",
+            route="kernel",
+            target_kernel="k2",
+        )
+        self.assertIn("REPAIR SCOPE", self.names(kernel_prompt))
+        self.assertIn("kernel `k2`", kernel_prompt.text)
+        self.assertIn("Fix the defect", kernel_prompt.text)
+        self.assertIn("## Overview", kernel_prompt.text)
+        self.assertIn("## Architecture Limits", kernel_prompt.text)
+        self.assertIn("## SM Architecture Details", kernel_prompt.text)
+        self.assertNotIn("## Performance", kernel_prompt.text)
+        self.assertNotIn("## Key Specifications", kernel_prompt.text)
+
+        launcher_prompt = build_repair_prompt(
+            error_type="CUDA RUNTIME ERROR",
+            error_report="CUDA error: invalid argument",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Check launch geometry.",
+            error_kind="runtime",
+            route="launcher",
+        )
+        self.assertIn("launcher / host-side call path", launcher_prompt.text)
+
+        init_prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report="error: bad",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the seed.",
+        )
+        self.assertIn("current init.cu", init_prompt.text)
+
     def test_repair_has_no_strategy_ncu_or_history(self):
         error = "error: expression must have a constant value"
         prompt = build_repair_prompt(

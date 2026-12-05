@@ -616,6 +616,8 @@ async def repair_until_valid(
     bottleneck,
     technique,
     logger,
+    route: str = "",
+    target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure."""
@@ -730,6 +732,8 @@ async def repair_until_valid(
                 error_kind=failure_kind.value,
                 pitfalls=pitfalls,
                 max_attempts=max_attempts,
+                route=route,
+                target_kernel=target_kernel,
             )
             try:
                 text = await chat.complete(
