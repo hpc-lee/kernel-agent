@@ -18,6 +18,7 @@ from src.agents.llm import (
     parse_optimal,
     parse_operator_type,
 )
+from src.config import config
 
 
 class ParseTests(unittest.TestCase):
@@ -119,6 +120,22 @@ class TokenStatsTests(unittest.TestCase):
 
 
 class TraceTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _response(text, reasoning, finish_reason):
+        return LLMResponse(
+            input_messages=[{"role": "user", "content": "prompt"}],
+            generations=[text],
+            usage={
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "completion_tokens_details": {"reasoning_tokens": 3},
+            },
+            model="m",
+            num_tasks=1,
+            reasonings=[reasoning],
+            finish_reasons=[finish_reason],
+        )
+
     async def test_writes_request_reasoning_response_and_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -135,8 +152,8 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 usage=usage,
                 model="m",
                 num_tasks=1,
-                elapsed_time=0.25,
                 reasonings=["thinking"],
+                finish_reasons=["stop"],
             )
             with patch(
                 "src.agents.llm.llm_request_retry",
@@ -162,26 +179,20 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             record = json.loads(
                 (root / "llm_calls.jsonl").read_text(encoding="utf-8")
             )
+            self.assertEqual(record["step"], 1)
             self.assertEqual(record["call"], "step1_generate")
             self.assertEqual(record["status"], "ok")
             self.assertEqual(record["purpose"], "generate")
+            self.assertIsNone(record["attempt"])
             self.assertEqual(record["usage"], usage)
-            self.assertEqual(record["elapsed_time"], 0.25)
-
-            usage_record = json.loads(
-                (root / "llm_usage.jsonl").read_text(encoding="utf-8")
-            )
-            self.assertEqual(usage_record["step"], 1)
-            self.assertEqual(usage_record["type"], "generate")
-            self.assertIsNone(usage_record["attempt"])
-            self.assertEqual(usage_record["call"], "step1_generate")
-            self.assertEqual(usage_record["status"], "ok")
-            self.assertEqual(usage_record["prompt_tokens"], 11)
-            self.assertEqual(usage_record["reasoning_tokens"], 2)
-            self.assertEqual(usage_record["answer_tokens"], 3)
-            self.assertEqual(usage_record["decode_tokens"], 5)
-            self.assertEqual(usage_record["token_source"], "api")
-            self.assertIsNotNone(usage_record["elapsed_ms"])
+            self.assertEqual(record["prompt_tokens"], 11)
+            self.assertEqual(record["reasoning_tokens"], 2)
+            self.assertEqual(record["answer_tokens"], 3)
+            self.assertEqual(record["decode_tokens"], 5)
+            self.assertEqual(record["token_source"], "api")
+            self.assertEqual(record["finish_reason"], "stop")
+            self.assertIsNotNone(record["elapsed_s"])
+            self.assertGreaterEqual(record["elapsed_s"], 0)
 
     async def test_records_error_and_keeps_request(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,23 +213,96 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             record = json.loads(
                 (root / "llm_calls.jsonl").read_text(encoding="utf-8")
             )
+            self.assertEqual(record["step"], 2)
             self.assertEqual(record["call"], "step2_repair_3")
+            self.assertEqual(record["purpose"], "repair")
+            self.assertEqual(record["attempt"], 3)
             self.assertEqual(record["status"], "error")
             self.assertEqual(record["error"], "boom")
             self.assertIsNone(record["response"])
+            self.assertEqual(record["token_source"], "estimated")
+            self.assertEqual(record["prompt_tokens"], 2)
+            self.assertEqual(record["reasoning_tokens"], 0)
+            self.assertEqual(record["answer_tokens"], 0)
+            self.assertIsNotNone(record["elapsed_s"])
 
-            usage_record = json.loads(
-                (root / "llm_usage.jsonl").read_text(encoding="utf-8")
+    async def test_truncated_response_continues_with_reasoning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            mock = AsyncMock(
+                side_effect=[
+                    self._response("partial", "first thought", "length"),
+                    self._response("final answer", "second thought", "stop"),
+                ]
             )
-            self.assertEqual(usage_record["step"], 2)
-            self.assertEqual(usage_record["type"], "repair")
-            self.assertEqual(usage_record["attempt"], 3)
-            self.assertEqual(usage_record["status"], "error")
-            self.assertEqual(usage_record["token_source"], "estimated")
-            self.assertEqual(usage_record["prompt_tokens"], 2)
-            self.assertEqual(usage_record["reasoning_tokens"], 0)
-            self.assertEqual(usage_record["answer_tokens"], 0)
-            self.assertIsNotNone(usage_record["elapsed_ms"])
+            with patch("src.agents.llm.llm_request_retry", new=mock):
+                text = await chat.complete(
+                    "prompt", step=1, purpose="generate"
+                )
+
+            self.assertEqual(text, "final answer")
+            self.assertEqual(mock.await_count, 2)
+            first_prompt = mock.await_args_list[0].args[0][0]["content"]
+            second_prompt = mock.await_args_list[1].args[0][0]["content"]
+            self.assertEqual(first_prompt, "prompt")
+            self.assertTrue(second_prompt.startswith("prompt"))
+            self.assertIn("first thought", second_prompt)
+            self.assertEqual(
+                mock.call_args_list[0].kwargs["max_tokens"],
+                config.LLM_MAX_TOKENS,
+            )
+            self.assertTrue(
+                (root / "llm_requests" / "step1_generate_continue1.txt").exists()
+            )
+            calls = [
+                json.loads(line)
+                for line in (root / "llm_calls.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertEqual(
+                [call["call"] for call in calls],
+                ["step1_generate", "step1_generate_continue1"],
+            )
+            self.assertEqual(calls[0]["finish_reason"], "length")
+            self.assertEqual(calls[1]["finish_reason"], "stop")
+
+    async def test_returns_empty_after_max_truncations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            attempts = config.LLM_MAX_LENGTH_ATTEMPTS
+            mock = AsyncMock(
+                side_effect=[
+                    self._response("", f"thought {i}", "length")
+                    for i in range(1, attempts + 1)
+                ]
+            )
+            with patch("src.agents.llm.llm_request_retry", new=mock):
+                text = await chat.complete(
+                    "prompt", step=1, purpose="diagnose"
+                )
+
+            self.assertEqual(text, "")
+            self.assertEqual(mock.await_count, attempts)
+            self.assertTrue(
+                (
+                    root
+                    / "llm_requests"
+                    / f"step1_diagnose_continue{attempts - 1}.txt"
+                ).exists()
+            )
+            calls = [
+                json.loads(line)
+                for line in (root / "llm_calls.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertEqual(len(calls), attempts)
+            self.assertTrue(
+                all(call["finish_reason"] == "length" for call in calls)
+            )
 
 
 if __name__ == "__main__":

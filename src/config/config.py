@@ -36,6 +36,12 @@ class SystemConfig:
     # Reasoning effort for thinking-mode calls. Supported levels: low, high, max.
     # Passed to the gateway as {"reasoning_effort": ...}; empty = server default.
     REASONING_EFFORT = os.getenv("REASONING_EFFORT", "max").strip()
+    # Per-request output cap. A truncated response carries its reasoning into
+    # the next request, up to LLM_MAX_LENGTH_ATTEMPTS times.
+    LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "60000"))
+    LLM_MAX_LENGTH_ATTEMPTS = int(
+        os.getenv("LLM_MAX_LENGTH_ATTEMPTS", "10")
+    )
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):
         attempt_id = record["extra"].get("attempt_id")

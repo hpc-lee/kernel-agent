@@ -133,13 +133,50 @@ def _token_stats(
     }
 
 
+_TRUNCATED_FINISH_REASONS = {"length", "max_tokens"}
+
+
+def _is_truncated(finish_reason: str | None) -> bool:
+    return (finish_reason or "").lower() in _TRUNCATED_FINISH_REASONS
+
+
+def _continuation_prompt(reasoning: str, response: str) -> str:
+    """Prompt suffix carrying the prior truncated output into the retry."""
+    carried = (reasoning or "").strip()
+    label = "Reasoning produced so far:"
+    if not carried:
+        carried = (response or "").strip()
+        label = "Partial answer produced so far:"
+
+    lines = [
+        "",
+        "",
+        "---",
+        "Your previous response was cut off because it reached the maximum "
+        "output length.",
+    ]
+    if carried:
+        lines.extend(["", label, "", carried])
+    lines.extend(
+        [
+            "",
+            "Continue from where it stopped and provide the final answer in "
+            "the required format. Do not repeat the full reasoning.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
 class OpenAIChatModel:
     """``ChatModel`` backed by the shared OpenAI-compatible client.
 
     When ``trace_dir`` is provided, every logical call is stored under that
     operator folder as request / reasoning / response text files plus a
     ``llm_calls.jsonl`` index. Files are named ``step{step}_{purpose}``;
-    retries within one step add ``_{attempt}`` (e.g. ``step2_repair_1``).
+    repair retries add ``_{attempt}`` (e.g. ``step2_repair_1``). A response
+    truncated by the output limit is retried with the prior reasoning
+    appended; those requests add ``_continue{n}``.
     """
 
     def __init__(
@@ -162,50 +199,84 @@ class OpenAIChatModel:
         purpose: str = "",
         attempt: int | None = None,
     ) -> str:
-        call_id = f"step{step}_{self._purpose_slug(purpose)}"
+        base_call_id = f"step{step}_{self._purpose_slug(purpose)}"
         if attempt is not None:
-            call_id += f"_{attempt}"
-        if self.trace_dir:
-            self._write_text(
-                self.trace_dir / "llm_requests" / f"{call_id}.txt", prompt
-            )
+            base_call_id += f"_{attempt}"
 
-        start = time.monotonic()
-        try:
-            response = await llm_request_retry(
-                [{"role": "user", "content": prompt}],
-                model=self.model,
-                logger=self.logger,
-                max_retries=self.max_retries,
-            )
-        except Exception as exc:
-            elapsed_ms = (time.monotonic() - start) * 1000
+        max_attempts = max(1, config.LLM_MAX_LENGTH_ATTEMPTS)
+        continuation = ""
+        for round_index in range(1, max_attempts + 1):
+            call_id = base_call_id
+            if round_index > 1:
+                call_id = f"{base_call_id}_continue{round_index - 1}"
+            # Carry only the latest truncated output so the request does not
+            # grow with every round; the original prompt stays fixed.
+            request_prompt = prompt + continuation
+
+            if self.trace_dir:
+                self._write_text(
+                    self.trace_dir / "llm_requests" / f"{call_id}.txt",
+                    request_prompt,
+                )
+
+            start = time.monotonic()
+            try:
+                response = await llm_request_retry(
+                    [{"role": "user", "content": request_prompt}],
+                    model=self.model,
+                    logger=self.logger,
+                    max_retries=self.max_retries,
+                    max_tokens=config.LLM_MAX_TOKENS,
+                )
+            except Exception as exc:
+                elapsed_s = time.monotonic() - start
+                self._record_call(
+                    call_id,
+                    step,
+                    purpose,
+                    attempt,
+                    request_prompt,
+                    error=exc,
+                    elapsed_s=elapsed_s,
+                )
+                raise
+
+            elapsed_s = time.monotonic() - start
+            text = response.generations[0] if response.generations else ""
+            reasoning = response.reasonings[0] if response.reasonings else ""
             self._record_call(
                 call_id,
                 step,
                 purpose,
                 attempt,
-                prompt,
-                error=exc,
-                elapsed_ms=elapsed_ms,
+                request_prompt,
+                reasoning=reasoning,
+                response=text,
+                response_obj=response,
+                elapsed_s=elapsed_s,
             )
-            raise
 
-        elapsed_ms = (time.monotonic() - start) * 1000
-        text = response.generations[0] if response.generations else ""
-        reasoning = response.reasonings[0] if response.reasonings else ""
-        self._record_call(
-            call_id,
-            step,
-            purpose,
-            attempt,
-            prompt,
-            reasoning=reasoning,
-            response=text,
-            response_obj=response,
-            elapsed_ms=elapsed_ms,
-        )
-        return text
+            finish_reason = (
+                response.finish_reasons[0] if response.finish_reasons else None
+            )
+            if not _is_truncated(finish_reason):
+                return text
+
+            if round_index >= max_attempts:
+                self._warn(
+                    f"LLM call {base_call_id} hit the output limit on all "
+                    f"{max_attempts} attempts; returning empty response"
+                )
+                return ""
+
+            continuation = _continuation_prompt(reasoning, text)
+            self._warn(
+                f"LLM call {call_id} hit the output limit ({finish_reason}); "
+                f"retrying with its reasoning "
+                f"({round_index}/{max_attempts})"
+            )
+
+        return ""
 
     @staticmethod
     def _purpose_slug(purpose: str) -> str:
@@ -237,7 +308,7 @@ class OpenAIChatModel:
         response: str | None = None,
         error: Exception | None = None,
         response_obj: LLMResponse | None = None,
-        elapsed_ms: float | None = None,
+        elapsed_s: float | None = None,
     ) -> None:
         if not self.trace_dir:
             return
@@ -257,13 +328,23 @@ class OpenAIChatModel:
             else False
         )
 
-        status = "error" if error is not None else "ok"
+        stats = _token_stats(
+            usage=response_obj.usage if response_obj else None,
+            prompt=prompt,
+            reasoning=reasoning or "",
+            response=response or "",
+            usage_estimated=(
+                response_obj.usage_estimated if response_obj else False
+            ),
+        )
         record = {
             "time": artifacts.now_str(),
+            "step": step,
             "call": call_id,
             "purpose": purpose,
+            "attempt": attempt,
             "model": self.model,
-            "status": status,
+            "status": "error" if error is not None else "ok",
             "request": f"llm_requests/{call_id}.txt",
             "reasoning": (
                 f"llm_reasonings/{call_id}.txt" if reasoning_written else None
@@ -274,41 +355,22 @@ class OpenAIChatModel:
             "request_chars": len(prompt or ""),
             "reasoning_chars": len(reasoning or ""),
             "response_chars": len(response or ""),
+            "finish_reason": (
+                response_obj.finish_reasons[0]
+                if response_obj and response_obj.finish_reasons
+                else None
+            ),
+            **stats,
             "usage": response_obj.usage if response_obj else None,
-            "elapsed_time": response_obj.elapsed_time if response_obj else None,
+            "elapsed_s": (
+                round(elapsed_s, 3) if elapsed_s is not None else None
+            ),
             "error": str(error) if error is not None else None,
         }
-
-        stats = _token_stats(
-            usage=response_obj.usage if response_obj else None,
-            prompt=prompt,
-            reasoning=reasoning or "",
-            response=response or "",
-            usage_estimated=(
-                response_obj.usage_estimated if response_obj else False
-            ),
-        )
-        usage_record = {
-            "time": artifacts.now_str(),
-            "step": step,
-            "type": purpose,
-            "attempt": attempt,
-            "call": call_id,
-            "status": status,
-            **stats,
-            "elapsed_ms": (
-                round(elapsed_ms, 1) if elapsed_ms is not None else None
-            ),
-        }
-
-        for name, entry in (
-            ("llm_calls.jsonl", record),
-            ("llm_usage.jsonl", usage_record),
-        ):
-            try:
-                artifacts.append_jsonl(self.trace_dir / name, entry)
-            except Exception as exc:
-                self._warn(f"LLM trace write failed for {name}: {exc}")
+        try:
+            artifacts.append_jsonl(self.trace_dir / "llm_calls.jsonl", record)
+        except Exception as exc:
+            self._warn(f"LLM trace index write failed: {exc}")
 
 
 class NoResponseError(Exception):
@@ -372,8 +434,8 @@ class LLMResponse:
     usage: dict
     model: str
     num_tasks: int
-    elapsed_time: int
     reasonings: list[str] = field(default_factory=list)
+    finish_reasons: list[str | None] = field(default_factory=list)
     usage_estimated: bool = False
 
     def __str__(self):
@@ -431,7 +493,7 @@ def _reasoning_text(obj) -> str:
 
 
 async def llm_request_openai(
-    client, messages, n_tasks, model: str
+    client, messages, n_tasks, model: str, max_tokens: int | None = None
 ) -> LLMResponse:
     """Streaming generation; thinking is always enabled."""
     args = {
@@ -440,12 +502,14 @@ async def llm_request_openai(
         "stream": True,
         "n": n_tasks,
     }
+    if max_tokens is not None:
+        args["max_tokens"] = max_tokens
     if config.REASONING_EFFORT:
         args["extra_body"] = {"reasoning_effort": config.REASONING_EFFORT}
 
-    start = time.time()
     outputs = [""] * n_tasks
     reasonings = [""] * n_tasks
+    finish_reasons: list[str | None] = [None] * n_tasks
     usage_info = None
 
     try:
@@ -457,6 +521,10 @@ async def llm_request_openai(
             for i, choice in enumerate(chunk.choices):
                 if i >= len(outputs):
                     continue
+
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    finish_reasons[i] = finish_reason
 
                 delta = getattr(choice, "delta", None)
                 delta_content = (
@@ -477,7 +545,6 @@ async def llm_request_openai(
                             outputs[i] = content
                         reasonings[i] += _reasoning_text(message)
 
-        end = time.time()
         usage_estimated = not usage_info
 
         if not usage_info:
@@ -500,8 +567,8 @@ async def llm_request_openai(
             usage_info,
             model,
             n_tasks,
-            end - start,
             reasonings=reasonings,
+            finish_reasons=finish_reasons,
             usage_estimated=usage_estimated,
         )
     except Exception as e:
@@ -509,7 +576,9 @@ async def llm_request_openai(
         raise
 
 
-async def llm_request(messages, n_tasks=1, model=None) -> LLMResponse:
+async def llm_request(
+    messages, n_tasks=1, model=None, max_tokens: int | None = None
+) -> LLMResponse:
     """Send a streaming LLM request using the OpenAI-compatible client."""
     if oai_client is None:
         raise RuntimeError(
@@ -518,7 +587,9 @@ async def llm_request(messages, n_tasks=1, model=None) -> LLMResponse:
     if not model:
         raise RuntimeError("No model configured. Set MODEL in the environment or .env.")
 
-    return await llm_request_openai(oai_client, messages, n_tasks, model)
+    return await llm_request_openai(
+        oai_client, messages, n_tasks, model, max_tokens=max_tokens
+    )
 
 
 async def llm_request_retry(
@@ -527,6 +598,7 @@ async def llm_request_retry(
     logger=None,
     n_tasks: int = 1,
     max_retries: int = 3,
+    max_tokens: int | None = None,
     **kwargs,
 ) -> LLMResponse:
     """Robust wrapper around llm_request that automatically retries."""
@@ -556,7 +628,12 @@ async def llm_request_retry(
     tries = 0
     while max_retries is None or tries < max_retries:
         try:
-            response = await llm_request(messages, n_tasks=n_tasks, model=model)
+            response = await llm_request(
+                messages,
+                n_tasks=n_tasks,
+                model=model,
+                max_tokens=max_tokens,
+            )
             break
         except openai.AuthenticationError as e:
             logger.error(f"LLM authentication error (401): {e}")
