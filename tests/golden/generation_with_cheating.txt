@@ -45,15 +45,12 @@ TARGET GPU:
 A40 / sm_86
 ```
 
-INPUT PRECISION:
-fp32
-
 CODE CONTRACT:
 HARD CONSTRAINTS:
 - Keep the exact launch_gpu_implementation signature and parameter types.
 - Return the COMPLETE kernel file in one ```cuda code block, no extra text.
 - Do not modify the driver or the test harness.
-- Preserve fp32 semantics; do not trade correctness for speed beyond the 1e-2 tolerance.
+- Preserve the exact input/output dtype, accumulation precision, and tolerance defined by driver.cpp; do not assume fp32 or a fixed tolerance.
 - Apply only changes motivated by the strategy and measured evidence; keep unrelated code intact.
 - Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, etc.); the build links only the CUDA runtime, the C++ standard library, and intrinsics. Use plain CUDA or inline PTX.
 - Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.

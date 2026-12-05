@@ -756,11 +756,17 @@ def build_generation_prompt(
     driver_code: str,
     gpu_info: str,
     ncu_summary: str = "",
-    precision_note: str = "",
     target_kernel: str = "",
 ) -> Prompt:
-    """Generate one candidate. Anti-cheat history is injected here only."""
+    """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
+    target_rule = (
+        "- Focus changes on the target kernel; keep other kernels unchanged "
+        "unless the selected strategy explicitly requires a cross-kernel "
+        "change.\n"
+        if target_kernel
+        else ""
+    )
     sections = [
         _section(
             "ROLE",
@@ -803,7 +809,6 @@ def build_generation_prompt(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
         ),
-        _section("INPUT PRECISION", precision_note),
         _section(
             "CODE CONTRACT",
             "HARD CONSTRAINTS:\n"
@@ -812,9 +817,11 @@ def build_generation_prompt(
             "- Return the COMPLETE kernel file in one ```cuda code block, no "
             "extra text.\n"
             "- Do not modify the driver or the test harness.\n"
-            "- Preserve fp32 semantics; do not trade correctness for speed "
-            "beyond the 1e-2 tolerance.\n"
-            "- Apply only changes motivated by the strategy and measured "
+            "- Preserve the exact input/output dtype, accumulation precision, "
+            "and tolerance defined by driver.cpp; do not assume fp32 or a "
+            "fixed tolerance.\n"
+            + target_rule
+            + "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
             "- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, "
             "etc.); the build links only the CUDA runtime, the C++ standard "

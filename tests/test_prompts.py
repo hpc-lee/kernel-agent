@@ -206,7 +206,6 @@ class PromptBoundaryTests(unittest.TestCase):
             driver_code=DRIVER,
             gpu_info=GPU,
             ncu_summary=NCU,
-            precision_note="fp32",
         )
         names = self.names(injected)
         self.assertIn("ANTI-CHEAT", names)
@@ -321,7 +320,6 @@ class PromptGoldenTests(unittest.TestCase):
             driver_code=DRIVER,
             gpu_info=GPU,
             ncu_summary=NCU,
-            precision_note="fp32",
         )
         self._assert_golden("generation_with_cheating.txt", prompt)
 
