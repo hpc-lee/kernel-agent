@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT_DIR))
 from src.agents.agent import KernelAgent
 from src.config import config
 from src.resources import TCPClient
-from src.servers.management import test_server_connection
 
 
 def build_entries_from_operator_paths(operator_paths):
@@ -150,24 +149,13 @@ async def async_main():
     )
     logger.info(f"Logging to {log_file}")
 
-    # Servers are started by scripts/run_kernel_agent.sh; the URLs come from
-    # the environment (COMPILE_SERVER_URL / GPU_SERVER_URL). Verify that
-    # both are configured and healthy before running.
-    compile_url = config.COMPILE_SERVER_URL
-    gpu_url = config.GPU_SERVER_URL
-
-    if not compile_url:
+    # Shared services are checked by scripts/check_shared_services.py before
+    # this script starts. Keep only a non-empty guard for direct invocation.
+    if not config.COMPILE_SERVER_URL:
         logger.error("COMPILE_SERVER_URL is not set.")
         return
-    if not gpu_url:
+    if not config.GPU_SERVER_URL:
         logger.error("GPU_SERVER_URL is not set.")
-        return
-
-    if not test_server_connection(None, compile_url, 10):
-        logger.error(f"Shared compile service at {compile_url} is not reachable.")
-        return
-    if not test_server_connection(None, gpu_url, 10):
-        logger.error(f"Shared GPU service at {gpu_url} is not reachable.")
         return
 
     config.print_config(logger)

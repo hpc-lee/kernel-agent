@@ -1,6 +1,7 @@
 # 修改建议：共享服务预检与 GPU 形态区分
 
-> 状态：方案已讨论，待实施。本文只记录设计，不代表代码已修改。
+> 状态：预检、GPU_FORM_FACTOR、GPU 型号→SM 自动匹配、知识库 SXM/PCIe 拆分
+> 已实现。B300 的 compute capability 仍需用安装的 CUDA toolchain 现场验证。
 
 ## 0. 数据来源规则
 

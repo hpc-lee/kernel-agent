@@ -21,16 +21,20 @@ export NUM_ITERATIONS=200
 # Reasoning effort: low / high / max.
 export REASONING_EFFORT=max
 
-# Target GPU hardware: model selects knowledge_base/gpu/<model>.md,
-# GPU_SM is the nvcc architecture flag.
-export GPU_MODEL=a40
-export GPU_SM=sm_86
-export GPU_FORM_FACTOR=pcie
+# Target GPU hardware. Leave GPU_MODEL/GPU_FORM_FACTOR empty to auto-detect from
+# the shared GPU service; GPU_SM is auto-matched from GPU_MODEL in the preflight.
+# Set GPU_MODEL explicitly when the service name is disguised (e.g. an H100
+# reporting itself as H800).
+GPU_MODEL="${GPU_MODEL:-}"
+GPU_FORM_FACTOR="${GPU_FORM_FACTOR:-}"
+GPU_SM="${GPU_SM:-}"
+export GPU_MODEL GPU_FORM_FACTOR GPU_SM
 
-# Shared compile / GPU services (already running; may be remote).
-# Start them separately with scripts/start_shared_services.sh.
-export COMPILE_SERVER_URL="${COMPILE_SERVER_URL:-http://localhost:2011}"
-export GPU_SERVER_URL="${GPU_SERVER_URL:-http://localhost:2002}"
+# Shared compile / GPU services (already running; edit these two lines for
+# remote hosts). Start them separately with scripts/start_shared_services.sh.
+COMPILE_SERVER_URL="http://localhost:2011"
+GPU_SERVER_URL="http://localhost:2002"
+export COMPILE_SERVER_URL GPU_SERVER_URL
 
 CONCURRENCY=1
 
@@ -40,11 +44,21 @@ OPERATOR_PATHS=(
     "/data/lihl/code/kernel-cuda/level1-oneshape/002_Standard_matrix_multiplication"
 )
 
+echo "Checking shared services and resolving GPU target..."
+RESOLVED="$(python scripts/check_shared_services.py \
+  --compile-url "$COMPILE_SERVER_URL" \
+  --gpu-url "$GPU_SERVER_URL" \
+  --gpu-model "$GPU_MODEL" \
+  --gpu-form-factor "$GPU_FORM_FACTOR" \
+  --gpu-sm "$GPU_SM")" || exit 1
+eval "$RESOLVED"
+export GPU_MODEL GPU_FORM_FACTOR GPU_SM
+
 echo "Configuration:"
 echo "  Gateway model: $MODEL"
 echo "  Output model dir: $OUTPUT_MODEL_NAME"
 echo "  Experiment: $EXPERIMENT_NAME"
-echo "  GPU: $GPU_MODEL ($GPU_SM)"
+echo "  GPU: $GPU_MODEL / $GPU_FORM_FACTOR ($GPU_SM)"
 echo "  Iterations: $NUM_ITERATIONS"
 echo "  Compile service: $COMPILE_SERVER_URL"
 echo "  GPU service: $GPU_SERVER_URL"

@@ -19,18 +19,10 @@ class SystemConfig:
         or MODEL.replace("/", "-").lower()
     )
 
-    # Shared compile / GPU services. Full URLs take precedence; otherwise the
-    # URL is built from host/port.
-    COMPILE_SERVER_HOST = os.getenv("COMPILE_SERVER_HOST", "localhost")
-    COMPILE_SERVER_PORT = int(os.getenv("COMPILE_SERVER_PORT", "2011"))
-    GPU_SERVER_HOST = os.getenv("GPU_SERVER_HOST", "localhost")
-    GPU_SERVER_PORT = int(os.getenv("GPU_SERVER_PORT", "2002"))
-    COMPILE_SERVER_URL = os.getenv("COMPILE_SERVER_URL", "").strip() or (
-        f"http://{COMPILE_SERVER_HOST}:{COMPILE_SERVER_PORT}"
-    )
-    GPU_SERVER_URL = os.getenv("GPU_SERVER_URL", "").strip() or (
-        f"http://{GPU_SERVER_HOST}:{GPU_SERVER_PORT}"
-    )
+    # Shared compile / GPU services. Only full URLs are supported; the runner
+    # script writes them explicitly and the preflight checks them.
+    COMPILE_SERVER_URL = os.getenv("COMPILE_SERVER_URL", "").strip()
+    GPU_SERVER_URL = os.getenv("GPU_SERVER_URL", "").strip()
 
     # Fixed target GPU hardware, provided by the launcher script.
     # GPU_MODEL + GPU_FORM_FACTOR select knowledge_base/gpu/<model>_<form>.md;

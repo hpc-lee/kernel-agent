@@ -261,9 +261,53 @@ async def compilation_worker(worker_id: int):
             QUEUE.task_done()
 
 
+async def _run_nvcc_text(cmd: str, timeout: float = 30) -> str:
+    """Run a small nvcc query command and return stdout text."""
+    proc = await asyncio.create_subprocess_shell(
+        cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=ENV_VARS,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        await safe_kill_process(proc, logger)
+        raise RuntimeError(f"timeout after {timeout}s: {cmd}")
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"command failed ({proc.returncode}): {cmd}\n"
+            f"{stderr.decode(errors='replace') or stdout.decode(errors='replace')}"
+        )
+    return stdout.decode(errors="replace")
+
+
 @APP.get("/health")
 async def health_check():
     return {"status": "healthy", "service": "compile-server"}
+
+
+@APP.get("/info")
+async def service_info():
+    """Return nvcc version and supported compute_* architectures."""
+    try:
+        version = await _run_nvcc_text("nvcc --version")
+        arch_text = await _run_nvcc_text("nvcc --list-gpu-arch")
+    except Exception as exc:
+        logger.error(f"/info nvcc query failed: {exc}")
+        return JSONResponse(status_code=500, content={"message": str(exc)})
+
+    archs = [
+        line.strip()
+        for line in arch_text.splitlines()
+        if line.strip().startswith("compute_")
+    ]
+    return {
+        "service": "compile-server",
+        "nvcc_version": version.strip().splitlines()[0] if version.strip() else "",
+        "archs": archs,
+    }
 
 
 @APP.post("/lint")

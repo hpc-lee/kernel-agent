@@ -27,6 +27,8 @@ WORKING_DIR = None
 
 # Multi-GPU worker configuration (populated at startup)
 GPU_IDS: list[str] | None = None
+# Representative GPU inventory for /gpu/info (populated at startup)
+GPU_INFO: dict | None = None
 
 
 def get_temp_dir():
@@ -61,6 +63,7 @@ async def lifespan(app):
         f"GPU Server worker config: num_workers={len(GPU_IDS)} GPU_IDS={GPU_IDS} "
         f"(override via GPU_IDS env var, e.g. GPU_IDS=\"0,1,2\")"
     )
+    await load_gpu_inventory()
 
     # Print the current user (whoami) at server startup
     logger.info(f"GPU Server running as user: {os.getuid()}")
@@ -219,6 +222,54 @@ async def exec_command(
         return stdout_list, stderr_list
 
 
+async def load_gpu_inventory():
+    """Cache one representative worker GPU for /gpu/info."""
+    global GPU_INFO
+    try:
+        stdout, _ = await exec_command(
+            "nvidia-smi --query-gpu=index,name,compute_cap --format=csv,noheader"
+        )
+    except Exception as exc:
+        GPU_INFO = {"error": f"nvidia-smi inventory failed: {exc}"}
+        logger.error(GPU_INFO["error"])
+        return
+
+    rows = []
+    for raw_line in stdout.splitlines():
+        parts = [part.strip() for part in raw_line.split(",")]
+        if len(parts) < 3 or not parts[0]:
+            continue
+        rows.append(
+            {"index": parts[0], "name": parts[1], "compute_cap": parts[2]}
+        )
+    if not rows:
+        GPU_INFO = {"error": "nvidia-smi returned no GPU rows"}
+        logger.error(GPU_INFO["error"])
+        return
+
+    selected = [row for row in rows if not GPU_IDS or row["index"] in GPU_IDS]
+    if not selected:
+        GPU_INFO = {"error": f"GPU_IDS {GPU_IDS} not found in nvidia-smi output"}
+        logger.error(GPU_INFO["error"])
+        return
+
+    names = {row["name"] for row in selected}
+    caps = {row["compute_cap"] for row in selected}
+    if len(names) != 1 or len(caps) != 1:
+        GPU_INFO = {
+            "error": f"mixed GPUs: names={sorted(names)}, compute_caps={sorted(caps)}"
+        }
+        logger.error(GPU_INFO["error"])
+        return
+
+    GPU_INFO = {
+        "gpu_count": len(selected),
+        "product_name": selected[0]["name"],
+        "compute_cap": selected[0]["compute_cap"],
+    }
+    logger.info(f"GPU inventory: {GPU_INFO}")
+
+
 async def exec_binary(
     binary_path: str,
     args: str = "",
@@ -370,6 +421,15 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
 async def health_check():
     """Health check endpoint"""
     return {"status": "healthy", "service": "gpu-server"}
+
+
+@APP.get("/gpu/info")
+async def gpu_info():
+    """Representative worker GPU inventory for client-side preflight."""
+    if not GPU_INFO or "product_name" not in GPU_INFO:
+        detail = (GPU_INFO or {}).get("error", "GPU inventory unavailable")
+        raise HTTPException(status_code=500, detail=detail)
+    return {"service": "gpu-server", **GPU_INFO}
 
 
 @APP.post("/gpu/binary", response_model=GpuCommandResult)
