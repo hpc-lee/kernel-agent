@@ -134,18 +134,21 @@ capability。
 | a100, a800 | 8.0 | sm_80 |
 | h100, h200, h800, h20 | 9.0 | sm_90a（覆盖 baseline sm_90，并增加 wgmma/setmaxnreg/DSMEM） |
 | b100, b200 | 10.0 | sm_100a（覆盖 baseline sm_100，并增加 tcgen05/TMEM） |
-| b300 | not published | verify with installed CUDA toolchain |
+| b300 | not published | sm_103a (verify with toolchain) |
 | a40, rtx_a6000 | 8.6 | sm_86 |
 | l40, l40s, rtx_6000_ada | 8.9 | sm_89 |
 | rtx_pro_6000 | 12.0 | sm_120 |
 
 脚本里的 `GPU_SM` 必须等于表中 target；预检比较实际 `compute_cap`（例如 9.0）
 与 `GPU_SM` 的数值基准（`sm_90a` → 9.0），并检查 nvcc 支持该 target。
-Hopper 统一用 `sm_90a`：它覆盖 baseline `sm_90` 的指令集，并额外开放
-wgmma/setmaxnreg/DSMEM。B100/B200 同理统一用 `sm_100a`。
-`sm_90a` / `sm_100a` 是架构特定 target，不向前兼容（例如 `sm_90a` 不能用于
-sm_100/sm_103）。B300 的 compute capability 没有官方 datasheet 来源，预检
-只校验 nvcc 支持与实际 `compute_cap`，并要求脚本显式给出 `GPU_SM`。
+凡是支持 `a` target 的架构统一用 `a` 版本：Hopper 用 `sm_90a`（覆盖
+baseline `sm_90`，并开放 wgmma/setmaxnreg/DSMEM），B100/B200 用 `sm_100a`
+（覆盖 baseline `sm_100`，并开放 tcgen05/TMEM），B300 用 `sm_103a`
+（compute capability 不在官方 datasheet，需 nvcc 验证）。
+`sm_90a` / `sm_100a` / `sm_103a` 是架构特定 target，不向前兼容（例如
+`sm_90a` 不能用于 sm_100/sm_103）。B300 的 compute capability 没有官方
+datasheet 来源，预检只校验 nvcc 支持与实际 `compute_cap`；target 按 a-variant
+策略写 `sm_103a`，但必须现场确认。
 
 ### 4.2 型号支持的形态
 

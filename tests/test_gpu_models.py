@@ -57,6 +57,7 @@ class ComputeCapTests(unittest.TestCase):
         self.assertEqual(expected_compute_cap("sm_89"), "8.9")
         self.assertEqual(expected_compute_cap("sm_90a"), "9.0")
         self.assertEqual(expected_compute_cap("sm_100a"), "10.0")
+        self.assertEqual(expected_compute_cap("sm_103a"), "10.3")
         self.assertEqual(expected_compute_cap("sm_120"), "12.0")
         self.assertIsNone(expected_compute_cap("90a"))
 
@@ -64,7 +65,7 @@ class ComputeCapTests(unittest.TestCase):
         self.assertEqual(GPU_CAPABILITIES["h100"]["target"], "sm_90a")
         self.assertEqual(GPU_CAPABILITIES["h200"]["target"], "sm_90a")
         self.assertEqual(GPU_CAPABILITIES["b200"]["target"], "sm_100a")
-        self.assertIsNone(GPU_CAPABILITIES["b300"]["target"])
+        self.assertEqual(GPU_CAPABILITIES["b300"]["target"], "sm_103a")
         self.assertEqual(GPU_CAPABILITIES["a40"]["target"], "sm_86")
 
 

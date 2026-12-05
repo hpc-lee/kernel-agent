@@ -43,7 +43,7 @@ numeric tables; fields without an official or major-OEM source are marked
 | [H20 SXM5](h20_sxm.md) | SXM5 | 9.0 | sm_90a | not published | not published | Dell XE9680: 96GB HBM3, 500W SXM5; no official SM/bandwidth/TFLOPS |
 | [B100 SXM](b100_sxm.md) | SXM | 10.0 | sm_100a | not published | 2024-03 announced | 192GB HBM3e 8TB/s, 700W; tcgen05 |
 | [B200 SXM](b200_sxm.md) | SXM | 10.0 | sm_100a | not published | 2024-03 announced; late 2024 | 192GB HBM3e 8TB/s, 1000W; tcgen05 |
-| [B300 SXM](b300_sxm.md) | SXM | not published | verify with toolchain | not published | 2025-03 announced; H2 2025 | 279GB HBM3E/GPU, 20 PFLOPS FP4 sparse (official datasheet); other fields omitted |
+| [B300 SXM](b300_sxm.md) | SXM | not published | sm_103a (verify with toolchain) | not published | 2025-03 announced; H2 2025 | 279GB HBM3E/GPU, 20 PFLOPS FP4 sparse (official datasheet); other fields omitted |
 | [RTX PRO 6000](rtx_pro_6000_pcie.md) | PCIe | 12.0 | sm_120 | not published | 2025-03 announced | 96GB GDDR7 ECC 1,792GB/s, 600W; 4,000 AI TOPS; no NVLink |
 
 Notes:
@@ -52,8 +52,9 @@ Notes:
   `sm_90` instruction set and adds Hopper-specific wgmma, setmaxnreg, and DSMEM.
   `sm_90a` is architecture-specific and not forward-compatible to later
   architectures (for example sm_100/sm_103). B100/B200 use `sm_100a` similarly
-  (covers baseline sm_100 and adds tcgen05/TMEM). B300 compute capability is not
-  stated in the official datasheet; verify with the installed CUDA toolchain.
+  (covers baseline sm_100 and adds tcgen05/TMEM). B300 uses `sm_103a` by the
+  a-variant policy, but its compute capability is not stated in the official
+  datasheet; verify the target with the installed CUDA toolchain.
 - `GPU_SM` in the runner script is the chosen compile target. The preflight
   compares the device-reported `compute_cap` (for example `9.0`) with the numeric
   base of `GPU_SM` (for example `sm_90a` -> 9.0) and checks that nvcc supports

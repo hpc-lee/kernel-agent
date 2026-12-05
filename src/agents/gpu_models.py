@@ -29,7 +29,10 @@ GPU_CAPABILITIES = {
     "h20": {"compute_cap": "9.0", "target": "sm_90a", "form_factors": ("sxm",)},
     "b100": {"compute_cap": "10.0", "target": "sm_100a", "form_factors": ("sxm",)},
     "b200": {"compute_cap": "10.0", "target": "sm_100a", "form_factors": ("sxm",)},
-    "b300": {"compute_cap": None, "target": None, "form_factors": ("sxm",)},
+    # Official Blackwell Ultra datasheet does not state compute capability; the
+    # sm_103a target follows the "use the a-variant when supported" policy and
+    # must still be verified against the installed nvcc.
+    "b300": {"compute_cap": None, "target": "sm_103a", "form_factors": ("sxm",)},
     "a40": {"compute_cap": "8.6", "target": "sm_86", "form_factors": ("pcie",)},
     "l40": {"compute_cap": "8.9", "target": "sm_89", "form_factors": ("pcie",)},
     "l40s": {"compute_cap": "8.9", "target": "sm_89", "form_factors": ("pcie",)},
