@@ -21,11 +21,8 @@ export NUM_ITERATIONS=200
 # Reasoning effort: low / high / max.
 export REASONING_EFFORT=max
 
-# Target GPU hardware: leave unset to auto-detect the model from the shared GPU
-# service. Set GPU_MODEL only when the service-reported name is disguised
-# (e.g. an H100 reporting itself as H800). Form factor and GPU_SM are resolved
-# by the preflight: form factor from the device name, SM from the model table.
-# GPU_MODEL=h100
+# GPU model, SXM/PCIe form factor, and GPU_SM are auto-detected by the preflight
+# from the shared GPU service. No GPU variables are set here.
 
 # Shared compile / GPU services (already running; edit these two lines for
 # remote hosts). Start them separately with scripts/start_shared_services.sh.
