@@ -361,6 +361,7 @@ class KernelAgent:
                     "All optimization techniques have been applied; stopping."
                 )
                 break
+            self.direction_failures = 0
 
             self.last_technique = choice.name
             self.last_bottleneck = diagnosis.bottleneck
