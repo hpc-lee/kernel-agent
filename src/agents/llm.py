@@ -68,6 +68,71 @@ class ChatModel(Protocol):
     ) -> str: ...
 
 
+def _estimate_tokens(text: str) -> int:
+    """Rough fallback when the service does not return usage."""
+    return max(1, (len(text) + 3) // 4) if text else 0
+
+
+def _token_stats(
+    *,
+    usage: dict | None,
+    prompt: str,
+    reasoning: str,
+    response: str,
+    usage_estimated: bool = False,
+) -> dict:
+    """Split usage into prompt / reasoning / answer token counts.
+
+    The gateway reports exact ``prompt_tokens``, ``completion_tokens``, and
+    ``completion_tokens_details.reasoning_tokens``. Missing fields fall back to
+    a character-based estimate and are marked as such.
+    """
+    usage = usage or {}
+    prompt_tokens = usage.get("prompt_tokens")
+    decode_tokens = usage.get("completion_tokens")
+    details = usage.get("completion_tokens_details")
+    reasoning_tokens = (
+        details.get("reasoning_tokens") if isinstance(details, dict) else None
+    )
+
+    has_prompt = prompt_tokens is not None
+    has_decode = decode_tokens is not None
+    has_reasoning = reasoning_tokens is not None
+
+    if not has_prompt:
+        prompt_tokens = _estimate_tokens(prompt)
+    if not has_decode:
+        decode_tokens = _estimate_tokens(reasoning) + _estimate_tokens(response)
+    if not has_reasoning:
+        reasoning_chars = len(reasoning or "")
+        answer_chars = len(response or "")
+        total_chars = reasoning_chars + answer_chars
+        reasoning_tokens = (
+            round(decode_tokens * reasoning_chars / total_chars)
+            if total_chars
+            else 0
+        )
+
+    decode_tokens = max(int(decode_tokens), int(reasoning_tokens))
+    reasoning_tokens = int(reasoning_tokens)
+    answer_tokens = decode_tokens - reasoning_tokens
+
+    if usage_estimated or not (has_prompt or has_decode or has_reasoning):
+        source = "estimated"
+    elif has_prompt and has_decode and has_reasoning:
+        source = "api"
+    else:
+        source = "mixed"
+
+    return {
+        "prompt_tokens": int(prompt_tokens),
+        "reasoning_tokens": reasoning_tokens,
+        "answer_tokens": answer_tokens,
+        "decode_tokens": decode_tokens,
+        "token_source": source,
+    }
+
+
 class OpenAIChatModel:
     """``ChatModel`` backed by the shared OpenAI-compatible client.
 
@@ -105,6 +170,7 @@ class OpenAIChatModel:
                 self.trace_dir / "llm_requests" / f"{call_id}.txt", prompt
             )
 
+        start = time.monotonic()
         try:
             response = await llm_request_retry(
                 [{"role": "user", "content": prompt}],
@@ -113,18 +179,31 @@ class OpenAIChatModel:
                 max_retries=self.max_retries,
             )
         except Exception as exc:
-            self._record_call(call_id, purpose, prompt, error=exc)
+            elapsed_ms = (time.monotonic() - start) * 1000
+            self._record_call(
+                call_id,
+                step,
+                purpose,
+                attempt,
+                prompt,
+                error=exc,
+                elapsed_ms=elapsed_ms,
+            )
             raise
 
+        elapsed_ms = (time.monotonic() - start) * 1000
         text = response.generations[0] if response.generations else ""
         reasoning = response.reasonings[0] if response.reasonings else ""
         self._record_call(
             call_id,
+            step,
             purpose,
+            attempt,
             prompt,
             reasoning=reasoning,
             response=text,
             response_obj=response,
+            elapsed_ms=elapsed_ms,
         )
         return text
 
@@ -149,13 +228,16 @@ class OpenAIChatModel:
     def _record_call(
         self,
         call_id: str,
+        step: int,
         purpose: str,
+        attempt: int | None,
         prompt: str,
         *,
         reasoning: str | None = None,
         response: str | None = None,
         error: Exception | None = None,
         response_obj: LLMResponse | None = None,
+        elapsed_ms: float | None = None,
     ) -> None:
         if not self.trace_dir:
             return
@@ -175,12 +257,13 @@ class OpenAIChatModel:
             else False
         )
 
+        status = "error" if error is not None else "ok"
         record = {
             "time": artifacts.now_str(),
             "call": call_id,
             "purpose": purpose,
             "model": self.model,
-            "status": "error" if error is not None else "ok",
+            "status": status,
             "request": f"llm_requests/{call_id}.txt",
             "reasoning": (
                 f"llm_reasonings/{call_id}.txt" if reasoning_written else None
@@ -195,10 +278,37 @@ class OpenAIChatModel:
             "elapsed_time": response_obj.elapsed_time if response_obj else None,
             "error": str(error) if error is not None else None,
         }
-        try:
-            artifacts.append_jsonl(self.trace_dir / "llm_calls.jsonl", record)
-        except Exception as exc:
-            self._warn(f"LLM trace index write failed: {exc}")
+
+        stats = _token_stats(
+            usage=response_obj.usage if response_obj else None,
+            prompt=prompt,
+            reasoning=reasoning or "",
+            response=response or "",
+            usage_estimated=(
+                response_obj.usage_estimated if response_obj else False
+            ),
+        )
+        usage_record = {
+            "time": artifacts.now_str(),
+            "step": step,
+            "type": purpose,
+            "attempt": attempt,
+            "call": call_id,
+            "status": status,
+            **stats,
+            "elapsed_ms": (
+                round(elapsed_ms, 1) if elapsed_ms is not None else None
+            ),
+        }
+
+        for name, entry in (
+            ("llm_calls.jsonl", record),
+            ("llm_usage.jsonl", usage_record),
+        ):
+            try:
+                artifacts.append_jsonl(self.trace_dir / name, entry)
+            except Exception as exc:
+                self._warn(f"LLM trace write failed for {name}: {exc}")
 
 
 class NoResponseError(Exception):
@@ -264,6 +374,7 @@ class LLMResponse:
     num_tasks: int
     elapsed_time: int
     reasonings: list[str] = field(default_factory=list)
+    usage_estimated: bool = False
 
     def __str__(self):
         return str(asdict(self))
@@ -367,6 +478,7 @@ async def llm_request_openai(
                         reasonings[i] += _reasoning_text(message)
 
         end = time.time()
+        usage_estimated = not usage_info
 
         if not usage_info:
             usage_info = {
@@ -390,6 +502,7 @@ async def llm_request_openai(
             n_tasks,
             end - start,
             reasonings=reasonings,
+            usage_estimated=usage_estimated,
         )
     except Exception as e:
         logger.error(f"Error during streaming response: {e}")

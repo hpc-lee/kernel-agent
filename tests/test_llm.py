@@ -11,6 +11,7 @@ from src.agents.llm import (
     OpenAIChatModel,
     ParseError,
     _reasoning_text,
+    _token_stats,
     parse_block,
     parse_code_fence,
     parse_field,
@@ -85,15 +86,53 @@ class ReasoningTests(unittest.TestCase):
         self.assertEqual(_reasoning_text(SimpleNamespace()), "")
 
 
+class TokenStatsTests(unittest.TestCase):
+    def test_exact_api_usage(self):
+        stats = _token_stats(
+            usage={
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "completion_tokens_details": {"reasoning_tokens": 6},
+            },
+            prompt="prompt",
+            reasoning="thinking",
+            response="answer",
+        )
+        self.assertEqual(stats["prompt_tokens"], 20)
+        self.assertEqual(stats["reasoning_tokens"], 6)
+        self.assertEqual(stats["answer_tokens"], 4)
+        self.assertEqual(stats["decode_tokens"], 10)
+        self.assertEqual(stats["token_source"], "api")
+
+    def test_fallback_estimate(self):
+        stats = _token_stats(
+            usage=None,
+            prompt="abcd",
+            reasoning="abcdefgh",
+            response="abcdefghijkl",
+        )
+        self.assertEqual(stats["prompt_tokens"], 1)
+        self.assertEqual(stats["reasoning_tokens"], 2)
+        self.assertEqual(stats["answer_tokens"], 3)
+        self.assertEqual(stats["decode_tokens"], 5)
+        self.assertEqual(stats["token_source"], "estimated")
+
+
 class TraceTests(unittest.IsolatedAsyncioTestCase):
     async def test_writes_request_reasoning_response_and_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chat = OpenAIChatModel(model="m", trace_dir=root)
+            usage = {
+                "prompt_tokens": 11,
+                "completion_tokens": 5,
+                "total_tokens": 16,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            }
             response = LLMResponse(
                 input_messages=[{"role": "user", "content": "prompt"}],
                 generations=["answer"],
-                usage={"total_tokens": 3},
+                usage=usage,
                 model="m",
                 num_tasks=1,
                 elapsed_time=0.25,
@@ -126,8 +165,23 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["call"], "step1_generate")
             self.assertEqual(record["status"], "ok")
             self.assertEqual(record["purpose"], "generate")
-            self.assertEqual(record["usage"], {"total_tokens": 3})
+            self.assertEqual(record["usage"], usage)
             self.assertEqual(record["elapsed_time"], 0.25)
+
+            usage_record = json.loads(
+                (root / "llm_usage.jsonl").read_text(encoding="utf-8")
+            )
+            self.assertEqual(usage_record["step"], 1)
+            self.assertEqual(usage_record["type"], "generate")
+            self.assertIsNone(usage_record["attempt"])
+            self.assertEqual(usage_record["call"], "step1_generate")
+            self.assertEqual(usage_record["status"], "ok")
+            self.assertEqual(usage_record["prompt_tokens"], 11)
+            self.assertEqual(usage_record["reasoning_tokens"], 2)
+            self.assertEqual(usage_record["answer_tokens"], 3)
+            self.assertEqual(usage_record["decode_tokens"], 5)
+            self.assertEqual(usage_record["token_source"], "api")
+            self.assertIsNotNone(usage_record["elapsed_ms"])
 
     async def test_records_error_and_keeps_request(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,6 +206,19 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["status"], "error")
             self.assertEqual(record["error"], "boom")
             self.assertIsNone(record["response"])
+
+            usage_record = json.loads(
+                (root / "llm_usage.jsonl").read_text(encoding="utf-8")
+            )
+            self.assertEqual(usage_record["step"], 2)
+            self.assertEqual(usage_record["type"], "repair")
+            self.assertEqual(usage_record["attempt"], 3)
+            self.assertEqual(usage_record["status"], "error")
+            self.assertEqual(usage_record["token_source"], "estimated")
+            self.assertEqual(usage_record["prompt_tokens"], 2)
+            self.assertEqual(usage_record["reasoning_tokens"], 0)
+            self.assertEqual(usage_record["answer_tokens"], 0)
+            self.assertIsNotNone(usage_record["elapsed_ms"])
 
 
 if __name__ == "__main__":
