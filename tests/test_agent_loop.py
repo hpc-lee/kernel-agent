@@ -145,11 +145,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                 ]
             ),
         ):
-            best = await self.agent.run()
+            await self.agent.run()
         self.assertEqual(self.agent.version_count, 3)
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
-        self.assertEqual(best, self.folder / "V2" / "init.cu")
 
     async def test_run_no_commit_below_threshold(self):
         await self._initialize()

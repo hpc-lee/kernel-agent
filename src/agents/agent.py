@@ -141,8 +141,8 @@ class KernelAgent:
         )
 
     # ------------------------------------------------------------------
-    async def run(self) -> Path:
-        """Run the iterative loop and return the last committed version path."""
+    async def run(self) -> None:
+        """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
             raise RuntimeError("initialize() must be called before run()")
         current_code = self.init_code
@@ -349,4 +349,3 @@ class KernelAgent:
             f"Optimization finished. Best result: {best_file} "
             f"({self.initial_e2e:.6f} -> {current_e2e:.6f} ms e2e)"
         )
-        return best_file

@@ -16,7 +16,7 @@ from src.resources import TCPClient
 
 
 def build_entries_from_operator_paths(operator_paths):
-    """Build problem entries from repo-relative operator directory paths."""
+    """Build problem entries from operator directory paths."""
     entries = []
     for p in operator_paths:
         p = Path(p)
@@ -24,9 +24,15 @@ def build_entries_from_operator_paths(operator_paths):
 
         init_cu = p / "init.cu"
         driver_cpp = p / "driver.cpp"
-        if not init_cu.exists() or not driver_cpp.exists():
+        ncu_driver_cpp = p / "ncu_driver.cpp"
+        if not (
+            init_cu.exists()
+            and driver_cpp.exists()
+            and ncu_driver_cpp.exists()
+        ):
             logger.error(
-                f"Operator dir {p} is missing init.cu or driver.cpp"
+                f"Operator dir {p} must contain init.cu, driver.cpp, "
+                "and ncu_driver.cpp"
             )
             sys.exit(1)
 
@@ -86,12 +92,10 @@ async def process_problem(entry, folder, semaphore):
         job_logger.info(
             f"Starting optimization with {config.NUM_ITERATIONS} iterations"
         )
-        best_version_file = await agent.run()
-
-        if best_version_file is not None:
-            job_logger.info(f"Optimization completed. Best result: {best_version_file}")
-        else:
-            job_logger.error("Optimization failed to produce any valid results")
+        await agent.run()
+        job_logger.info(
+            f"Optimization completed; committed versions are under {folder}"
+        )
 
         job_logger.remove(job_logger_id)
 
@@ -113,8 +117,8 @@ async def async_main():
     parser.add_argument(
         "operator_paths",
         nargs="+",
-        help="Repo-relative operator directories to optimize, "
-        "e.g. data/kernelbench-cuda/level1/001_Square_matrix_multiplication",
+        help="Operator directories to optimize; each must contain init.cu, "
+        "driver.cpp, and ncu_driver.cpp",
     )
     args = parser.parse_args()
 
@@ -150,21 +154,14 @@ async def async_main():
     logger.info(f"Logging to {log_file}")
 
     # Shared services are checked by scripts/check_shared_services.py before
-    # this script starts. Keep only a non-empty guard for direct invocation.
-    if not config.COMPILE_SERVER_URL:
-        logger.error("COMPILE_SERVER_URL is not set.")
-        return
-    if not config.GPU_SERVER_URL:
-        logger.error("GPU_SERVER_URL is not set.")
-        return
-
+    # this script starts. GPU target values are resolved by the same preflight.
     config.print_config(logger)
 
     if not config.GPU_MODEL or not config.GPU_SM or not config.GPU_FORM_FACTOR:
         logger.error(
-            "GPU_MODEL, GPU_SM, and GPU_FORM_FACTOR must be set in "
-            "scripts/run_kernel_agent.sh (e.g. export GPU_MODEL=a40; "
-            "export GPU_SM=sm_86; export GPU_FORM_FACTOR=pcie)."
+            "GPU_MODEL, GPU_SM, and GPU_FORM_FACTOR must be resolved by "
+            "scripts/check_shared_services.py (normally via "
+            "scripts/run_kernel_agent.sh)."
         )
         return
 
