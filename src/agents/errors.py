@@ -1,7 +1,7 @@
 """Typed execution failures shared by the business and adapter layers.
 
 The existing exception hierarchy is preserved (callers catch specific
-subclasses); ``kind`` makes the seven failure classes explicit and keeps the
+subclasses); ``kind`` makes the failure classes explicit and keeps the
 repair loop from re-sniffing exception messages.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ __all__ = [
     "NumericsError",
     "ProtocolError",
     "StabilityError",
+    "ContractError",
     "NcuError",
     "classify_failure",
 ]
@@ -31,6 +32,7 @@ class FailureKind(str, Enum):
     RUNTIME = "runtime"
     PROTOCOL = "protocol"
     STABILITY = "stability"
+    CONTRACT = "contract"
 
 
 class Failure(Exception):
@@ -76,6 +78,12 @@ class StabilityError(FeedbackError):
     kind = FailureKind.STABILITY
 
 
+class ContractError(FeedbackError):
+    """The candidate passes the driver but breaks a correctness contract."""
+
+    kind = FailureKind.CONTRACT
+
+
 class NcuError(RuntimeError):
     """NCU collection failed; callers must not degrade to code-only diagnosis."""
 
@@ -84,7 +92,7 @@ _HANG_MARKERS = ("timeout", "timed out", "time-out", "hang", "deadlock")
 
 
 def classify_failure(error: BaseException) -> FailureKind:
-    """Map an exception to one of the seven failure kinds."""
+    """Map an exception to one of the failure kinds."""
     msg = str(error).lower()
     if isinstance(error, ExecutionError) and any(m in msg for m in _HANG_MARKERS):
         return FailureKind.HANG

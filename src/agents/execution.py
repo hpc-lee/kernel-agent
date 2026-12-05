@@ -1,6 +1,6 @@
 """Compile + execute + validate + stability stress + repair guidance.
 
-This module owns the execution layer: the evaluator, the seven failure
+This module owns the execution layer: the evaluator, the failure
 classes, error-report extraction, the 5d repair branches, and the 16x
 stability-stress injection/judgement. It does not know about prompts,
 selection, or orchestration.
@@ -15,6 +15,7 @@ from typing import Optional, Tuple
 from .adapters import compile_cu, run_gpu_executable
 from .errors import (
     CompileError,
+    ContractError,
     ExecutionError,
     Failure,
     FailureKind,
@@ -42,6 +43,8 @@ __all__ = [
     "NumericsError",
     "ProtocolError",
     "StabilityError",
+    "ContractError",
+    "narrow_float_tokens",
     "classify_failure",
     "classify_error",
     "extract_error_report",
@@ -377,6 +380,11 @@ _ERROR_TYPE_TEXT = {
         "DRIVER PROTOCOL ERROR (the kernel ran but the driver output violated "
         "the passed/BENCH_LINE contract)"
     ),
+    FailureKind.CONTRACT: (
+        "VALUE-RANGE CONTRACT VIOLATION (rejected by a static check before "
+        "compiling: the kernel cannot be correct over the harness dtype's "
+        "full value range, whether or not this driver's inputs would pass)"
+    ),
     FailureKind.STABILITY: (
         "STABILITY FAILURE UNDER REPEATED INVOCATION (the kernel passed its "
         "single correctness check but crashed or hung on a later repeat of the "
@@ -515,6 +523,18 @@ def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) ->
             "element above. If you cannot pinpoint the defect, SIMPLIFY the "
             "most suspicious or complex construct in the current kernel (not "
             "the whole kernel).\n"
+        )
+    if "contract" in kind:
+        return (
+            "The kernel routes fp32 data through a half-precision type. FP16 "
+            "and BF16 have a narrower exponent than fp32, so large inputs "
+            "overflow to inf and small ones flush to zero - the driver's "
+            "O(1) inputs do not exercise that. Remove every half-precision "
+            "operand: keep "
+            "the tensor-core path only if it uses TF32 (which keeps fp32's "
+            "exponent) with the three-MMA big/small split, otherwise compute "
+            "in fp32. Do NOT keep the half types and merely rescale or clamp "
+            "the inputs.\n"
         )
     if "stability" in kind:
         return (
@@ -751,6 +771,44 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
     prefix = "\n".join(includes) + "\n" if includes else ""
 
     return prefix + text, True
+
+
+_NARROW_FLOAT = re.compile(
+    r"\b(__half2?|half2?|__nv_bfloat162?|bfloat162?"
+    r"|__float2half\w*|__floats2half2\w*|__halves2half2"
+    r"|__float2bfloat16\w*|__floats2bfloat162\w*)\b"
+    r"|\.f16\.f16\.|\.bf16\.bf16\."
+)
+_HARNESS_DTYPE = re.compile(r"\b(?:torch|at)::(k(?:Float|Half|BFloat|Double)\w*)")
+
+
+def _strip_comments(code: str) -> str:
+    code = re.sub(r"/\*.*?\*/", "", code or "", flags=re.S)
+    return re.sub(r"//[^\n]*", "", code)
+
+
+def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
+    """Half-precision constructs in a kernel whose harness is fp32-only.
+
+    Returns the offending tokens, or [] when the harness uses any other
+    floating dtype (an fp16/bf16 task may of course use half types) or when
+    its dtype cannot be determined.
+
+    This catches one concrete, repeatedly observed shortcut: an fp32 GEMM
+    rewritten as an FP16 hi/lo split so it can use FP16 tensor cores. It
+    passes a driver that only feeds O(1)-O(10) values and returns inf or
+    zeros outside roughly [1e-6, 6.5e4]. It is a type-level check only - it
+    does not see a TF32 downgrade or any other value-range assumption.
+    """
+    dtypes = set(_HARNESS_DTYPE.findall(driver_code or ""))
+    if not dtypes or not dtypes <= {"kFloat32", "kFloat"}:
+        return []
+    found = []
+    for match in _NARROW_FLOAT.finditer(_strip_comments(code)):
+        token = match.group(0).strip(".")
+        if token not in found:
+            found.append(token)
+    return found
 
 
 def null_kernel_source(driver_code: str) -> str:

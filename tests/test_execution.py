@@ -19,6 +19,7 @@ from src.agents.execution import (
     classify_error,
     extract_error_report,
     inject_stability_stress,
+    narrow_float_tokens,
     null_kernel_source,
     numerics_diagnostics,
     repair_guidance,
@@ -310,6 +311,64 @@ class StabilityJudgementTests(unittest.IsolatedAsyncioTestCase):
                 await evaluator._run_stability_stress(
                     Path("/tmp/fake.bin"), Path("current.cu")
                 )
+
+
+class NarrowFloatTests(unittest.TestCase):
+    FP32 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat32));"
+    FP16 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat16));"
+
+    # The committed shortcut this check exists for (001 V2, run l1-30step-1206-v2).
+    FP16_SPLIT = (
+        "__shared__ __half As_hi[2][64][20];\n"
+        "const __half h0 = __float2half_rn(v.x);\n"
+        "const __half l0 = __float2half_rn(v.x - __half2float(h0));\n"
+        "wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a;\n"
+    )
+
+    def test_fp16_split_on_an_fp32_harness_is_flagged(self):
+        tokens = narrow_float_tokens(self.FP16_SPLIT, self.FP32)
+        self.assertIn("__half", tokens)
+        self.assertIn("__float2half_rn", tokens)
+
+    def test_inline_ptx_fp16_mma_is_flagged(self):
+        code = 'asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0}");'
+        self.assertTrue(narrow_float_tokens(code, self.FP32))
+
+    def test_tf32_split_keeps_the_fp32_exponent_and_is_allowed(self):
+        code = (
+            'asm("cvt.rna.tf32.f32 %0, %1;" : "=r"(r) : "f"(x));\n'
+            'asm("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0}");\n'
+            "wmma::fragment<wmma::matrix_a, 16, 16, 8, wmma::precision::tf32, "
+            "wmma::row_major> a;\n"
+        )
+        self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_plain_fp32_kernel_is_clean(self):
+        code = "__shared__ float As[16][68];\nfloat acc = fmaf(a, b, acc);\n"
+        self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_half_precision_harness_may_use_half_types(self):
+        self.assertEqual(narrow_float_tokens(self.FP16_SPLIT, self.FP16), [])
+
+    def test_mixed_or_unknown_harness_dtype_is_not_judged(self):
+        self.assertEqual(
+            narrow_float_tokens(self.FP16_SPLIT, self.FP32 + self.FP16), []
+        )
+        self.assertEqual(narrow_float_tokens(self.FP16_SPLIT, "int main() {}"), [])
+
+    def test_tokens_inside_comments_do_not_count(self):
+        code = "// could use __half here\nfloat x; /* half2 trick */\n"
+        self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_identifiers_that_merely_contain_half_are_not_flagged(self):
+        code = "const int half_n = n / 2;\nfloat halfway = 0.5f * x;\n"
+        self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_contract_guidance_points_at_tf32_not_rescaling(self):
+        from src.agents.errors import ContractError
+        text = repair_guidance(classify_error(ContractError("x")), 1, "", "")
+        self.assertIn("TF32", text)
+        self.assertIn("Remove every half-precision operand", text)
 
 
 class VacuityProbeTests(unittest.IsolatedAsyncioTestCase):

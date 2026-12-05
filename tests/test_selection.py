@@ -882,6 +882,49 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         for key in ("raw_path", "report_path", "code_path"):
             self.assertTrue((self.folder / errors[0][key]).exists())
 
+    async def test_narrow_float_candidate_is_rejected_before_compiling(self):
+        """An fp16 split on an fp32 harness goes to repair without a GPU run."""
+        fp32_driver = (
+            "void launch_gpu_implementation(void* o, void* a, int64_t n);\n"
+            "auto t = torch::randn({8}, "
+            "torch::TensorOptions().dtype(torch::kFloat32));\n"
+        )
+        chat = FakeChat(["```cuda\nfloat acc = a * b;\n```"])
+        evaluator = FakeEvaluator(fail_times=0, e2e=0.7)
+        lint = AsyncMock()
+        with patch("src.agents.selection.lint_cu", new=lint):
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code="__half h = __float2half_rn(x);\n",
+                driver_code=fp32_driver,
+                gpu_info="gpu",
+                folder=self.folder,
+                step=3,
+                bottleneck="compute_throughput_saturated",
+                technique="tensor_core_utilization",
+                logger=DummyLogger(),
+            )
+        # the first candidate never reached lint or the evaluator
+        self.assertEqual(lint.await_count, 1)
+        self.assertEqual(evaluator.calls, 1)
+        self.assertEqual(validation.attempt, 2)
+        self.assertEqual(validation.code, "float acc = a * b;\n")
+        self.assertTrue(validation.first_error.startswith("contract:"))
+        errors = [
+            json.loads(line)
+            for line in (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(errors[0]["stage"], "contract")
+        self.assertEqual(errors[0]["error_kind"], "contract")
+        prompt = (self.folder / "errors" / errors[0]["report_path"].split("/")[-1])
+        self.assertIn("half-precision constructs", prompt.read_text(encoding="utf-8"))
+
     async def test_default_budget_allows_ten_repairs(self):
         chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
         evaluator = FakeEvaluator(fail_times=11)

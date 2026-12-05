@@ -288,6 +288,53 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertNotIn("ANTI-CHEAT", self.names(clean))
 
+    def test_generation_demands_full_value_range_for_every_strategy(self):
+        """The range rule is a correctness contract, not an audit finding.
+
+        It must reach strategies with no anti-cheat mapping too: the fp16
+        hi/lo GEMM that overflowed on large inputs was generated under
+        tensor_core_utilization, which has none.
+        """
+        for technique in ("tensor_core_utilization", "vectorized_memory_access"):
+            with self.subTest(technique=technique):
+                prompt = build_generation_prompt(
+                    self.kb,
+                    bottleneck="compute_throughput_saturated",
+                    route="kernel",
+                    evidence=EVIDENCE,
+                    technique_name=technique,
+                    generation_excerpt="Apply it.",
+                    code=CODE,
+                    driver_code=DRIVER,
+                    gpu_info=GPU,
+                    ncu_summary=NCU,
+                )
+                self.assertNotIn("ANTI-CHEAT", self.names(prompt))
+                self.assertIn("FULL value range", prompt.text)
+                self.assertIn("Do not infer an input range", prompt.text)
+                self.assertIn("hi/lo split", prompt.text)
+
+    def test_generation_carries_reasons_and_commit_rule(self):
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            diagnosis_reason="DRAM at 88% of peak",
+            selection_reason="scalar loads dominate",
+            commit_rule="commits only if at least 1.02x FASTER",
+        )
+        self.assertIn("Why this bottleneck: DRAM at 88% of peak", prompt.text)
+        self.assertIn("Why this technique: scalar loads dominate", prompt.text)
+        self.assertIn("COMMIT RULE", self.names(prompt))
+        self.assertIn("1.02x FASTER", prompt.text)
+
     def test_generation_modification_scope(self):
         kernel_prompt = build_generation_prompt(
             self.kb,

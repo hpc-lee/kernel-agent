@@ -9,12 +9,13 @@ from typing import Optional
 
 from . import artifacts
 from .adapters import compile_cu, lint_cu
-from .errors import FeedbackError, NcuError
+from .errors import ContractError, FeedbackError, NcuError
 from .execution import (
     KernelEvaluator,
     classify_error,
     classify_failure,
     extract_error_report,
+    narrow_float_tokens,
     repair_guidance,
 )
 from .knowledge import KnowledgeBase, Route
@@ -843,8 +844,18 @@ async def repair_until_valid(
     repeats = 0
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
-        failed_stage = "lint"
+        failed_stage = "contract"
         try:
+            narrow = narrow_float_tokens(code, driver_code)
+            if narrow:
+                raise ContractError(
+                    "The harness dtype is fp32, but the kernel uses "
+                    "half-precision constructs: " + ", ".join(narrow) + ". "
+                    "An fp32 operator must be correct for every finite fp32 "
+                    "input; FP16/BF16 operands overflow above ~6.5e4 and "
+                    "flush to zero below ~1e-6."
+                )
+            failed_stage = "lint"
             lint_start = time.monotonic()
             try:
                 await lint_cu(
