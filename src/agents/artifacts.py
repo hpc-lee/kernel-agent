@@ -1,11 +1,10 @@
 """Artifact persistence for one operator folder.
 
 Keeps the existing on-disk schema: V{n}/init.cu, versions.jsonl,
-optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Adds
-prompts.jsonl for prompt-size auditing. Full LLM request / reasoning / response
-texts are written by llm.py under llm_requests/, llm_reasonings/,
-llm_responses/, with llm_calls.jsonl as the per-call index, token summary,
-and latency record.
+optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Full LLM
+request / reasoning / response texts are written by llm.py under
+llm_requests/, llm_reasonings/, llm_responses/, with llm_calls.jsonl as the
+per-call index, token summary, and latency record.
 """
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ __all__ = [
     "commit_version",
     "write_current",
     "write_step_input",
-    "append_prompt_trace",
     "save_proposal",
 ]
 
@@ -144,21 +142,6 @@ def write_step_input(folder: Path, code: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(code, encoding="utf-8")
     return path
-
-
-def append_prompt_trace(folder: Path, prompt) -> None:
-    append_jsonl(
-        Path(folder) / "prompts.jsonl",
-        {
-            "time": now_str(),
-            "name": prompt.name,
-            "char_count": prompt.char_count,
-            "sections": [
-                {"name": section.name, "chars": len(section.text)}
-                for section in prompt.sections
-            ],
-        },
-    )
 
 
 def save_proposal(folder: Path, kind: str, payload: dict, model: str) -> None:

@@ -259,7 +259,6 @@ async def diagnose(
             evidence=measurement.evidence,
             history=history,
         )
-    artifacts.append_prompt_trace(folder, prompt)
 
     candidates = kb.bottlenecks_for_route(measurement.route)
     names = [bottleneck.name for bottleneck in candidates]
@@ -366,7 +365,6 @@ async def choose_technique(
         history=history,
         include_combinations=(diagnosis.route == Route.KERNEL),
     )
-    artifacts.append_prompt_trace(folder, prompt)
 
     try:
         text = await chat.complete(
@@ -485,7 +483,6 @@ async def generate(
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
     )
-    artifacts.append_prompt_trace(folder, prompt)
     text = await chat.complete(prompt.text, step=step, purpose="generate")
     try:
         return parse_code_fence(text)
@@ -494,7 +491,6 @@ async def generate(
             "Generation response had no code block; sending one format retry"
         )
     reformat = build_reformat_prompt(code=code)
-    artifacts.append_prompt_trace(folder, reformat)
     text = await chat.complete(reformat.text, step=step, purpose="reformat")
     try:
         return parse_code_fence(text)
@@ -573,7 +569,6 @@ async def repair_until_valid(
                 pitfalls=kb.match_pitfall(report),
                 max_attempts=max_attempts,
             )
-            artifacts.append_prompt_trace(folder, prompt)
             text = await chat.complete(
                 prompt.text, step=step, purpose="repair", attempt=attempt
             )

@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 
 from src.agents import artifacts
-from src.agents.prompts import Prompt, PromptSection
 
 
 class ArtifactTests(unittest.TestCase):
@@ -60,21 +59,6 @@ class ArtifactTests(unittest.TestCase):
             artifacts.load_selection_history(self.folder),
             ["entry one", "entry two"],
         )
-
-    def test_prompt_trace(self):
-        prompt = Prompt(
-            name="generation",
-            sections=(PromptSection("ROLE", "abc"),),
-            text="ROLE:\nabc",
-            char_count=8,
-        )
-        artifacts.append_prompt_trace(self.folder, prompt)
-        entry = json.loads(
-            (self.folder / "prompts.jsonl").read_text(encoding="utf-8")
-        )
-        self.assertEqual(entry["name"], "generation")
-        self.assertEqual(entry["char_count"], 8)
-        self.assertEqual(entry["sections"], [{"name": "ROLE", "chars": 3}])
 
     def test_save_proposal(self):
         artifacts.save_proposal(

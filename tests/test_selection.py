@@ -247,7 +247,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
         self.assertFalse(result.optimal)
-        self.assertTrue((self.folder / "prompts.jsonl").exists())
 
     async def test_optimal(self):
         chat = FakeChat(
