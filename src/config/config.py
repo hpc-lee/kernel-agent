@@ -42,6 +42,9 @@ class SystemConfig:
     LLM_MAX_LENGTH_ATTEMPTS = int(
         os.getenv("LLM_MAX_LENGTH_ATTEMPTS", "10")
     )
+    # Only consider early stopping after this many optimization steps and
+    # only immediately after a new version has been committed.
+    EARLY_STOP_MIN_STEPS = max(1, int(os.getenv("EARLY_STOP_MIN_STEPS", "5")))
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):
         attempt_id = record["extra"].get("attempt_id")

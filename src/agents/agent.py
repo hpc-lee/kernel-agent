@@ -144,6 +144,38 @@ class KernelAgent:
         )
 
     # ------------------------------------------------------------------
+    async def _check_early_stop(self, current_code: str, current_e2e: float) -> bool:
+        """Re-profile the newly committed best and ask whether to stop."""
+        try:
+            measurement = await selection.measure_and_route(
+                current_code=current_code,
+                current_e2e=current_e2e,
+                folder=self.folder,
+                driver_path=self.test_code_path,
+                ncu_driver_path=self.ncu_driver_path,
+                gpu_sm=self.gpu_sm,
+                profiler=self.profiler,
+                logger=self.agent_logger,
+            )
+            return await selection.should_stop_early(
+                chat=self.chat,
+                measurement=measurement,
+                code=current_code,
+                driver_code=self.test_code,
+                gpu_info=self.gpu_info,
+                initial_e2e=self.initial_e2e,
+                current_e2e=current_e2e,
+                version_count=self.version_count,
+                step=self.step_count,
+                logger=self.agent_logger,
+            )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Early-stop check failed: {exc}; continuing optimization."
+            )
+            return False
+
+    # ------------------------------------------------------------------
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
@@ -324,8 +356,10 @@ class KernelAgent:
                 )
                 continue
 
+            committed = False
             speedup = current_e2e / validation.e2e_ms
             if speedup > COMMIT_SPEEDUP_THRESHOLD:
+                committed = True
                 current_code = validation.code
                 current_e2e = validation.e2e_ms
                 artifacts.commit_version(
@@ -381,6 +415,10 @@ class KernelAgent:
                     retry=validation.attempt,
                     retry_max=selection.MAX_FIX_ATTEMPTS,
                 )
+
+            if committed and self.step_count >= config.EARLY_STOP_MIN_STEPS:
+                if await self._check_early_stop(current_code, current_e2e):
+                    break
 
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
         self.agent_logger.info(

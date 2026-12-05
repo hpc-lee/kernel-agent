@@ -21,12 +21,14 @@ from .knowledge import KnowledgeBase, Route
 from .llm import (
     ChatModel,
     ParseError,
+    parse_block,
     parse_code_fence,
     parse_field,
     parse_operator_type,
 )
 from .prompts import (
     build_bottleneck_prompt,
+    build_early_stop_prompt,
     build_generation_prompt,
     build_launcher_prompt,
     build_reformat_prompt,
@@ -52,6 +54,7 @@ __all__ = [
     "choose_technique",
     "generate",
     "repair_until_valid",
+    "should_stop_early",
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
@@ -605,6 +608,74 @@ async def generate(
         return parse_code_fence(text)
     except ParseError as exc:
         raise FeedbackError(str(exc)) from exc
+
+
+async def should_stop_early(
+    *,
+    chat: ChatModel,
+    measurement: Measurement,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    initial_e2e: float,
+    current_e2e: float,
+    version_count: int,
+    step: int,
+    logger,
+) -> bool:
+    """Ask the model whether the current kernel is at its practical ceiling."""
+    if measurement.route != Route.KERNEL:
+        logger.info("Early-stop check skipped: non-kernel route.")
+        return False
+    if not (measurement.ncu_summary or "").strip():
+        logger.warning("Early-stop check skipped: empty NCU profile.")
+        return False
+
+    prompt = build_early_stop_prompt(
+        code=code,
+        driver_code=driver_code,
+        gpu_info=gpu_info,
+        evidence=measurement.evidence,
+        ncu_summary=measurement.ncu_summary,
+        initial_e2e=initial_e2e,
+        current_e2e=current_e2e,
+        version_count=version_count,
+        step=step,
+        ncu_kernels=measurement.ncu_kernels,
+    )
+    try:
+        text = await chat.complete(
+            prompt.text, step=step, purpose="early_stop"
+        )
+    except Exception as exc:
+        logger.warning(
+            f"Early-stop request failed: {exc}; continuing optimization."
+        )
+        return False
+
+    stop_value = (parse_field(text, "STOP") or "").strip().lower()
+    stop = stop_value in ("true", "yes", "1")
+    confidence = (parse_field(text, "CONFIDENCE") or "unknown").strip().lower()
+    resource = parse_field(text, "LIMITING_RESOURCE") or "unknown"
+    reason = parse_block(text, "REASON") or ""
+
+    if stop and confidence == "low":
+        logger.warning(
+            "Early-stop model returned STOP=true with low confidence; "
+            "continuing optimization."
+        )
+        return False
+    if stop:
+        logger.info(
+            f"Early stop at step {step} "
+            f"(confidence={confidence}, resource={resource}): {reason}"
+        )
+    else:
+        logger.info(
+            f"Early stop declined at step {step} "
+            f"(confidence={confidence}, resource={resource}): {reason}"
+        )
+    return stop
 
 
 async def repair_until_valid(

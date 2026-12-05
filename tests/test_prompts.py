@@ -8,6 +8,7 @@ from src.agents.prompts import (
     POLICIES,
     _short_strategy_excerpt,
     build_bottleneck_prompt,
+    build_early_stop_prompt,
     build_generation_prompt,
     build_launcher_prompt,
     build_reformat_prompt,
@@ -295,6 +296,29 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertIn("launcher / host-side call path", launcher_prompt.text)
         self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
+
+    def test_early_stop_uses_practical_ceiling(self):
+        prompt = build_early_stop_prompt(
+            code=CODE,
+            driver_code=DRIVER_RICH,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+            ncu_summary="Kernel: k\nDRAM throughput: 84 %",
+            initial_e2e=2.0,
+            current_e2e=1.0,
+            version_count=3,
+            step=6,
+            ncu_kernels=("k",),
+        )
+        names = self.names(prompt)
+        self.assertIn("CURRENT PERFORMANCE", names)
+        self.assertIn("NCU PROFILE", names)
+        self.assertIn("STOP CRITERIA", names)
+        self.assertIn("practical ceiling", prompt.text)
+        self.assertIn("STOP: <true|false>", prompt.text)
+        self.assertIn("CONFIDENCE", prompt.text)
+        self.assertIn("ALGORITHMIC_HEADROOM", prompt.text)
+        self.assertIn("kFloat16", prompt.text)
 
     def test_reformat_preserves_previous_attempt_and_context(self):
         prompt = build_reformat_prompt(

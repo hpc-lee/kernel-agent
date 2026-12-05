@@ -19,6 +19,7 @@ from src.agents.selection import (
     match_name,
     measure_and_route,
     repair_until_valid,
+    should_stop_early,
 )
 
 
@@ -579,6 +580,75 @@ class FakeEvaluator:
         self.last_e2e_geomean = self.e2e
         self.last_shape_bench = {"s": self.e2e}
         return "/tmp/bin"
+
+
+class EarlyStopTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def _check(self, chat, measurement_value=None):
+        return await should_stop_early(
+            chat=chat,
+            measurement=measurement_value or measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            initial_e2e=2.0,
+            current_e2e=1.0,
+            version_count=3,
+            step=6,
+            logger=DummyLogger(),
+        )
+
+    async def test_stop_true(self):
+        chat = FakeChat(
+            [
+                "STOP: true\n"
+                "LIMITING_RESOURCE: DRAM\n"
+                "CONFIDENCE: high\n"
+                "REASON: at practical ceiling"
+            ]
+        )
+        self.assertTrue(await self._check(chat))
+        self.assertEqual(chat.calls, ["early_stop"])
+
+    async def test_low_confidence_continues(self):
+        chat = FakeChat(
+            [
+                "STOP: true\n"
+                "LIMITING_RESOURCE: DRAM\n"
+                "CONFIDENCE: low\n"
+                "REASON: uncertain"
+            ]
+        )
+        self.assertFalse(await self._check(chat))
+
+    async def test_launcher_route_skips(self):
+        chat = FakeChat([])
+        self.assertFalse(
+            await self._check(chat, measurement(Route.LAUNCHER))
+        )
+        self.assertEqual(chat.calls, [])
+
+    async def test_stop_false(self):
+        chat = FakeChat(
+            [
+                "STOP: false\n"
+                "LIMITING_RESOURCE: latency\n"
+                "CONFIDENCE: high\n"
+                "REASON: stalls remain"
+            ]
+        )
+        self.assertFalse(await self._check(chat))
+
+    async def test_request_failure_continues(self):
+        chat = AsyncMock()
+        chat.complete.side_effect = RuntimeError("boom")
+        self.assertFalse(await self._check(chat))
 
 
 class RepairTests(unittest.IsolatedAsyncioTestCase):

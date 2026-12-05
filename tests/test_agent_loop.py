@@ -150,6 +150,43 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
 
+    async def test_early_stop_after_five_committed_steps(self):
+        await self._initialize()
+        self.agent.num_iterations = 5
+        measure = AsyncMock(return_value=measurement())
+        stop = AsyncMock(return_value=True)
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 5
+        ), patch(
+            "src.agents.selection.measure_and_route", new=measure
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(
+                side_effect=[
+                    validation("c1", 0.5),
+                    validation("c2", 0.4),
+                    validation("c3", 0.3),
+                    validation("c4", 0.2),
+                    validation("c5", 0.1),
+                ]
+            ),
+        ), patch(
+            "src.agents.selection.should_stop_early", new=stop
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 6)
+        stop.assert_awaited_once()
+        self.assertEqual(measure.await_count, 6)
+
     async def test_launcher_no_bottleneck_reprofiles_kernel(self):
         await self._initialize()
         self.agent.num_iterations = 1
