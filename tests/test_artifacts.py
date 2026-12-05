@@ -72,6 +72,39 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["elapsed_s"], 0.5)
         self.assertEqual(entry["error_type"], "lint")
 
+    def test_log_error(self):
+        artifacts.log_error(
+            self.folder,
+            step=0,
+            attempt=1,
+            stage="lint",
+            error_kind="lint",
+            error_type="LINT / SYNTAX ERROR",
+            raw_error="raw error\n",
+            report="clean error\n",
+            code="__global__ void k() {}\n",
+        )
+        entry = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(entry["step"], 0)
+        self.assertEqual(entry["attempt"], 1)
+        self.assertEqual(entry["stage"], "lint")
+        self.assertEqual(entry["error_kind"], "lint")
+        self.assertEqual(entry["error_type"], "LINT / SYNTAX ERROR")
+        self.assertEqual(
+            (self.folder / entry["raw_path"]).read_text(encoding="utf-8"),
+            "raw error\n",
+        )
+        self.assertEqual(
+            (self.folder / entry["report_path"]).read_text(encoding="utf-8"),
+            "clean error\n",
+        )
+        self.assertEqual(
+            (self.folder / entry["code_path"]).read_text(encoding="utf-8"),
+            "__global__ void k() {}\n",
+        )
+
     def test_selection_history(self):
         artifacts.record_selection(self.folder, "entry one")
         artifacts.record_selection(self.folder, "entry two")

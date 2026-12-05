@@ -5,7 +5,9 @@ optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Full LLM
 request / reasoning / response texts are written by llm.py under
 llm_requests/, llm_reasonings/, llm_responses/, with llm_calls.jsonl as the
 per-call index, token summary, and latency record. check_stats.jsonl records
-per-stage lint/evaluate success rate and elapsed time.
+per-stage lint/evaluate success rate and elapsed time. error_events.jsonl and
+errors/ retain the raw failure text, the cleaned report sent to the LLM, and
+the failing candidate for later extraction analysis.
 """
 from __future__ import annotations
 
@@ -13,11 +15,14 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from loguru import logger
+
 __all__ = [
     "now_str",
     "append_jsonl",
     "log_step",
     "log_check",
+    "log_error",
     "log_version",
     "record_selection",
     "load_selection_history",
@@ -88,6 +93,64 @@ def log_check(
             "error_type": error_type,
         },
     )
+
+
+def log_error(
+    folder: Path,
+    *,
+    step: int,
+    attempt: int | None,
+    stage: str,
+    error_kind: str,
+    error_type: str,
+    raw_error: str,
+    report: str,
+    code: str | None = None,
+) -> None:
+    """Persist raw and cleaned failure text for extraction analysis.
+
+    This is diagnostics-only: a write failure must not mask the original
+    error, so failures here are logged as warnings.
+    """
+    folder = Path(folder)
+    try:
+        error_dir = folder / "errors"
+        error_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        base = f"{stamp}_step{step}_{stage}"
+        if attempt is not None:
+            base += f"_attempt{attempt}"
+
+        raw_path = error_dir / f"{base}_raw.txt"
+        report_path = error_dir / f"{base}_report.txt"
+        raw_path.write_text(raw_error or "", encoding="utf-8")
+        report_path.write_text(report or "", encoding="utf-8")
+
+        code_path = None
+        if code is not None:
+            code_path = error_dir / f"{base}_code.cu"
+            code_path.write_text(code, encoding="utf-8")
+
+        append_jsonl(
+            folder / "error_events.jsonl",
+            {
+                "time": now_str(),
+                "step": step,
+                "attempt": attempt,
+                "stage": stage,
+                "error_kind": error_kind,
+                "error_type": error_type,
+                "raw_chars": len(raw_error or ""),
+                "report_chars": len(report or ""),
+                "raw_path": str(raw_path.relative_to(folder)),
+                "report_path": str(report_path.relative_to(folder)),
+                "code_path": (
+                    str(code_path.relative_to(folder)) if code_path else None
+                ),
+            },
+        )
+    except Exception as exc:
+        logger.warning(f"failed to write error event under {folder}: {exc}")
 
 
 def log_version(

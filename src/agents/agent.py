@@ -6,7 +6,12 @@ from pathlib import Path
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
-from .execution import KernelEvaluator, extract_error_report
+from .execution import (
+    KernelEvaluator,
+    classify_error,
+    classify_failure,
+    extract_error_report,
+)
 from .knowledge import KnowledgeBase
 from .llm import ChatModel, OpenAIChatModel
 from .profiling import KernelProfiler
@@ -200,6 +205,17 @@ class KernelAgent:
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
+                artifacts.log_error(
+                    self.folder,
+                    step=self.step_count,
+                    attempt=None,
+                    stage="direction",
+                    error_kind=classify_failure(exc).value,
+                    error_type=classify_error(exc),
+                    raw_error=str(exc),
+                    report=report,
+                    code=current_code,
+                )
                 self.agent_logger.error(
                     f"Step {self.step_count}: direction selection failed: {report}"
                 )
@@ -225,6 +241,7 @@ class KernelAgent:
                 f"technique: {choice.name}"
             )
 
+            step_phase = "generate"
             try:
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
@@ -239,6 +256,7 @@ class KernelAgent:
                     step=self.step_count,
                     logger=self.agent_logger,
                 )
+                step_phase = "repair"
                 validation = await selection.repair_until_valid(
                     evaluator=self.evaluator,
                     chat=self.chat,
@@ -256,6 +274,18 @@ class KernelAgent:
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
+                if step_phase == "generate":
+                    artifacts.log_error(
+                        self.folder,
+                        step=self.step_count,
+                        attempt=None,
+                        stage="generate",
+                        error_kind=classify_failure(exc).value,
+                        error_type=classify_error(exc),
+                        raw_error=str(exc),
+                        report=report,
+                        code=current_code,
+                    )
                 self.agent_logger.error(
                     f"Step {self.step_count} applying '{choice.name}' failed "
                     f"after {selection.MAX_FIX_ATTEMPTS} retries: {report}"

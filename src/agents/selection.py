@@ -520,6 +520,7 @@ async def repair_until_valid(
     """Lint + compile + run + numerics + stability, repairing on failure."""
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
+        failed_stage = "lint"
         try:
             lint_start = time.monotonic()
             try:
@@ -550,6 +551,7 @@ async def repair_until_valid(
                 elapsed_s=time.monotonic() - lint_start,
             )
 
+            failed_stage = "evaluate"
             evaluate_start = time.monotonic()
             try:
                 binary_path = await evaluator.compile_and_validate(current)
@@ -582,6 +584,18 @@ async def repair_until_valid(
         except Exception as exc:
             report = extract_error_report(exc)
             error_type = classify_error(exc)
+            failure_kind = classify_failure(exc)
+            artifacts.log_error(
+                folder,
+                step=step,
+                attempt=attempt,
+                stage=failed_stage,
+                error_kind=failure_kind.value,
+                error_type=error_type,
+                raw_error=str(exc),
+                report=report,
+                code=code,
+            )
             artifacts.log_step(
                 folder,
                 step=step,
@@ -601,7 +615,6 @@ async def repair_until_valid(
             logger.warning(
                 f"Step {step}, retry {attempt}/{max_attempts} failed: {report}"
             )
-            failure_kind = classify_failure(exc)
             pitfalls = kb.match_pitfall(report, kind=failure_kind)
             prompt = build_repair_prompt(
                 error_type=error_type,
@@ -617,12 +630,37 @@ async def repair_until_valid(
                 pitfalls=pitfalls,
                 max_attempts=max_attempts,
             )
-            text = await chat.complete(
-                prompt.text, step=step, purpose="repair", attempt=attempt
-            )
+            try:
+                text = await chat.complete(
+                    prompt.text, step=step, purpose="repair", attempt=attempt
+                )
+            except Exception as repair_exc:
+                artifacts.log_error(
+                    folder,
+                    step=step,
+                    attempt=attempt,
+                    stage="repair_llm",
+                    error_kind="llm",
+                    error_type="LLM repair request failed",
+                    raw_error=str(repair_exc),
+                    report=extract_error_report(repair_exc),
+                    code=code,
+                )
+                raise
             try:
                 code = parse_code_fence(text)
             except ParseError as parse_exc:
+                artifacts.log_error(
+                    folder,
+                    step=step,
+                    attempt=attempt,
+                    stage="repair_parse",
+                    error_kind="llm",
+                    error_type="LLM repair response missing code block",
+                    raw_error=text,
+                    report=str(parse_exc),
+                    code=code,
+                )
                 raise FeedbackError(str(parse_exc)) from parse_exc
     raise RuntimeError("unreachable")
 

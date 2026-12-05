@@ -558,6 +558,19 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(checks[1]["error_type"], "compile")
 
+        errors = [
+            json.loads(line)
+            for line in (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["stage"], "evaluate")
+        self.assertEqual(errors[0]["error_kind"], "compile")
+        self.assertEqual(errors[0]["attempt"], 1)
+        for key in ("raw_path", "report_path", "code_path"):
+            self.assertTrue((self.folder / errors[0][key]).exists())
+
     async def test_exhausts_budget(self):
         chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])
         evaluator = FakeEvaluator(fail_times=2)
