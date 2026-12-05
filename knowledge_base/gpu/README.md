@@ -13,10 +13,12 @@ through this table; when the script supplies them, the supplied values are used.
 RTX file stems use underscores (`rtx_4090`); the preflight normalizes a reported
 name such as `NVIDIA GeForce RTX 4090` to that stem.
 
-Scope: NVIDIA data-center/compute GPUs from Volta onward, plus a representative
-set of RTX cards (GeForce RTX 2080 Ti / 3090 / 4090 / 5090, RTX A6000,
-RTX 6000 Ada, and RTX PRO 6000 Blackwell). Other SKUs in the same families can be
-added as separate files when a target workload needs them.
+Scope: standalone NVIDIA data-center/compute GPUs from Volta onward, plus a
+representative set of RTX cards that are used for training or LLM inference
+(GeForce RTX 2080 Ti / 3090 / 4090 / 5090, RTX A6000, RTX 6000 Ada, and
+RTX PRO 6000 Blackwell). GH200/GB200/GB300-class superchips/superpods are out of
+scope; so are mobile/laptop GPUs and non-RTX GTX parts. Other SKUs in the same
+families can be added as separate files when a target workload needs them.
 
 | GPU | Compute Capability | SMs | Key notes |
 |---|---|---|---|
@@ -28,6 +30,8 @@ added as separate files when a target workload needs them.
 | [A30](a30.md) | sm_80 | 56 | 24GB HBM2 933GB/s, 165W; GA100 cut-down; no FP8 |
 | [A40](a40.md) | sm_86 | 84 | 48GB GDDR6 696GB/s, NVLink 112.5GB/s, no FP8 |
 | [A10](a10.md) | sm_86 | 72 | 24GB GDDR6 600GB/s, 150W; A10G variant; no FP8 |
+| [A16](a16.md) | sm_86 | 4x10 | Quad-GPU card: 4x16GB GDDR6 4x200GB/s, 250W; VDI/inference |
+| [A2](a2.md) | sm_86 | 10 | 16GB GDDR6 200GB/s, 40-60W; PCIe Gen4 x8; entry inference |
 | [RTX A6000](rtx_a6000.md) | sm_86 | 84 | 48GB GDDR6 ECC 768GB/s, 300W; NVLink 112.5GB/s |
 | [RTX 3090](rtx_3090.md) | sm_86 | 82 | 24GB GDDR6X 936GB/s, 350W; NVLink 112.5GB/s |
 | [L4](l4.md) | sm_89 | 58 | 24GB GDDR6 300GB/s, 72W; FP8; low-power inference |
@@ -46,8 +50,12 @@ added as separate files when a target workload needs them.
 | [RTX PRO 6000](rtx_pro_6000.md) | sm_120 | 188 | 96GB GDDR7 ECC 1,792GB/s, 600W; FP4/FP8; MIG; no NVLink |
 
 Notes:
+- Data-center coverage (standalone cards, Volta onward): V100, T4, A100, A800,
+  A30, A40, A10, A16, A2, L4, L40, L40S, H100, H200, H800, H20, B100, B200,
+  B300. GH200/GB200/GB300 superchips and superpods are intentionally excluded.
 - V100 covers SXM2, PCIe, and V100S PCIe variants. H100 covers SXM5, NVL, and
-  PCIe. A10 covers the AWS A10G variant.
+  PCIe. A10 covers the AWS A10G variant. A16 is a single card with four GA107
+  devices (four CUDA devices); A2 is the entry-level inference part.
 - GeForce RTX cards (2080 Ti, 3090, 4090, 5090) have no ECC, MIG, or data-center
   vGPU support. NVLink is present on 2080 Ti (100 GB/s) and 3090 (112.5 GB/s);
   the 4090 and 5090 have no NVLink.
