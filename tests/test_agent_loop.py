@@ -43,7 +43,7 @@ def measurement(route=Route.KERNEL):
     )
 
 
-def diagnosis(optimal=False):
+def diagnosis():
     return Diagnosis(
         bottleneck="high_level_inefficiency",
         route=Route.KERNEL,
@@ -51,7 +51,6 @@ def diagnosis(optimal=False):
         operator_type="gemm",
         evidence="- evidence",
         ncu_summary="NCU",
-        optimal=optimal,
     )
 
 
@@ -208,29 +207,6 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             await self.agent.run()
         self.assertEqual(self.agent.version_count, 1)
         self.assertFalse((self.folder / "V1").exists())
-
-    async def test_optimal_stops(self):
-        await self._initialize()
-        self.agent.num_iterations = 2
-        with patch(
-            "src.agents.selection.measure_and_route",
-            new=AsyncMock(return_value=measurement()),
-        ), patch(
-            "src.agents.selection.diagnose",
-            new=AsyncMock(return_value=diagnosis(optimal=True)),
-        ), patch(
-            "src.agents.selection.choose_technique",
-            new=AsyncMock(return_value=choice()),
-        ) as choose, patch(
-            "src.agents.selection.generate",
-            new=AsyncMock(return_value="candidate"),
-        ), patch(
-            "src.agents.selection.repair_until_valid",
-            new=AsyncMock(return_value=validation("candidate", 0.5)),
-        ):
-            await self.agent.run()
-        self.assertEqual(self.agent.version_count, 1)
-        choose.assert_not_awaited()
 
     async def test_repair_failure_continues_to_next_step(self):
         await self._initialize()

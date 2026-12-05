@@ -179,7 +179,6 @@ class KernelAgent:
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
-                    model=self.model,
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
@@ -206,11 +205,7 @@ class KernelAgent:
                         folder=self.folder,
                         step=self.step_count,
                         logger=self.agent_logger,
-                        model=self.model,
                     )
-                if diagnosis.optimal:
-                    self.agent_logger.info("Kernel is optimal; stopping.")
-                    break
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
                     chat=self.chat,

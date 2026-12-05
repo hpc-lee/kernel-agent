@@ -277,7 +277,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         chat = FakeChat(
             [
                 "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
-                "KERNEL_OPTIMAL: false\n"
                 "OPERATOR_TYPE: GEMM\n"
                 "REASON: DRAM bound"
             ]
@@ -292,18 +291,15 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
-            model="m",
         )
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
-        self.assertFalse(result.optimal)
 
     async def test_kernel_diagnosis_selects_target_kernel(self):
         chat = FakeChat(
             [
                 "TARGET_KERNEL: k2\n"
                 "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
-                "KERNEL_OPTIMAL: false\n"
                 "OPERATOR_TYPE: GEMM\n"
                 "REASON: k2 has the clearer signal"
             ]
@@ -340,26 +336,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(chat.calls, [])
 
-    async def test_optimal(self):
-        chat = FakeChat(
-            [
-                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
-                "KERNEL_OPTIMAL: true\nREASON: optimal"
-            ]
-        )
-        result = await diagnose(
-            kb=self.kb,
-            chat=chat,
-            measurement=measurement(),
-            code="code",
-            driver_code="driver",
-            gpu_info="gpu",
-            folder=self.folder,
-            step=1,
-            logger=DummyLogger(),
-        )
-        self.assertTrue(result.optimal)
-
     async def test_unknown_falls_back_to_first(self):
         chat = FakeChat(["SELECTED_BOTTLENECK: not_a_category\nREASON: x"])
         result = await diagnose(
@@ -375,7 +351,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
 
-    async def test_proposal_is_saved_then_falls_back(self):
+    async def test_unknown_proposal_falls_back(self):
         chat = FakeChat(
             [
                 "PROPOSED_BOTTLENECK: my_bottleneck\n"
@@ -392,10 +368,9 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
-            model="m",
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
-        self.assertTrue(
+        self.assertFalse(
             (self.folder / "proposals" / "bottlenecks.jsonl").exists()
         )
 

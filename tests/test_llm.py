@@ -15,7 +15,6 @@ from src.agents.llm import (
     parse_block,
     parse_code_fence,
     parse_field,
-    parse_optimal,
     parse_operator_type,
 )
 from src.config import config
@@ -44,12 +43,10 @@ class ParseTests(unittest.TestCase):
         with self.assertRaises(ParseError):
             parse_code_fence("no code block")
 
-    def test_parse_operator_and_optimal(self):
-        text = "OPERATOR_TYPE: GEMM\nKERNEL_OPTIMAL: true\n"
+    def test_parse_operator_type(self):
+        text = "OPERATOR_TYPE: GEMM\n"
         self.assertEqual(parse_operator_type(text), "gemm")
-        self.assertTrue(parse_optimal(text))
-        self.assertFalse(parse_optimal("KERNEL_OPTIMAL: false\n"))
-        self.assertFalse(parse_optimal("no field"))
+        self.assertIsNone(parse_operator_type("no field"))
 
 
 class FakeChat:

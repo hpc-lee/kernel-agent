@@ -51,7 +51,7 @@ class PromptBoundaryTests(unittest.TestCase):
             "STEP 2 — IF THE CODE IS CLEAN, DIAGNOSE WITH NCU",
             "OPERATOR TYPE",
             "NCU PROFILE",
-            "HISTORICAL STATISTICS ANCHOR",
+            "STRONG SIGNATURES",
             "CURRENT KERNEL CODE",
             "TEST HARNESS CONTRACT",
             "TARGET GPU",
@@ -59,7 +59,13 @@ class PromptBoundaryTests(unittest.TestCase):
             "RESPONSE FORMAT",
         ):
             self.assertIn(required, names)
-        self.assertIn("KERNEL_OPTIMAL", prompt.text)
+        self.assertNotIn("HISTORICAL STATISTICS ANCHOR", names)
+        self.assertNotIn("Historical anchor", prompt.text)
+        self.assertNotIn("OPERATOR-TYPE DIAGNOSIS MIX", prompt.text)
+        self.assertIn("DRAM saturation", prompt.text)
+        self.assertIn("99%", prompt.text)
+        self.assertNotIn("KERNEL_OPTIMAL", prompt.text)
+        self.assertIn("TARGET_KERNEL", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
     def test_bottleneck_target_selection_for_two_profiles(self):

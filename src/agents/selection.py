@@ -23,7 +23,6 @@ from .llm import (
     ParseError,
     parse_code_fence,
     parse_field,
-    parse_optimal,
     parse_operator_type,
 )
 from .prompts import (
@@ -84,7 +83,6 @@ class Diagnosis:
     operator_type: Optional[str]
     evidence: str
     ncu_summary: str
-    optimal: bool = False
     target_kernel: Optional[str] = None
 
 
@@ -304,7 +302,6 @@ async def diagnose(
     folder: Path,
     step: int,
     logger,
-    model: str = "",
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback."""
     if measurement.route == Route.KERNEL and not (
@@ -397,25 +394,8 @@ async def diagnose(
             operator_type=operator_type,
             evidence=measurement.evidence,
             ncu_summary=measurement.ncu_summary,
-            optimal=parse_optimal(text),
             target_kernel=target_kernel,
         )
-
-    proposed = (parse_field(text, "PROPOSED_BOTTLENECK") or "").strip()
-    if proposed:
-        artifacts.save_proposal(
-            folder,
-            "bottlenecks",
-            {
-                "name": proposed,
-                "reason": parse_field(text, "PROPOSAL_REASON") or reason,
-                "route": measurement.route.value,
-                "evidence": measurement.evidence,
-                "code_head": code[:4000],
-            },
-            model,
-        )
-        logger.info(f"Saved proposed bottleneck: {proposed}")
 
     logger.warning(
         f"LLM bottleneck {selected!r} is not in the routed menu; "

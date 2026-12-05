@@ -1,7 +1,7 @@
 {
   "high_level_inefficiency": {
     "bottleneck_definition": "The kernel performs work that does not contribute to the result: instructions, memory traffic, or launches that could be removed entirely",
-    "profiler_signals": "High issue/execution activity but poor effective throughput (high SM busy %, low useful FLOP/s); high instruction count per output element vs the algorithm's theoretical minimum; low achieved FLOP efficiency; scaling worse than expected with problem size.\n\nHistorical anchor (n=512 committed versions): median profile is unremarkable on every axis (SM 50 / MemSOL 66 / DRAM 16) - by construction this diagnosis is METRIC-BLIND: the signature is code-side (work that need not exist), so profile shapes cannot confirm or rule it out. algorithmic_changes here carries position-adjusted gain 1.10x - one of the few levers that survives position correction across all chain positions.",
+    "profiler_signals": "High issue/execution activity but poor effective throughput (high SM busy %, low useful FLOP/s); high instruction count per output element vs the algorithm's theoretical minimum; low achieved FLOP efficiency; scaling worse than expected with problem size.",
     "optimizations": [
       {
         "technique": "algorithmic_changes",
@@ -33,7 +33,7 @@
   },
   "memory_bandwidth_saturated": {
     "bottleneck_definition": "DRAM bandwidth is the hard limit: the SMs want more bytes per second than the memory system can deliver",
-    "profiler_signals": "Primary signal: Memory Throughput clearly higher than Compute (SM) Throughput in NCU SpeedOfLight, with DRAM throughput near peak (heuristic reference ~85%+ of peak (matches the deterministic binding anchor), architecture- and kernel-dependent).\n\nHistorical anchor (n=76 committed versions): median profile DRAM 89 / MemSOL 89 / SM 34 / L1 hit 3 / regs 40 - DRAM >= 82% is a 99%-recall strong signature (>= 85 on reduction/scan types). YIELD WARNING: only 1.3% of all commits - most kernels labeled here are already near the streaming roofline. VERIFICATION EXCEPTION: committed wins did NOT lower DRAM% (87 -> 89 median); the gain came from shrinking the accessed volume - aim at fewer bytes, not lower utilization.",
+    "profiler_signals": "Primary signal: Memory Throughput clearly higher than Compute (SM) Throughput in NCU SpeedOfLight, with DRAM throughput near peak (heuristic reference ~85%+ of peak (matches the deterministic binding anchor), architecture- and kernel-dependent).",
     "optimizations": [
       {
         "technique": "vectorized_memory_access",
@@ -109,7 +109,7 @@
   },
   "memory_latency_bound": {
     "bottleneck_definition": "Memory access latency is not hidden: warps spend most cycles waiting on outstanding loads rather than the memory system being full; low occupancy and poor access locality frequently compound each other",
-    "profiler_signals": "Primary signal: long_scoreboard is the dominant warp stall, yet Memory Throughput is well below peak (heuristic reference 40-70% - memory system not saturated; the cost is latency, not bandwidth).\n\nHistorical anchor (n=802 committed versions): median profile SM 44 / MemSOL 66 / DRAM 23 / L1 hit 35 / StMem 30 - the classic shape is moderate DRAM with long-scoreboard the #1 stall (>=24%, or >=34% on reductions). Verification gate: committed wins eased StMem in only ~60% of cases while duration fell 0.64-0.94x - judge by duration, not by the stall share itself.",
+    "profiler_signals": "Primary signal: long_scoreboard is the dominant warp stall, yet Memory Throughput is well below peak (heuristic reference 40-70% - memory system not saturated; the cost is latency, not bandwidth).",
     "optimizations": [
       {
         "technique": "shared_memory_blocking",
@@ -189,7 +189,7 @@
   },
   "memory_bank_conflicts": {
     "bottleneck_definition": "Shared-memory bank conflicts serialize accesses that should have been serviced in one cycle",
-    "profiler_signals": "Primary signal: 'Shared memory bank conflicts' nonzero or high in the NCU Memory Hierarchy section, alongside high shared load/store counts; conflict degree >1 on hot addresses.\n\nHistorical anchor (n=466 committed versions): median bank-conflict events 7.7M, SM 50 / MemSOL 65 / DRAM 11. Effect size rule: committed fixes eliminated >= 80% of conflict events; PARTIAL elimination historically did not pay (no commit). If you cannot restructure the access to near-zero conflicts, the technique is likely wasted - bank_conflict_padding's position-adjusted gain runs below baseline (adjx 0.994): a routine action, not a preferred first move.",
+    "profiler_signals": "Primary signal: 'Shared memory bank conflicts' nonzero or high in the NCU Memory Hierarchy section, alongside high shared load/store counts; conflict degree >1 on hot addresses.",
     "optimizations": [
       {
         "technique": "bank_conflict_padding",
@@ -217,7 +217,7 @@
   },
   "cache_inefficient": {
     "bottleneck_definition": "Poor cache hit rates: data is evicted before reuse, so requests that should hit L1/L2 go to DRAM",
-    "profiler_signals": "Low L1/L2 hit rates (l1tex/lts hit rate) despite reuse potential in the algorithm; high L2→DRAM traffic relative to footprint; sector-level under-utilization (requests touching few of 4 sectors); poor spatial/temporal locality in access traces.\n\nHistorical anchor (n=107 committed versions): median profile L1 hit 30 / L2 hit 73 / DRAM 37 / coalesce 14.7 sectors/request - poor locality with elevated DRAM. NOTE: the measured profile overlaps memory_latency_bound heavily; confirm with the coalescing metric (sectors/request far above the dtype ideal) before choosing data_layout/vectorized loads over latency work.",
+    "profiler_signals": "Low L1/L2 hit rates (l1tex/lts hit rate) despite reuse potential in the algorithm; high L2→DRAM traffic relative to footprint; sector-level under-utilization (requests touching few of 4 sectors); poor spatial/temporal locality in access traces.",
     "optimizations": [
       {
         "technique": "cache_blocking_algorithms",
@@ -245,7 +245,7 @@
   },
   "compute_throughput_saturated": {
     "bottleneck_definition": "Execution pipes are the limit: arithmetic throughput (FMA/tensor/ALU, or the XU special-function pipe for transcendental-heavy kernels like softmax/exp/sin/rsqrt) is maxed out and adding memory tricks will not help; also covers compute-bound kernels that should switch precision (tf32/fp16 tensor cores, fast-math approximations)",
-    "profiler_signals": "Primary signal: Compute (SM) Throughput clearly higher than Memory Throughput and near peak (heuristic reference ~85%+ (matches the deterministic binding anchor; short kernels rarely peak)).\n\nHistorical anchor (n=841 committed versions): median profile SM 47 / MemSOL 60 / DRAM 10 / regs 112 - committed wins here look compute-LABELED but rarely exceed SM 60: the label usually means \\\"Tensor Cores not yet in use\\\" (tensor util median 3%), not literal pipe saturation. Tensor-core techniques carry the highest commit share of any diagnosis (28.8% of all commits). Backtest: SM>=39 with DRAM<=18 is the compute candidate region, but NCU cannot separate this from instruction_mix_suboptimal (~28% ceiling) - check the code for which one it is.",
+    "profiler_signals": "Primary signal: Compute (SM) Throughput clearly higher than Memory Throughput and near peak (heuristic reference ~85%+ (matches the deterministic binding anchor; short kernels rarely peak)).",
     "optimizations": [
       {
         "technique": "tensor_core_utilization",
@@ -313,7 +313,7 @@
   },
   "instruction_mix_suboptimal": {
     "bottleneck_definition": "Instruction mix is unbalanced: non-math instructions (conversions, address arithmetic, branches, MIO) consume issue slots and starve the math pipes",
-    "profiler_signals": "Low FLOP/s despite decent issue rate; pipe utilization uneven (e.g.\n\nHistorical anchor (n=843 committed versions): median profile SM 55 / MemSOL 61 / DRAM 13 / regs 90 / StWait 18 - the profile is nearly IDENTICAL to compute_throughput_saturated; the separator is code-side (scalar int/float ops, no vectorized loads, no MMA), not metric-side. NCU cannot separate the two (~28% mapping ceiling) - read the inner loop before choosing. integer_arithmetic_optimization is the historical workhorse but position-adjusted gains run BELOW same-position baseline (adjx 0.985): treat it as a steady grinder, not a lever.",
+    "profiler_signals": "Low FLOP/s despite decent issue rate; pipe utilization uneven (e.g.",
     "optimizations": [
       {
         "technique": "instruction_scheduling_optimization",
@@ -349,7 +349,7 @@
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
-    "profiler_signals": "Primary signal: NCU branch efficiency well below ~100% (diverged branch counters high; heuristic reference below ~80% suggests meaningful divergence) plus low SIMT/lane utilization in hot loops.\n\nHistorical anchor (n=5 committed versions): rare in this corpus. Signature: high branch activity with SM busy low; the code evidence (data-dependent branches in the hot loop) is the primary detector, not NCU.",
+    "profiler_signals": "Primary signal: NCU branch efficiency well below ~100% (diverged branch counters high; heuristic reference below ~80% suggests meaningful divergence) plus low SIMT/lane utilization in hot loops.",
     "optimizations": [
       {
         "technique": "predicated_execution",
@@ -373,7 +373,7 @@
   },
   "low_occupancy_register_pressure": {
     "bottleneck_definition": "Register usage caps resident warps: too few warps per SM to hide latency, and/or registers spill to local memory",
-    "profiler_signals": "Primary signal: NCU Occupancy section shows the theoretical occupancy is limited by registers, and achieved occupancy is close to theoretical (i.e.\n\nHistorical anchor (n=567 committed versions): median profile Occ 25 / regs 96 / waves 11. FALSE-TARGET WARNING: committed wins under this diagnosis raised occupancy by a median of +0.0 - the gain came from the accompanying duration cut (launch_bounds/reg caps change the code shape). Do not treat the occupancy number itself as the target. On GEMM/conv types low occupancy is the NORM for large-tile kernels (median 19-25%).",
+    "profiler_signals": "Primary signal: NCU Occupancy section shows the theoretical occupancy is limited by registers, and achieved occupancy is close to theoretical (i.e.",
     "optimizations": [
       {
         "technique": "register_pressure_reduction",
@@ -409,7 +409,7 @@
   },
   "low_occupancy_shared_memory": {
     "bottleneck_definition": "Per-block shared-memory usage caps the number of resident blocks, leaving SMs underpopulated with warps",
-    "profiler_signals": "NCU: static+dynamic smem per block large, theoretical occupancy limited by the shared memory constraint (occupancy limiter = shared memory), achieved occupancy below compute capability limits; often paired with low latency-hiding ability.\n\nHistorical anchor (n=451 committed versions): median profile Occ 25 / regs 106 / smem-limited occupancy; same FALSE-TARGET WARNING as the register variant - committed wins did not raise occupancy; the duration cut is what committed. Check the occupancy-limiter fields first (occupancy limit: shared mem < registers) to confirm smem is actually the limiter.",
+    "profiler_signals": "NCU: static+dynamic smem per block large, theoretical occupancy limited by the shared memory constraint (occupancy limiter = shared memory), achieved occupancy below compute capability limits; often paired with low latency-hiding ability.",
     "optimizations": [
       {
         "technique": "shared_memory_optimization",
@@ -441,7 +441,7 @@
   },
   "insufficient_parallelism": {
     "bottleneck_definition": "The grid is too small to fill the machine: SMs or warps sit idle because there are not enough independent threads of work",
-    "profiler_signals": "Primary signal: the grid does not even fill one full wave - total blocks (gridDim x blockDim) less than or comparable to the device's wave capacity (SMs x max resident blocks per SM), so SMs or warps simply have no work to run.\n\nHistorical anchor (n=301 committed versions): median profile SM 21 / MemSOL 25 / DRAM 2 / Occ 24 / waves 0.7 - the four-low signature (SM<26 & MemSOL<51 & DRAM<11 & Occ<=31) fires with 52-56% precision; also fires as the no-saturation form (SM/MemSOL/DRAM all < 40 - nothing near any roofline means structural underfill). The fix family is grid/block restructuring (kernel_fusion commits 77% here - the highest single pairing in the corpus).",
+    "profiler_signals": "Primary signal: the grid does not even fill one full wave - total blocks (gridDim x blockDim) less than or comparable to the device's wave capacity (SMs x max resident blocks per SM), so SMs or warps simply have no work to run.",
     "optimizations": [
       {
         "technique": "thread_coarsening",
@@ -485,7 +485,7 @@
   },
   "hybrid_bound": {
     "bottleneck_definition": "Both memory and compute are meaningfully utilized: neither alone is the clear limit, and improvements must come from better overlap or a better intensity balance",
-    "profiler_signals": "Primary signal: Memory and Compute Throughput are comparable, neither clearly dominating or saturated (heuristic reference both roughly in the 55-85% band - treat as guidance, not a rule).\n\nHistorical anchor (n=203 committed versions): median profile SM 61 / MemSOL 65 / DRAM 19 - both sides busy. algorithmic_optimization carries 58.8% of the diagnosis's log-share with position-adjusted gain 1.025x: reduce total work rather than tuning either side.",
+    "profiler_signals": "Primary signal: Memory and Compute Throughput are comparable, neither clearly dominating or saturated (heuristic reference both roughly in the 55-85% band - treat as guidance, not a rule).",
     "optimizations": [
       {
         "technique": "memory_compute_overlap",
@@ -581,7 +581,7 @@
   },
   "wave_quantization": {
     "bottleneck_definition": "Waves per SM is not an integer: the grid needs one extra partial wave beyond the whole waves, and during that tail wave most SMs sit idle while a few blocks finish",
-    "profiler_signals": "NCU launch metrics: launch__waves_per_multiprocessor has a significant fractional part (e.g.\n\nHistorical anchor (n=15 committed versions): waves ~1.0 with a partial last wave (grid not a multiple of 132 SMs on H100-class parts). Rare; fix by persistent-CTA/persistent scheduling or grid reshaping.",
+    "profiler_signals": "NCU launch metrics: launch__waves_per_multiprocessor has a significant fractional part (e.g.",
     "optimizations": [
       {
         "technique": "grid_wave_alignment",
@@ -601,7 +601,7 @@
   },
   "synchronization_bound": {
     "bottleneck_definition": "Barrier waiting dominates: warps spend most cycles waiting at CTA barriers, not on memory or math",
-    "profiler_signals": "NCU: stalled_barrier the top warp stall, but not from divergent pre-barrier paths - from frequent block-wide __syncthreads (e.g.\n\nHistorical anchor (n=163 committed versions): median profile StBarrier 19 (#1 stall by >= 1.3x the runner-up) / SM 45 / waves 1.9. LOW-YIELD WARNING: only 2.8% of all commits come from this diagnosis, and the best technique under it commits at just 16% - bar is high. reduce_synchronization_frequency holds 32% of its log-share; treat sync elimination as the primary direction.",
+    "profiler_signals": "NCU: stalled_barrier the top warp stall, but not from divergent pre-barrier paths - from frequent block-wide __syncthreads (e.g.",
     "optimizations": [
       {
         "technique": "reduce_synchronization_frequency",
@@ -621,7 +621,7 @@
   },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
-    "profiler_signals": "NCU: stalled_wait / short_scoreboard dominant with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences.\n\nHistorical anchor (n=181 committed versions): median profile StWait 23 / regs 126 / SM 49 - fixed-latency dependency the #1 stall with heavy register load. Verification: committed wins here show duration ratios 0.64-0.94x; the stall share itself often stays (chains shorten, not vanish). instruction_reordering/multiple_accumulators are the standard pair; both run slightly below position-adjusted baseline (adjx 0.985-0.989) - useful, not magic.",
+    "profiler_signals": "NCU: stalled_wait / short_scoreboard dominant with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences.",
     "optimizations": [
       {
         "technique": "multiple_accumulators",
@@ -649,7 +649,7 @@
   },
   "shared_memory_bandwidth_saturated": {
     "bottleneck_definition": "The L1/shared-memory data path is the hard limit: shared memory bandwidth (not DRAM, not compute) is saturated, typically from heavy tile staging in conv/GEMM kernels without bank conflicts",
-    "profiler_signals": "Primary signal: Memory Throughput (SOL) high while DRAM throughput is LOW (traffic is served from shared memory, not off-chip), with short_scoreboard (shared-memory) stalls dominating the stall profile.\n\nHistorical anchor (n=339 committed versions): median profile MemSOL 72 / DRAM 16 / StSmem 8 / SM 52 - the signature is Memory SOL high while DRAM stays low (on-chip path busy): MemSOL >= 66 with DRAM < 23. register_tiling_gemm here carries position-adjusted gain 1.018x with 43.8% of the diagnosis's total log-share - the strongest pairing under this label.",
+    "profiler_signals": "Primary signal: Memory Throughput (SOL) high while DRAM throughput is LOW (traffic is served from shared memory, not off-chip), with short_scoreboard (shared-memory) stalls dominating the stall profile.",
     "optimizations": [
       {
         "technique": "data_layout_transformation",
@@ -689,7 +689,7 @@
   },
   "l2_bandwidth_saturated": {
     "bottleneck_definition": "The L2/interconnect fabric is the hard limit: SMs request more L2 bandwidth than the L2 system can deliver, while DRAM itself is NOT saturated (the working set is largely served by L2). Typical sources: repeated tile re-loads in GEMM/conv loops, register-spill local traffic stacking on compulsory streams, operand re-fetch without register retention",
-    "profiler_signals": "Primary signal: Memory throughput (SOL) high (~75%+) while DRAM throughput far from peak (<50%, typically 20-30%) and L2 hit rate HIGH (the L2 is busy serving, not missing).\n\nHistorical anchor (n=30 committed versions): median profile MemSOL 69 / DRAM 24 / L2 hit 83 - the L2-to-SM fabric is the busy path (MemSOL >= 66 with DRAM < 23 shares the smem_bw signature; distinguish by StSmem). Rare diagnosis; tile/swizzle restructuring to cut L2 round-trips is the fix family.",
+    "profiler_signals": "Primary signal: Memory throughput (SOL) high (~75%+) while DRAM throughput far from peak (<50%, typically 20-30%) and L2 hit rate HIGH (the L2 is busy serving, not missing).",
     "optimizations": [
       {
         "technique": "register_tiling_gemm",

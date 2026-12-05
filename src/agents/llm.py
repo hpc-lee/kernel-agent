@@ -35,7 +35,6 @@ __all__ = [
     "parse_block",
     "parse_code_fence",
     "parse_operator_type",
-    "parse_optimal",
     "to_dict_recursive",
 ]
 
@@ -707,7 +706,3 @@ def parse_operator_type(text: str) -> str | None:
     return value.strip().lower() if value else None
 
 
-def parse_optimal(text: str) -> bool:
-    """Parse KERNEL_OPTIMAL; missing field means not optimal."""
-    value = parse_field(text, "KERNEL_OPTIMAL")
-    return bool(value) and value.strip().lower() in ("true", "yes", "1")

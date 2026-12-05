@@ -35,7 +35,7 @@ __all__ = [
     "render_combination_menu",
     "render_synergy",
     "render_position_guidance",
-    "render_bind_priors",
+    "render_strong_signatures",
 ]
 
 
@@ -275,31 +275,20 @@ def render_position_guidance(kb: KnowledgeBase) -> str:
     return "\n".join(lines)
 
 
-def render_bind_priors(kb: KnowledgeBase) -> str:
+def render_strong_signatures(kb: KnowledgeBase) -> str:
+    """Compact deterministic/high-confidence NCU signatures only."""
     rules = kb.bind_rules()
-    type_priors = kb.type_priors()
-    if not (rules or type_priors):
+    if not rules:
         return ""
-    parts = [
-        "HISTORICAL STATISTICS ANCHOR (company backtest, advisory): strong "
-        "signatures BIND the choice inside their validated regions; outside "
-        "them these rules only rank candidates."
-    ]
-    if rules:
-        parts.append(
-            "BIND RULES:\n"
-            + "\n".join(
-                f"- {rule.rule}: IF {rule.threshold} THEN {rule.verdict} "
-                f"(validated recall {rule.recall}; {rule.evidence})"
-                for rule in rules
-            )
+    lines = ["STRONG SIGNATURES (check before the category menu):"]
+    for rule in rules:
+        recall_text = (rule.recall or "").strip()
+        label = "deterministic" if recall_text.startswith("99") else "candidate"
+        lines.append(
+            f"- {rule.rule} [{label}]: IF {rule.threshold} THEN "
+            f"{rule.verdict} (validated recall {rule.recall})."
         )
-    if type_priors:
-        parts.append(
-            "OPERATOR-TYPE DIAGNOSIS MIX (reference only; the NCU metrics "
-            "already carry most of this signal):\n" + type_priors
-        )
-    return "\n\n".join(parts)
+    return "\n".join(lines)
 
 
 def _test_harness_text(driver_code: str) -> str:
@@ -363,13 +352,13 @@ def build_bottleneck_prompt(
         _section(
             "OPERATOR TYPE",
             "Classify the operator as exactly one of: gemm, conv, elementwise, "
-            "reduction, scan, transpose, other. The type selects the relevant "
-            "historical priors; state it in OPERATOR_TYPE.",
+            "reduction, scan, transpose, other. State it in OPERATOR_TYPE; it "
+            "is used when selecting an optimization strategy.",
         ),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("TARGET SELECTION", target_text),
-        _section("HISTORICAL STATISTICS ANCHOR", render_bind_priors(kb)),
+        _section("STRONG SIGNATURES", render_strong_signatures(kb)),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
         _section(
@@ -386,8 +375,7 @@ def build_bottleneck_prompt(
             "TARGET_KERNEL: <kernel name from the NCU profiles>\n"
             "OPERATOR_TYPE: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
             "SELECTED_BOTTLENECK: <exact name from the menu>\n"
-            "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
-            "KERNEL_OPTIMAL: <true|false>",
+            "REASON: <2-4 sentences citing the code pattern and/or NCU metric>",
         ),
     ]
     return _make_prompt("bottleneck_kernel", sections)
