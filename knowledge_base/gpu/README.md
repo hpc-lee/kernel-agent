@@ -47,6 +47,12 @@ Notes:
 - For cards with both SXM and PCIe versions, only SXM/HGX is included:
   A100/A800 SXM4 80 GB; H100/H200/H800/H20 SXM5; B100/B200/B300 SXM. Their
   PCIe/NVL variants and the A100/A800 40 GB variants are out of scope.
+- SXM/HGX is the performance-leading form factor and is intentionally preferred:
+  higher power/clock headroom, higher HBM bandwidth, and NVLink scale-out
+  (H100 SXM5: 3.35 TB/s vs H100 PCIe 2.0 TB/s; A100 SXM4: 2,039 GB/s vs PCIe
+  1,935 GB/s; H100 SXM5 has 132 SMs vs 114 on the PCIe card). NVL variants trade
+  clocks for memory capacity; PCIe cards are lower-power/easier to deploy but
+  have a lower performance ceiling. Neither is in this target set.
 - A40/L40/L40S and the RTX cards are PCIe-only products; they remain because
   they meet the 48 GB rule and have no SXM alternative.
 - H100/H200/H800/H20 are SXM5 only in this knowledge base. B300 covers the
