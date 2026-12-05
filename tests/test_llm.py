@@ -1,8 +1,16 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from src.agents.llm import (
     ChatModel,
+    LLMResponse,
+    OpenAIChatModel,
     ParseError,
+    _reasoning_text,
     parse_block,
     parse_code_fence,
     parse_field,
@@ -50,6 +58,87 @@ class FakeChat:
 class ChatProtocolTests(unittest.TestCase):
     def test_fake_matches_protocol(self):
         self.assertIsInstance(FakeChat(), ChatModel)
+
+
+class ReasoningTests(unittest.TestCase):
+    def test_common_reasoning_fields(self):
+        obj = SimpleNamespace(
+            reasoning_content="think ",
+            reasoning="more",
+            thinking=None,
+            reasoning_details=[{"text": "details"}],
+        )
+        text = _reasoning_text(obj)
+        self.assertIn("think ", text)
+        self.assertIn("more", text)
+        self.assertIn("details", text)
+
+    def test_empty(self):
+        self.assertEqual(_reasoning_text(None), "")
+        self.assertEqual(_reasoning_text(SimpleNamespace()), "")
+
+
+class TraceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_writes_request_reasoning_response_and_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            response = LLMResponse(
+                input_messages=[{"role": "user", "content": "prompt"}],
+                generations=["answer"],
+                usage={"total_tokens": 3},
+                model="m",
+                num_tasks=1,
+                elapsed_time=0.25,
+                reasonings=["thinking"],
+            )
+            with patch(
+                "src.agents.llm.llm_request_retry",
+                new=AsyncMock(return_value=response),
+            ):
+                text = await chat.complete("prompt", purpose="generate")
+
+            self.assertEqual(text, "answer")
+            self.assertEqual(
+                (root / "llm_requests" / "0001_generate.txt").read_text(),
+                "prompt",
+            )
+            self.assertEqual(
+                (root / "llm_reasonings" / "0001_generate.txt").read_text(),
+                "thinking",
+            )
+            self.assertEqual(
+                (root / "llm_responses" / "0001_generate.txt").read_text(),
+                "answer",
+            )
+            record = json.loads(
+                (root / "llm_calls.jsonl").read_text(encoding="utf-8")
+            )
+            self.assertEqual(record["status"], "ok")
+            self.assertEqual(record["purpose"], "generate")
+            self.assertEqual(record["usage"], {"total_tokens": 3})
+            self.assertEqual(record["elapsed_time"], 0.25)
+
+    async def test_records_error_and_keeps_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            with patch(
+                "src.agents.llm.llm_request_retry",
+                new=AsyncMock(side_effect=RuntimeError("boom")),
+            ):
+                with self.assertRaises(RuntimeError):
+                    await chat.complete("prompt", purpose="repair")
+
+            self.assertTrue(
+                (root / "llm_requests" / "0001_repair.txt").exists()
+            )
+            record = json.loads(
+                (root / "llm_calls.jsonl").read_text(encoding="utf-8")
+            )
+            self.assertEqual(record["status"], "error")
+            self.assertEqual(record["error"], "boom")
+            self.assertIsNone(record["response"])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,9 @@
 
 Keeps the existing on-disk schema: V{n}/init.cu, versions.jsonl,
 optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Adds
-prompts.jsonl for prompt-size auditing.
+prompts.jsonl for prompt-size auditing. Full LLM request / reasoning / response
+texts are written by llm.py under llm_requests/, llm_reasonings/,
+llm_responses/, with llm_calls.jsonl as the per-call index.
 """
 from __future__ import annotations
 

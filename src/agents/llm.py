@@ -6,17 +6,21 @@ the ``ChatModel`` protocol so tests can supply a fake.
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
 import random
 import re
 import time
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import openai
 from loguru import logger
 
 from ..config import config
+from . import artifacts
 
 __all__ = [
     "ChatModel",
@@ -59,21 +63,127 @@ class ChatModel(Protocol):
 
 
 class OpenAIChatModel:
-    """``ChatModel`` backed by the shared OpenAI-compatible client."""
+    """``ChatModel`` backed by the shared OpenAI-compatible client.
 
-    def __init__(self, model: str | None = None, logger=None, max_retries: int = 3):
+    When ``trace_dir`` is provided, every logical call is stored under that
+    operator folder as request / reasoning / response text files plus a
+    ``llm_calls.jsonl`` index.
+    """
+
+    def __init__(
+        self,
+        model: str | None = None,
+        logger=None,
+        max_retries: int = 3,
+        trace_dir: str | Path | None = None,
+    ):
         self.model = model or config.MODEL
         self.logger = logger
         self.max_retries = max_retries
+        self.trace_dir = Path(trace_dir) if trace_dir else None
+        self._call_ids = itertools.count(1)
 
     async def complete(self, prompt: str, *, purpose: str = "") -> str:
-        response = await llm_request_retry(
-            [{"role": "user", "content": prompt}],
-            model=self.model,
-            logger=self.logger,
-            max_retries=self.max_retries,
+        call_id = f"{next(self._call_ids):04d}_{self._purpose_slug(purpose)}"
+        if self.trace_dir:
+            self._write_text(
+                self.trace_dir / "llm_requests" / f"{call_id}.txt", prompt
+            )
+
+        try:
+            response = await llm_request_retry(
+                [{"role": "user", "content": prompt}],
+                model=self.model,
+                logger=self.logger,
+                max_retries=self.max_retries,
+            )
+        except Exception as exc:
+            self._record_call(call_id, purpose, prompt, error=exc)
+            raise
+
+        text = response.generations[0] if response.generations else ""
+        reasoning = response.reasonings[0] if response.reasonings else ""
+        self._record_call(
+            call_id,
+            purpose,
+            prompt,
+            reasoning=reasoning,
+            response=text,
+            response_obj=response,
         )
-        return response.generations[0] if response.generations else ""
+        return text
+
+    @staticmethod
+    def _purpose_slug(purpose: str) -> str:
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", purpose or "call").strip("_")
+        return slug or "call"
+
+    def _warn(self, message: str) -> None:
+        target = self.logger or logger
+        target.warning(message)
+
+    def _write_text(self, path: Path, text: str) -> bool:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text or "", encoding="utf-8")
+            return True
+        except Exception as exc:
+            self._warn(f"LLM trace write failed for {path}: {exc}")
+            return False
+
+    def _record_call(
+        self,
+        call_id: str,
+        purpose: str,
+        prompt: str,
+        *,
+        reasoning: str | None = None,
+        response: str | None = None,
+        error: Exception | None = None,
+        response_obj: LLMResponse | None = None,
+    ) -> None:
+        if not self.trace_dir:
+            return
+
+        reasoning_written = (
+            self._write_text(
+                self.trace_dir / "llm_reasonings" / f"{call_id}.txt", reasoning
+            )
+            if reasoning is not None
+            else False
+        )
+        response_written = (
+            self._write_text(
+                self.trace_dir / "llm_responses" / f"{call_id}.txt", response
+            )
+            if response is not None
+            else False
+        )
+
+        record = {
+            "time": artifacts.now_str(),
+            "call": call_id,
+            "purpose": purpose,
+            "model": self.model,
+            "status": "error" if error is not None else "ok",
+            "request": f"llm_requests/{call_id}.txt",
+            "reasoning": (
+                f"llm_reasonings/{call_id}.txt" if reasoning_written else None
+            ),
+            "response": (
+                f"llm_responses/{call_id}.txt" if response_written else None
+            ),
+            "request_chars": len(prompt or ""),
+            "reasoning_chars": len(reasoning or ""),
+            "response_chars": len(response or ""),
+            "usage": response_obj.usage if response_obj else None,
+            "elapsed_time": response_obj.elapsed_time if response_obj else None,
+            "error": str(error) if error is not None else None,
+        }
+        try:
+            artifacts.append_jsonl(self.trace_dir / "llm_calls.jsonl", record)
+        except Exception as exc:
+            self._warn(f"LLM trace index write failed: {exc}")
 
 
 class NoResponseError(Exception):
@@ -138,9 +248,60 @@ class LLMResponse:
     model: str
     num_tasks: int
     elapsed_time: int
+    reasonings: list[str] = field(default_factory=list)
 
     def __str__(self):
         return str(asdict(self))
+
+
+_REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
+
+
+def _reasoning_text(obj) -> str:
+    """Collect streamed reasoning text from common provider fields."""
+    if obj is None:
+        return ""
+    if isinstance(obj, dict):
+        extra = obj
+
+        def get_value(name):
+            return obj.get(name)
+
+    else:
+        extra = getattr(obj, "model_extra", None) or {}
+
+        def get_value(name):
+            return getattr(obj, name, None)
+
+    parts: list[str] = []
+    seen: set[str] = set()
+    for name in _REASONING_FIELDS:
+        value = get_value(name)
+        if value is None and isinstance(extra, dict):
+            value = extra.get(name)
+        if not value:
+            continue
+        text = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, default=str)
+        )
+        if text and text not in seen:
+            seen.add(text)
+            parts.append(text)
+
+    details = get_value("reasoning_details")
+    if details is None and isinstance(extra, dict):
+        details = extra.get("reasoning_details")
+    if details:
+        text = (
+            details
+            if isinstance(details, str)
+            else json.dumps(details, ensure_ascii=False, default=str)
+        )
+        if text not in seen:
+            parts.append(text)
+    return "".join(parts)
 
 
 async def llm_request_openai(
@@ -158,6 +319,7 @@ async def llm_request_openai(
 
     start = time.time()
     outputs = [""] * n_tasks
+    reasonings = [""] * n_tasks
     usage_info = None
 
     try:
@@ -170,18 +332,24 @@ async def llm_request_openai(
                 if i >= len(outputs):
                     continue
 
-                if (
-                    hasattr(choice, "delta")
-                    and hasattr(choice.delta, "content")
-                    and choice.delta.content
-                ):
-                    outputs[i] += choice.delta.content
-                elif (
-                    hasattr(choice, "message")
-                    and hasattr(choice.message, "content")
-                    and choice.message.content
-                ):
-                    outputs[i] = choice.message.content
+                delta = getattr(choice, "delta", None)
+                delta_content = (
+                    getattr(delta, "content", None) if delta is not None else None
+                )
+                delta_reasoning = (
+                    _reasoning_text(delta) if delta is not None else ""
+                )
+                if delta_content or delta_reasoning:
+                    if delta_content:
+                        outputs[i] += delta_content
+                    reasonings[i] += delta_reasoning
+                else:
+                    message = getattr(choice, "message", None)
+                    if message is not None:
+                        content = getattr(message, "content", None)
+                        if content:
+                            outputs[i] = content
+                        reasonings[i] += _reasoning_text(message)
 
         end = time.time()
 
@@ -206,6 +374,7 @@ async def llm_request_openai(
             model,
             n_tasks,
             end - start,
+            reasonings=reasonings,
         )
     except Exception as e:
         logger.error(f"Error during streaming response: {e}")

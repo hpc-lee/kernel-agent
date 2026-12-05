@@ -57,7 +57,9 @@ class KernelAgent:
 
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
-        self.chat = chat or OpenAIChatModel(model, self.agent_logger)
+        self.chat = chat or OpenAIChatModel(
+            model, self.agent_logger, trace_dir=self.folder
+        )
         self.profiler = profiler or KernelProfiler(self.agent_logger)
         self.evaluator = evaluator or KernelEvaluator(
             self.test_code_path, gpu_sm, self.agent_logger
