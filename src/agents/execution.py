@@ -7,6 +7,7 @@ selection, or orchestration.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Optional, Tuple
@@ -386,20 +387,66 @@ def classify_error(error) -> str:
 
 
 def numerics_diagnostics(error_msg: str) -> str:
-    """Mismatch count + first mismatch location for numerics repairs."""
-    match = re.search(r"failed:\s*(\d+)\s*/\s*(\d+)", error_msg or "")
-    fails = [
+    """Mismatch count, failing keys/tags, maxdiff range, first mismatch."""
+    text = error_msg or ""
+    match = re.search(r"failed:\s*(\d+)\s*/\s*(\d+)", text)
+    fail_lines = [
         line.strip()
-        for line in (error_msg or "").splitlines()
-        if re.match(r"\s*(FAIL\b|failed:)", line, re.I)
+        for line in text.splitlines()
+        if re.match(r"\s*FAIL\b", line, re.I)
     ]
+    summary_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if re.match(r"\s*failed:", line, re.I)
+    ]
+
     bits = []
     if match:
         bits.append(f"{match.group(1)}/{match.group(2)} checks failed")
-    elif fails:
-        bits.append(f"{len(fails)} failing check lines")
-    if fails:
-        bits.append(f"first mismatch: {fails[0][:200]}")
+    elif fail_lines or summary_lines:
+        bits.append(f"{len(fail_lines) or len(summary_lines)} failing check lines")
+
+    keys: list[str] = []
+    tags: list[str] = []
+    maxdiffs: list[float] = []
+    for line in fail_lines:
+        parsed = re.match(
+            r"FAIL\s+(\S+)\s+dist=(\S+)\s+(\S+)\s+maxdiff=(\S+)",
+            line,
+            re.I,
+        )
+        if not parsed:
+            continue
+        key, _dist, tag, maxdiff = parsed.groups()
+        keys.append(key.strip(","))
+        tags.append(tag.strip(","))
+        try:
+            value = float(maxdiff)
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            maxdiffs.append(value)
+
+    if keys:
+        unique_keys = sorted(set(keys))
+        shown = ", ".join(unique_keys[:5])
+        if len(unique_keys) > 5:
+            shown += ", ..."
+        bits.append(f"keys=[{shown}]")
+    if tags:
+        unique_tags = sorted(set(tags))
+        shown = ", ".join(unique_tags[:5])
+        if len(unique_tags) > 5:
+            shown += ", ..."
+        bits.append(f"tags=[{shown}]")
+    if maxdiffs:
+        bits.append(
+            f"maxdiff min={min(maxdiffs):.6g} max={max(maxdiffs):.6g}"
+        )
+
+    if fail_lines:
+        bits.append(f"first mismatch: {fail_lines[0][:200]}")
     return "NUMERICS DIAGNOSTICS: " + "; ".join(bits) + ".\n" if bits else ""
 
 

@@ -237,6 +237,19 @@ class RepairGuidanceTests(unittest.TestCase):
         self.assertIn("3/18 checks failed", text)
         self.assertIn("first mismatch: FAIL a", text)
 
+    def test_numerics_diagnostics_driver_format(self):
+        text = numerics_diagnostics(
+            "FAIL 001 dist=0 fp16 maxdiff=0.125\n"
+            "FAIL 001 dist=1 fp16 maxdiff=0.5\n"
+            "FAIL 002 dist=0 fp32 maxdiff=0.25\n"
+            "failed: 3/10 checks\n"
+        )
+        self.assertIn("3/10 checks failed", text)
+        self.assertIn("keys=[001, 002]", text)
+        self.assertIn("tags=[fp16, fp32]", text)
+        self.assertIn("maxdiff min=0.125 max=0.5", text)
+        self.assertIn("first mismatch: FAIL 001", text)
+
 
 class _DummyLogger:
     def info(self, *args, **kwargs):
