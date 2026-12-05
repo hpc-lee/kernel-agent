@@ -92,6 +92,66 @@ class ErrorReportTests(unittest.TestCase):
         text = "some failure detail here\nmore detail follows\n"
         self.assertEqual(extract_error_report(text), text.strip())
 
+    def test_numerics_keeps_head_tail_and_summary(self):
+        text = "\n".join(
+            [f"FAIL idx={i} expected=1.0 actual=2.0" for i in range(60)]
+            + ["failed: 60/1000"]
+        )
+        report = extract_error_report(text)
+        self.assertIn("FAIL idx=0", report)
+        self.assertIn("FAIL idx=59", report)
+        self.assertIn("failed: 60/1000", report)
+        self.assertIn("more FAIL lines", report)
+
+    def test_link_error_drops_build_noise(self):
+        text = (
+            "Building CXX object CMakeFiles/main.dir/main.cpp.o\n"
+            "cuda_model.cu:10:5: error: bad thing\n"
+            "undefined reference to `launch_gpu_implementation(float*, int)'\n"
+            "collect2: error: ld returned 1 exit status\n"
+            "make: *** [Makefile:91: all] Error 2\n"
+        )
+        report = extract_error_report(text)
+        self.assertIn("undefined reference", report)
+        self.assertIn("ld returned", report)
+        self.assertNotIn("Building CXX", report)
+
+    def test_runtime_keeps_context_drops_frames(self):
+        text = (
+            "BENCH_LINE {}\n"
+            "CUDA error: an illegal memory access was encountered\n"
+            "kernel name: my_kernel\n"
+            "frame #0: c10::Error::Error\n"
+            "For debugging consider passing CUDA_LAUNCH_BLOCKING=1\n"
+        )
+        report = extract_error_report(text)
+        self.assertIn("CUDA error", report)
+        self.assertIn("kernel name: my_kernel", report)
+        self.assertNotIn("frame #0", report)
+        self.assertNotIn("BENCH_LINE", report)
+
+    def test_hang_keeps_timeout(self):
+        text = "Timeout: execution timed out after 3600 seconds\nlast output\n"
+        report = extract_error_report(text)
+        self.assertIn("Timeout", report)
+
+    def test_stability_keeps_marker(self):
+        error = StabilityError(
+            "STABILITY FAILURE UNDER REPEATED INVOCATION\n"
+            'STABILITY_FAIL {"call":2,"error":700}\n'
+        )
+        report = extract_error_report(error)
+        self.assertIn("STABILITY_FAIL", report)
+
+    def test_report_respects_char_budget(self):
+        text = "\n".join(
+            f"src/file{i}.cu:1:1: error: " + "x" * 1000
+            for i in range(200)
+        )
+        report = extract_error_report(text)
+        self.assertLessEqual(len(report), 16000)
+        self.assertIn("truncated", report)
+
 
 class StabilityInjectionTests(unittest.TestCase):
     DRIVER = (

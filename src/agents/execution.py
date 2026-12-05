@@ -62,9 +62,6 @@ _RUNTIME = re.compile(
     r"Exec format error|out of memory|terminate called after throwing)",
     re.I,
 )
-_COMPILE = re.compile(
-    r"(\berror\b|undefined reference|fatal error|ld returned)", re.I
-)
 _STOP = re.compile(r"(make(\[\d+\])?:\s*\*\*\*|ninja: build stopped)", re.I)
 _NOISE = [
     re.compile(r"^\[\s*\d+%\]"),
@@ -82,8 +79,28 @@ _NOISE = [
         r"asynchronously reported)"
     ),
 ]
-_MAX_LINES = 120
-_MAX_LINE_CHARS = 400
+_MAX_LINE_CHARS = 300
+_MAX_ERROR_CHARS = 16000
+_MAX_NUMERIC_LINES = 30
+_MAX_NUMERIC_CHARS = 8000
+_MAX_RUNTIME_LINES = 60
+_MAX_RUNTIME_CHARS = 12000
+_MAX_SHORT_LINES = 40
+_MAX_SHORT_CHARS = 6000
+_MAX_FALLBACK_LINES = 80
+_MAX_FALLBACK_CHARS = 12000
+
+_DIAGNOSTIC = re.compile(
+    r"(?:\S+:\d+(?::\d+)?:\s*)?(?:fatal\s+)?error\s*:"
+    r"|undefined reference"
+    r"|ld returned"
+    r"|collect2:\s*error",
+    re.I,
+)
+_LINK_ERROR = re.compile(
+    r"undefined reference|ld returned|collect2:\s*error", re.I
+)
+_HANG = re.compile(r"\b(timeout|timed out|time-out|hang|deadlock)\b", re.I)
 
 
 def _clean_lines(text: str) -> list[str]:
@@ -104,7 +121,13 @@ def _is_noise(line: str) -> bool:
     return False
 
 
-def _format(lines: list[str], max_lines: int = _MAX_LINES) -> str:
+def _format(
+    lines: list[str],
+    *,
+    max_lines: int = _MAX_FALLBACK_LINES,
+    max_chars: int = _MAX_FALLBACK_CHARS,
+) -> str:
+    """Clean, deduplicate, and bound a report with a head+tail budget."""
     out: list[str] = []
     seen: set[str] = set()
     for line in lines:
@@ -115,58 +138,213 @@ def _format(lines: list[str], max_lines: int = _MAX_LINES) -> str:
             continue
         seen.add(line)
         out.append(line)
-        if len(out) >= max_lines:
-            out.append("... (truncated)")
-            break
-    return "\n".join(out).strip()
+
+    if max_lines and len(out) > max_lines:
+        head = max(1, max_lines // 2)
+        tail = max_lines - head
+        omitted = len(out) - max_lines
+        marker = f"... ({omitted} lines omitted) ..."
+        if tail:
+            out = out[:head] + [marker] + out[-tail:]
+        else:
+            out = out[:head] + [marker]
+
+    text = "\n".join(out).strip()
+    if max_chars and len(text) > max_chars:
+        marker = "\n... (truncated) ...\n"
+        keep = max_chars - len(marker)
+        if keep <= 0:
+            return text[:max_chars]
+        head_chars = keep * 2 // 3
+        tail_chars = keep - head_chars
+        text = text[:head_chars] + marker + text[-tail_chars:]
+    return text
 
 
-def _numeric_report(lines: list[str]) -> str:
-    fails = [line for line in lines if _NUMERICS.search(line) and line.strip()]
-    # Keep a bounded, deduplicated view of the failing checks.
-    unique: list[str] = []
+def _unique_fail_lines(lines: list[str]) -> list[str]:
+    fails: list[str] = []
     seen: set[str] = set()
-    for line in fails:
-        if line not in seen:
+    for line in lines:
+        if _NUMERICS.search(line) and line.strip() and line not in seen:
             seen.add(line)
-            unique.append(line)
-    if len(unique) > 30:
-        unique = unique[:20] + [f"... ({len(unique) - 25} more FAIL lines)"] + unique[-5:]
-    return _format(unique)
+            fails.append(line)
+    return fails
 
 
-def extract_error_report(error, max_lines: int = _MAX_LINES) -> str:
-    """Return the focused, actionable error report for the repair prompt."""
+def _error_kind(
+    error, kind: FailureKind | None = None
+) -> FailureKind:
+    """Resolve the failure kind once, so extraction can branch on it."""
+    if kind is not None:
+        return kind
+    if isinstance(error, Failure):
+        return classify_failure(error)
+    if any(_NUMERICS.search(line) for line in str(error).splitlines()):
+        return FailureKind.NUMERICS
+    return classify_failure(error)
+
+
+def _extract_numerics(lines: list[str]) -> str:
+    fails = _unique_fail_lines(lines)
+    if not fails:
+        return _format(
+            lines[-_MAX_SHORT_LINES:],
+            max_lines=_MAX_SHORT_LINES,
+            max_chars=_MAX_NUMERIC_CHARS,
+        )
+    if len(fails) > _MAX_NUMERIC_LINES:
+        omitted = len(fails) - 15
+        fails = (
+            fails[:10]
+            + [f"... ({omitted} more FAIL lines) ..."]
+            + fails[-5:]
+        )
+    return _format(
+        fails,
+        max_lines=_MAX_NUMERIC_LINES + 1,
+        max_chars=_MAX_NUMERIC_CHARS,
+    )
+
+
+def _extract_compile(lines: list[str], *, lint: bool) -> str:
+    link_lines = [line for line in lines if _LINK_ERROR.search(line)]
+    if link_lines:
+        stop = [line for line in lines if _STOP.search(line)][-1:]
+        return _format(
+            link_lines + stop,
+            max_lines=40,
+            max_chars=_MAX_ERROR_CHARS,
+        )
+
+    start = next(
+        (i for i, line in enumerate(lines) if _DIAGNOSTIC.search(line)),
+        None,
+    )
+    if start is None:
+        tail = 40 if lint else _MAX_FALLBACK_LINES
+        return _format(
+            lines[-tail:],
+            max_lines=tail,
+            max_chars=_MAX_ERROR_CHARS,
+        )
+
+    kept: list[str] = []
+    for line in lines[start:]:
+        kept.append(line)
+        if _STOP.search(line):
+            break
+    return _format(
+        kept,
+        max_lines=60 if lint else 100,
+        max_chars=_MAX_ERROR_CHARS,
+    )
+
+
+def _extract_runtime(lines: list[str]) -> str:
+    start = next(
+        (i for i, line in enumerate(lines) if _RUNTIME.search(line)),
+        None,
+    )
+    if start is None:
+        return _format(
+            lines[-_MAX_RUNTIME_LINES:],
+            max_lines=_MAX_RUNTIME_LINES,
+            max_chars=_MAX_RUNTIME_CHARS,
+        )
+    window = lines[start : start + 30]
+    tail = lines[start:][-10:]
+    return _format(
+        window + ["... (context continues) ..."] + tail,
+        max_lines=_MAX_RUNTIME_LINES,
+        max_chars=_MAX_RUNTIME_CHARS,
+    )
+
+
+def _extract_hang(lines: list[str]) -> str:
+    start = next(
+        (i for i, line in enumerate(lines) if _HANG.search(line)),
+        None,
+    )
+    if start is None:
+        return _format(
+            lines[-_MAX_SHORT_LINES:],
+            max_lines=_MAX_SHORT_LINES,
+            max_chars=_MAX_SHORT_CHARS,
+        )
+    return _format(
+        lines[start : start + 5] + lines[start:][-20:],
+        max_lines=_MAX_SHORT_LINES,
+        max_chars=_MAX_SHORT_CHARS,
+    )
+
+
+def _extract_stability(lines: list[str]) -> str:
+    start = next(
+        (i for i, line in enumerate(lines) if "STABILITY_FAIL" in line),
+        None,
+    )
+    if start is None:
+        return _format(
+            lines[-_MAX_SHORT_LINES:],
+            max_lines=_MAX_SHORT_LINES,
+            max_chars=_MAX_SHORT_CHARS,
+        )
+    return _format(
+        lines[start : start + 5] + lines[start:][-10:],
+        max_lines=_MAX_SHORT_LINES,
+        max_chars=_MAX_SHORT_CHARS,
+    )
+
+
+def _extract_protocol(lines: list[str]) -> str:
+    key = [
+        line
+        for line in lines
+        if re.search(r"BENCH_LINE|e2e_ms|passed|protocol|contract", line, re.I)
+    ]
+    if key:
+        return _format(
+            key[:20] + lines[-10:],
+            max_lines=_MAX_SHORT_LINES,
+            max_chars=_MAX_SHORT_CHARS,
+        )
+    return _format(
+        lines[-_MAX_SHORT_LINES:],
+        max_lines=_MAX_SHORT_LINES,
+        max_chars=_MAX_SHORT_CHARS,
+    )
+
+
+def _extract_fallback(lines: list[str]) -> str:
+    return _format(
+        lines[-_MAX_FALLBACK_LINES:],
+        max_lines=_MAX_FALLBACK_LINES,
+        max_chars=_MAX_FALLBACK_CHARS,
+    )
+
+
+def extract_error_report(
+    error, kind: FailureKind | None = None
+) -> str:
+    """Return a type-specific, bounded report for the repair prompt."""
     lines = _clean_lines(error)
+    failure_kind = _error_kind(error, kind)
 
-    numeric = _numeric_report(lines)
-    if numeric:
-        return numeric
-
-    runtime_start = None
-    compile_start = None
-    for i, line in enumerate(lines):
-        if runtime_start is None and _RUNTIME.search(line):
-            runtime_start = i
-        if compile_start is None and _COMPILE.search(line):
-            compile_start = i
-
-    if runtime_start is not None and (
-        compile_start is None or runtime_start < compile_start
-    ):
-        return _format(lines[runtime_start:], max_lines)
-
-    if compile_start is not None:
-        kept = []
-        for line in lines[compile_start:]:
-            kept.append(line)
-            if _STOP.search(line):
-                break
-        return _format(kept, max_lines)
-
-    # No marker: keep the tail, which is where make/nvcc usually leaves the
-    # actual failure.
-    return _format(lines[-80:], max_lines)
+    if failure_kind == FailureKind.NUMERICS:
+        return _extract_numerics(lines)
+    if failure_kind in (FailureKind.LINT, FailureKind.COMPILE):
+        return _extract_compile(
+            lines, lint=failure_kind == FailureKind.LINT
+        )
+    if failure_kind == FailureKind.RUNTIME:
+        return _extract_runtime(lines)
+    if failure_kind == FailureKind.HANG:
+        return _extract_hang(lines)
+    if failure_kind == FailureKind.STABILITY:
+        return _extract_stability(lines)
+    if failure_kind == FailureKind.PROTOCOL:
+        return _extract_protocol(lines)
+    return _extract_fallback(lines)
 
 
 # ---------------------------------------------------------------------------

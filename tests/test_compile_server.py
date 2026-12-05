@@ -1,6 +1,6 @@
 import unittest
 
-from src.servers.compile import extract_arch_version
+from src.servers.compile import clip_error_output, extract_arch_version
 
 
 class ExtractArchVersionTests(unittest.TestCase):
@@ -19,6 +19,19 @@ class ExtractArchVersionTests(unittest.TestCase):
             with self.subTest(sm=sm):
                 with self.assertRaises(ValueError):
                     extract_arch_version(sm)
+
+
+class ClipErrorOutputTests(unittest.TestCase):
+    def test_short_text_unchanged(self):
+        self.assertEqual(clip_error_output("short error", limit=100), "short error")
+
+    def test_keeps_head_and_tail(self):
+        text = "HEAD" + "x" * 1000 + "TAIL"
+        clipped = clip_error_output(text, limit=120)
+        self.assertTrue(clipped.startswith("HEAD"))
+        self.assertTrue(clipped.endswith("TAIL"))
+        self.assertIn("truncated", clipped)
+        self.assertLessEqual(len(clipped), 140)
 
 
 if __name__ == "__main__":

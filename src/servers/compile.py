@@ -41,6 +41,24 @@ def extract_arch_version(sm_version: str) -> str:
     return base + suffix
 
 
+_MAX_SERVICE_ERROR_CHARS = 64000
+
+
+def clip_error_output(
+    text: str, limit: int = _MAX_SERVICE_ERROR_CHARS
+) -> str:
+    """Bound service error payloads while keeping both head and tail."""
+    if len(text) <= limit:
+        return text
+    marker = "\n... (truncated) ...\n"
+    keep = limit - len(marker)
+    if keep <= 0:
+        return text[:limit]
+    head = keep * 2 // 3
+    tail = keep - head
+    return text[:head] + marker + text[-tail:]
+
+
 def write_compilation_files(
     work_dir: Path, main_file_text: str, cuda_file_text: str
 ) -> tuple[Path, Path, Path]:
@@ -352,7 +370,9 @@ async def lint_request(
             return JSONResponse(status_code=400, content={"message": "lint timeout"})
 
         if proc.returncode != 0:
-            message = (stderr.decode() or stdout.decode())[-8000:]
+            message = clip_error_output(
+                stderr.decode() or stdout.decode()
+            )
             return JSONResponse(status_code=400, content={"message": message})
         return {"ok": True}
     finally:
@@ -401,7 +421,10 @@ async def process_compilation_request(
         binary = await completion_future
     except CompilationError as e:
         logger.error(f"/compile CompilationError for {job_name}: {e.message}")
-        return JSONResponse(status_code=400, content={"message": e.message})
+        return JSONResponse(
+            status_code=400,
+            content={"message": clip_error_output(e.message)},
+        )
     except asyncio.CancelledError:
         logger.warning(f"Compilation {job_name} was cancelled")
         raise
