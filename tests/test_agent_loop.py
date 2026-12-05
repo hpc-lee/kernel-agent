@@ -99,6 +99,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             profiler=AsyncMock(),
             evaluator=AsyncMock(),
         )
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            return_value=False
+        )
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -119,6 +122,35 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(self.agent.initial_e2e, 1.5)
+
+    async def test_vacuous_verification_is_flagged_not_hidden(self):
+        """A driver that accepts an empty kernel must be reported loudly."""
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            return_value=True
+        )
+        await self._initialize()
+        self.assertTrue(self.agent.vacuous)
+        marker = self.folder / "UNVERIFIED.txt"
+        self.assertTrue(marker.exists())
+        self.assertIn("UNVERIFIED", marker.read_text(encoding="utf-8"))
+        log = (self.folder / "optimization_log.jsonl").read_text(encoding="utf-8")
+        self.assertIn("VACUOUS VERIFICATION", log)
+
+    async def test_sound_verification_leaves_no_marker(self):
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            return_value=False
+        )
+        await self._initialize()
+        self.assertFalse(self.agent.vacuous)
+        self.assertFalse((self.folder / "UNVERIFIED.txt").exists())
+
+    async def test_probe_failure_does_not_block_the_run(self):
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            side_effect=RuntimeError("compile service down")
+        )
+        await self._initialize()
+        self.assertFalse(self.agent.vacuous)
+        self.assertEqual(self.agent.version_count, 1)
 
     async def test_run_commits_improvements(self):
         await self._initialize()
@@ -269,6 +301,143 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 2)
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
 
+    def _loop_patches(self, choose, validations, measure=None, stop=None):
+        return (
+            patch(
+                "src.agents.selection.measure_and_route",
+                new=measure or AsyncMock(return_value=measurement()),
+            ),
+            patch(
+                "src.agents.selection.diagnose",
+                new=AsyncMock(return_value=diagnosis()),
+            ),
+            patch("src.agents.selection.choose_technique", new=choose),
+            patch(
+                "src.agents.selection.generate",
+                new=AsyncMock(return_value="candidate"),
+            ),
+            patch(
+                "src.agents.selection.repair_until_valid",
+                new=AsyncMock(side_effect=validations),
+            ),
+            patch(
+                "src.agents.selection.should_stop_early",
+                new=stop or AsyncMock(return_value=False),
+            ),
+        )
+
+    async def test_tried_entries_are_excluded_until_a_commit(self):
+        """The same code version must never re-run an already tried entry."""
+        await self._initialize()
+        self.agent.num_iterations = 3
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+                TechniqueChoice("fused_operations", "single", "", "g"),
+            ]
+        )
+        validations = [
+            validation("c1", 0.99),  # no commit
+            validation("c2", 0.50),  # commit -> new version
+            validation("c3", 0.499),  # no commit (1.002x < 1.02x)
+        ]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        excluded = [set(call.kwargs["exclude"]) for call in choose.await_args_list]
+        self.assertEqual(excluded[0], set())
+        self.assertEqual(excluded[1], {"algorithmic_changes"})
+        # the commit at step 2 started a new version: the slate is clean
+        self.assertEqual(excluded[2], set())
+        self.assertEqual(self.agent.version_count, 2)
+        self.assertEqual(self.agent.tried_on_version, {"fused_operations"})
+
+    async def test_measurement_is_reused_while_code_is_unchanged(self):
+        await self._initialize()
+        self.agent.num_iterations = 3
+        measure = AsyncMock(return_value=measurement())
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+                TechniqueChoice("fused_operations", "single", "", "g"),
+            ]
+        )
+        validations = [validation(f"c{i}", 0.99) for i in range(3)]
+        patches = self._loop_patches(choose, validations, measure=measure)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertEqual(measure.await_count, 1)
+
+    async def test_stops_when_every_category_is_closed(self):
+        """A saturated kernel ends the run instead of idling to the last step."""
+        await self._initialize()
+        self.agent.num_iterations = 30
+        kernel = self.kb.bottlenecks_for_route(Route.KERNEL)
+        self.agent.diagnosed_on_version = {
+            b.name: 3 for b in kernel
+        }
+        choose = AsyncMock()
+        patches = self._loop_patches(choose, [])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        choose.assert_not_awaited()
+        self.assertEqual(self.agent.step_count, 1)
+
+    async def test_category_closes_after_three_diagnoses_without_commit(self):
+        await self._initialize()
+        self.agent.num_iterations = 4
+        diagnose_mock = AsyncMock(return_value=diagnosis())
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice(name, "single", "", "g")
+                for name in (
+                    "algorithmic_changes",
+                    "stream_compaction",
+                    "fused_operations",
+                    "redundant_access_elimination",
+                )
+            ]
+        )
+        validations = [validation(f"c{i}", 0.99) for i in range(4)]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patch(
+            "src.agents.selection.diagnose", new=diagnose_mock
+        ), patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        excluded = [
+            dict(call.kwargs["exclude"]) for call in diagnose_mock.await_args_list
+        ]
+        self.assertNotIn("high_level_inefficiency", excluded[2])
+        self.assertIn("high_level_inefficiency", excluded[3])
+
+    async def test_drought_asks_the_early_stop_question(self):
+        """No commit for EARLY_STOP_DROUGHT steps must still reach early stop."""
+        await self._initialize()
+        self.agent.num_iterations = 10
+        measure = AsyncMock(return_value=measurement())
+        stop = AsyncMock(return_value=True)
+        names = [t.name for t in self.kb.techniques_for("high_level_inefficiency")]
+        choose = AsyncMock(
+            side_effect=[TechniqueChoice(n, "single", "", "g") for n in names]
+        )
+        validations = [validation(f"c{i}", 0.99) for i in range(10)]
+        with patch("src.agents.agent.config.EARLY_STOP_MIN_STEPS", 2), patch(
+            "src.agents.agent.config.EARLY_STOP_DROUGHT", 2
+        ):
+            patches = self._loop_patches(
+                choose, validations, measure=measure, stop=stop
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                await self.agent.run()
+        stop.assert_awaited_once()
+        self.assertEqual(self.agent.step_count, 2)
+        # the unchanged code's measurement is reused, not re-profiled
+        self.assertEqual(measure.await_count, 1)
+        self.assertEqual(stop.await_args.kwargs["steps_since_commit"], 2)
+
     async def test_no_technique_stops(self):
         await self._initialize()
         self.agent.num_iterations = 2
@@ -290,6 +459,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.agent.run()
         self.assertEqual(self.agent.version_count, 1)
+        # the empty category is closed for this version; the loop went on
+        self.assertEqual(
+            self.agent.diagnosed_on_version["high_level_inefficiency"], 3
+        )
+        self.assertEqual(self.agent.step_count, 2)
 
 
 if __name__ == "__main__":

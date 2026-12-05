@@ -375,6 +375,39 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             (self.folder / "proposals" / "bottlenecks.jsonl").exists()
         )
 
+    async def test_excluded_category_is_not_offered_or_returned(self):
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "OPERATOR_TYPE: scan\n"
+                "REASON: DRAM bound"
+            ]
+        )
+        prompts = []
+        original = chat.complete
+
+        async def spy(prompt, **kwargs):
+            prompts.append(prompt)
+            return await original(prompt, **kwargs)
+
+        chat.complete = spy
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=4,
+            logger=DummyLogger(),
+            exclude={"memory_bandwidth_saturated": "tried 3 times, no commit"},
+        )
+        self.assertNotEqual(result.bottleneck, "memory_bandwidth_saturated")
+        self.assertIn("NOT SELECTABLE THIS STEP", prompts[0])
+        self.assertIn("tried 3 times, no commit", prompts[0])
+        self.assertNotIn("- memory_bandwidth_saturated: DRAM bandwidth", prompts[0])
+
     async def test_launcher_diagnosis(self):
         chat = FakeChat(
             ["BOTTLENECK: api_overhead_dominant\nOPERATOR: elementwise"]
@@ -503,6 +536,106 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(choice.name, "algorithmic_changes")
 
+    async def test_excluded_entry_is_not_offered_or_accepted(self):
+        """An entry tried on this code version is removed, not discouraged."""
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: again"]
+        )
+        prompts = []
+        original = chat.complete
+
+        async def spy(prompt, **kwargs):
+            prompts.append(prompt)
+            return await original(prompt, **kwargs)
+
+        chat.complete = spy
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=3,
+            logger=DummyLogger(),
+            exclude={"algorithmic_changes", "stream_compaction"},
+        )
+        self.assertNotIn(choice.name, {"algorithmic_changes", "stream_compaction"})
+        self.assertNotIn("  - algorithmic_changes:", prompts[0])
+        self.assertNotIn("  - stream_compaction:", prompts[0])
+        self.assertIn("  - fused_operations:", prompts[0])
+
+    async def test_exhausted_menu_returns_none_without_asking(self):
+        chat = FakeChat([])
+        everything = {
+            t.name for t in self.kb.techniques_for("high_level_inefficiency")
+        } | {c.name for c in self.kb.combinations_for("high_level_inefficiency")}
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=9,
+            logger=DummyLogger(),
+            exclude=everything,
+        )
+        self.assertIsNone(choice)
+        self.assertEqual(chat.calls, [])
+
+    async def test_architecture_filter_hides_unusable_entries(self):
+        chat = FakeChat(["SELECTED_OPTIMIZATION: wgmma_async\nREASON: hopper"])
+        prompts = []
+        original = chat.complete
+
+        async def spy(prompt, **kwargs):
+            prompts.append(prompt)
+            return await original(prompt, **kwargs)
+
+        chat.complete = spy
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis("compute_throughput_saturated"),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+            gpu_sm="sm_86",
+        )
+        # wgmma needs sm_90a: neither listed nor accepted on an A40
+        self.assertNotEqual(choice.name, "wgmma_async")
+        self.assertNotIn("  - wgmma_async:", prompts[0])
+        self.assertNotIn("sm90_gemm_tma_warpspecialized", prompts[0])
+        self.assertIn("  - tensor_core_utilization:", prompts[0])
+
+    async def test_twice_failed_entry_is_blacklisted(self):
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: retry"]
+        )
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=5,
+            logger=DummyLogger(),
+            history={"algorithmic_changes": (2, 0, 2)},
+        )
+        self.assertNotEqual(choice.name, "algorithmic_changes")
+
     async def test_proposal_is_saved(self):
         chat = FakeChat(
             [
@@ -588,9 +721,10 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FakeEvaluator:
-    def __init__(self, fail_times=0, e2e=0.8):
+    def __init__(self, fail_times=0, e2e=0.8, same_error=False):
         self.fail_times = fail_times
         self.e2e = e2e
+        self.same_error = same_error
         self.calls = 0
         self.last_e2e_geomean = 1.0
         self.last_shape_bench = {}
@@ -598,7 +732,10 @@ class FakeEvaluator:
     async def compile_and_validate(self, path):
         self.calls += 1
         if self.calls <= self.fail_times:
-            raise CompileError("error: bad thing")
+            # A real repair loop makes progress: each attempt fails differently
+            # unless the test asks for a stuck candidate.
+            suffix = "" if self.same_error else f" {self.calls}"
+            raise CompileError(f"error: bad thing{suffix}")
         self.last_e2e_geomean = self.e2e
         self.last_shape_bench = {"s": self.e2e}
         return "/tmp/bin"
@@ -767,6 +904,30 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(evaluator.calls, 11)
         self.assertEqual(len(chat.calls), 10)
+
+    async def test_repeated_identical_error_stops_early(self):
+        chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
+        evaluator = FakeEvaluator(fail_times=11, same_error=True)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            with self.assertRaises(CompileError):
+                await repair_until_valid(
+                    evaluator=evaluator,
+                    chat=chat,
+                    kb=self.kb,
+                    driver_path=Path("driver.cpp"),
+                    gpu_sm="sm_86",
+                    code="broken",
+                    driver_code="driver",
+                    gpu_info="gpu",
+                    folder=self.folder,
+                    step=1,
+                    bottleneck="b",
+                    technique="t",
+                    logger=DummyLogger(),
+                )
+        # first failure + two identical repeats, then the loop gives up
+        self.assertEqual(evaluator.calls, 3)
+        self.assertEqual(len(chat.calls), 2)
 
     async def test_exhausts_budget(self):
         chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])

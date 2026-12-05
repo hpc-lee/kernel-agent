@@ -60,6 +60,7 @@ __all__ = [
     "should_stop_early",
     "commit_rule_text",
     "bare_launcher",
+    "menu_entries",
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
@@ -77,6 +78,8 @@ TECHNIQUE_FAILURE_LIMIT = 2
 # A bottleneck that is re-diagnosed this many times with no commit forces the
 # next diagnosis to switch categories.
 BOTTLENECK_SWITCH_LIMIT = 3
+# Identical consecutive error reports tolerated inside one repair loop.
+REPEAT_ERROR_LIMIT = 2
 
 
 @dataclass
@@ -120,6 +123,7 @@ class Validation:
     e2e_ms: float
     shape_bench: dict
     attempt: int
+    first_error: str = ""
 
 
 def _normalize_token(value: str) -> str:
@@ -143,6 +147,43 @@ def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
         if variant in normalized:
             return normalized[variant]
     return None
+
+
+def menu_entries(
+    kb: KnowledgeBase,
+    bottleneck: str,
+    gpu_sm: str = "",
+    exclude=(),
+    history=None,
+):
+    """Selectable (techniques, combinations) under one bottleneck.
+
+    Drops entries the target GPU cannot run, entries in ``exclude`` (already
+    tried on the current code version), and entries that failed
+    ``TECHNIQUE_FAILURE_LIMIT`` times in a row on this operator.
+    """
+    blocked = set(exclude)
+
+    def usable(name: str) -> bool:
+        if name in blocked:
+            return False
+        if history and history.get(name, (0, 0, 0))[2] >= TECHNIQUE_FAILURE_LIMIT:
+            return False
+        return True
+
+    techniques = []
+    seen = set()
+    for technique in kb.techniques_for(bottleneck, gpu_sm):
+        if technique.name in seen or not usable(technique.name):
+            continue
+        seen.add(technique.name)
+        techniques.append(technique)
+    combinations = [
+        combination
+        for combination in kb.combinations_for(bottleneck, gpu_sm)
+        if usable(combination.name)
+    ]
+    return techniques, combinations
 
 
 _BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
@@ -362,8 +403,14 @@ async def diagnose(
     logger,
     model: str = "",
     history: str = "",
+    exclude=None,
 ) -> Diagnosis:
-    """Ask the LLM for one bottleneck, with deterministic fallback."""
+    """Ask the LLM for one bottleneck, with deterministic fallback.
+
+    ``exclude`` maps category name -> reason; those categories are removed
+    from the menu and cannot be returned.
+    """
+    exclude = dict(exclude or {})
     if measurement.route == Route.KERNEL and not (
         measurement.ncu_summary or ""
     ).strip():
@@ -388,10 +435,15 @@ async def diagnose(
             evidence=measurement.evidence,
             ncu_kernels=measurement.ncu_kernels,
             history=history,
+            exclude=exclude,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
-    names = [bottleneck.name for bottleneck in candidates]
+    names = [
+        bottleneck.name
+        for bottleneck in candidates
+        if bottleneck.name not in exclude
+    ]
     if not names:
         raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
 
@@ -513,35 +565,21 @@ async def choose_technique(
     previous_technique: str = "",
     gpu_sm: str = "",
     history=None,
+    exclude=(),
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted.
 
-    Entries are screened by architecture usability and by this operator's own
-    record: a technique that already failed ``TECHNIQUE_FAILURE_LIMIT`` times
-    on this kernel is dropped for the rest of the run.
+    ``exclude`` holds the entries already tried on the current code version:
+    the code has not changed since, so re-running them repeats the experiment.
+    They are removed from the menu, not merely discouraged.
     """
     info = kb.bottleneck(diagnosis.bottleneck)
-
-    def usable(name: str) -> bool:
-        if name == previous_technique:
-            return False
-        if history and history.get(name, (0, 0, 0))[2] >= TECHNIQUE_FAILURE_LIMIT:
-            return False
-        return True
-
-    techniques = []
-    seen = set()
-    for technique in kb.techniques_for(info.name, gpu_sm):
-        if technique.name in seen or not usable(technique.name):
-            continue
-        seen.add(technique.name)
-        techniques.append(technique)
-
-    combinations = [
-        combination
-        for combination in kb.combinations_for(info.name, gpu_sm)
-        if usable(combination.name)
-    ]
+    blocked = set(exclude)
+    if previous_technique:
+        blocked.add(previous_technique)
+    techniques, combinations = menu_entries(
+        kb, info.name, gpu_sm, exclude=blocked, history=history
+    )
     if not techniques and not combinations:
         return None
 
@@ -556,8 +594,9 @@ async def choose_technique(
         evidence=measurement.evidence,
         target_kernel=diagnosis.target_kernel or "",
         previous_technique=previous_technique,
-        gpu_sm=gpu_sm,
         history=history,
+        techniques=techniques,
+        combinations=combinations,
     )
 
     try:
@@ -793,7 +832,15 @@ async def repair_until_valid(
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
 ) -> Validation:
-    """Lint + compile + run + numerics + stability, repairing on failure."""
+    """Lint + compile + run + numerics + stability, repairing on failure.
+
+    A report identical to the previous attempt's means the repair changed
+    nothing observable; after ``REPEAT_ERROR_LIMIT`` such repeats the loop
+    stops instead of spending the rest of the budget on the same defect.
+    """
+    first_error = ""
+    last_report = None
+    repeats = 0
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
         failed_stage = "lint"
@@ -856,11 +903,15 @@ async def repair_until_valid(
                 e2e_ms=getattr(evaluator, "last_e2e_geomean", 0.0),
                 shape_bench=getattr(evaluator, "last_shape_bench", {}),
                 attempt=attempt,
+                first_error=first_error,
             )
         except Exception as exc:
             report = extract_error_report(exc)
             error_type = classify_error(exc)
             failure_kind = classify_failure(exc)
+            first_error = first_error or f"{failure_kind.value}: {report[:300]}"
+            repeats = repeats + 1 if report == last_report else 0
+            last_report = report
             artifacts.log_error(
                 folder,
                 step=step,
@@ -887,6 +938,12 @@ async def repair_until_valid(
                 retry_max=max_attempts,
             )
             if attempt >= max_attempts:
+                raise
+            if repeats >= REPEAT_ERROR_LIMIT:
+                logger.warning(
+                    f"Step {step}: the same error repeated {repeats + 1} "
+                    "times; abandoning this candidate."
+                )
                 raise
             logger.warning(
                 f"Step {step}, retry {attempt}/{max_attempts} failed: {report}"

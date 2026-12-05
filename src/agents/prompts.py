@@ -123,9 +123,13 @@ def _render_bottleneck_lines(bottlenecks) -> list[str]:
     return lines
 
 
-def render_bottleneck_menu(kb: KnowledgeBase, route: Route | str) -> str:
+def render_bottleneck_menu(
+    kb: KnowledgeBase, route: Route | str, exclude=()
+) -> str:
     route = Route(route)
-    bottlenecks = kb.bottlenecks_for_route(route)
+    bottlenecks = [
+        b for b in kb.bottlenecks_for_route(route) if b.name not in exclude
+    ]
     if route == Route.LAUNCHER:
         lines = ["LAUNCHER-SIDE CATEGORIES (host-side call path):"]
         lines.extend(_render_bottleneck_lines(bottlenecks))
@@ -223,21 +227,10 @@ def render_history(history, candidates) -> str:
     return "\n".join(lines)
 
 
-def render_strategy_menu(
-    kb: KnowledgeBase,
-    bottleneck: str,
-    exclude: str = "",
-    gpu_sm: str = "",
-    history=None,
-) -> str:
+def render_strategy_menu(kb: KnowledgeBase, techniques, history=None) -> str:
+    """Render the given technique entries (already screened by the caller)."""
     lines = []
-    seen = set()
-    for technique in kb.techniques_for(bottleneck, gpu_sm):
-        if technique.name == exclude:
-            continue
-        if technique.name in seen:
-            continue
-        seen.add(technique.name)
+    for technique in techniques:
         lines.append(f"  - {technique.name}: {technique.description}")
         lines.append(render_history_line(history, technique.name))
         risk_line = render_risk_line(kb.risk(technique.name))
@@ -251,23 +244,8 @@ def render_strategy_menu(
     return "\n".join(lines)
 
 
-def render_combination_menu(
-    kb: KnowledgeBase,
-    bottleneck: str | None = None,
-    exclude: str = "",
-    gpu_sm: str = "",
-    history=None,
-) -> str:
-    combinations = (
-        kb.combinations_for(bottleneck, gpu_sm)
-        if bottleneck
-        else kb.all_combinations()
-    )
-    combinations = [
-        combination
-        for combination in combinations
-        if combination.name != exclude
-    ]
+def render_combination_menu(combinations, history=None) -> str:
+    """Render the given combination recipes (already screened by the caller)."""
     lines = []
     for combination in combinations:
         lines.append(
@@ -550,8 +528,17 @@ def build_bottleneck_prompt(
     evidence: str = "",
     ncu_kernels: tuple[str, ...] = (),
     history: str = "",
+    exclude=None,
 ) -> Prompt:
-    """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU)."""
+    """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
+
+    ``exclude`` maps category name -> reason; those categories are left out
+    of the menu and listed with the reason instead.
+    """
+    exclude = dict(exclude or {})
+    excluded_text = "\n".join(
+        f"- {name}: {reason}" for name, reason in sorted(exclude.items())
+    )
     if len(ncu_kernels) > 1:
         target_text = (
             "The NCU profiles above are separate and belong to different "
@@ -632,8 +619,18 @@ def build_bottleneck_prompt(
             f"```\n{gpu_info}\n```" if gpu_info else "",
         ),
         _section(
+            "NOT SELECTABLE THIS STEP",
+            (
+                "These categories are removed from the menu for the current "
+                "code version; pick the best-supported remaining category:\n"
+                + excluded_text
+            )
+            if excluded_text
+            else "",
+        ),
+        _section(
             "AVAILABLE BOTTLENECK CATEGORIES",
-            render_bottleneck_menu(kb, Route.KERNEL),
+            render_bottleneck_menu(kb, Route.KERNEL, exclude=exclude),
         ),
         _section(
             "RESPONSE FORMAT",
@@ -913,23 +910,31 @@ def build_technique_prompt(
     evidence: str = "",
     target_kernel: str = "",
     previous_technique: str = "",
-    gpu_sm: str = "",
     history=None,
+    techniques=None,
+    combinations=None,
 ) -> Prompt:
-    """Strategy selection within one diagnosed bottleneck."""
+    """Strategy selection within one diagnosed bottleneck.
+
+    ``techniques`` / ``combinations`` are the selectable entries; the caller
+    screens them (architecture, already tried on this code, repeated
+    failures). Left as None, every entry mounted under the bottleneck is shown.
+    """
     info = kb.bottleneck(bottleneck)
     is_kernel = info.route == Route.KERNEL
-    strategy_text = render_strategy_menu(
-        kb, bottleneck, exclude=previous_technique, gpu_sm=gpu_sm,
-        history=history,
-    )
-    combination_text = render_combination_menu(
-        kb, bottleneck=bottleneck, exclude=previous_technique, gpu_sm=gpu_sm,
-        history=history,
-    )
-    menu_names = [
-        t.name for t in kb.techniques_for(bottleneck, gpu_sm)
-    ] + [c.name for c in kb.combinations_for(bottleneck, gpu_sm)]
+    if techniques is None:
+        techniques = [
+            t for t in kb.techniques_for(bottleneck)
+            if t.name != previous_technique
+        ]
+    if combinations is None:
+        combinations = [
+            c for c in kb.combinations_for(bottleneck)
+            if c.name != previous_technique
+        ]
+    strategy_text = render_strategy_menu(kb, techniques, history=history)
+    combination_text = render_combination_menu(combinations, history=history)
+    menu_names = [t.name for t in techniques] + [c.name for c in combinations]
     sections = [
         _section(
             "ROLE",

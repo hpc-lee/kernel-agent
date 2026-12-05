@@ -478,3 +478,44 @@ shared_memory_tiled_swizzle
 - 组合的实测先验：39 条 synergy 仍只覆盖 5 个瓶颈，`memory_bandwidth_saturated`、
   `cache_inefficient`、`thread_divergence_high`、`wave_quantization`、`l2_bandwidth_saturated` 为空。
 - 新增瓶颈类别（atomic / LSU / icache / fence）需要同步 NCU 指标与菜单，改动面大，需单独立项。
+
+---
+
+## 9. 首轮 30 步运行（`l1-30step-1206`，A40 / sm_86）暴露的问题
+
+运行在 001 第 13 步、037 第 16 步、089 第 21 步时被手动停止（发现问题后暂停，非跑完）。
+
+### 9.1 037_FrobeniusNorm / 023_Softmax 的校验是真空的（benchmark 问题，未修）
+
+- 用**函数体为空**的 `launch_gpu_implementation` 跑 driver：037、023 报 `passed: 2/2 checks`，
+  其余 98 个算子正确报 FAIL（100 个算子全量探测）。原因：输出量级（037 约 5e-4）远小于
+  `atol=1e-2`，全零输出即可通过 `allclose`。
+- 037 的 seed 本身只写了 12.5% 的输出：`frob_scale_kernel` 用 `min(n/256, 65535)` 个 block、
+  每线程一个元素、无 grid-stride，而 n = 134,217,728。
+- 后果：037 上测到的 2.48 → 1.12 ms（2.22x）以及冒烟测试的 2.25x **都是未经验证的数字，不是
+  真实收益**；第 9 步写满全部输出的候选（0.39x）反而被提交门槛拒绝。
+- 与 `reference/kernel_cheating_anti_patterns.md` C4 记录一致（点名 037/023 为 tolerance-vacuum
+  算子，诚实值 0.77-1.8x）。
+- 处置：harness 在初始化后运行同一个空 kernel 探针，命中则写 `UNVERIFIED.txt`、在
+  `optimization_log.jsonl` 和结束日志里标记；**不拒跑、不修 driver**。根因在
+  `kernel-cuda-init` 的 driver（需要结构化输入或纯相对容差）和 seed，需在该仓库修。
+
+### 9.2 知识库：张量核文档对 fp32 任务有误导
+
+- `tensor_core_precision_tuning` 称 TF32 "precision close to FP32" / "drop-in replacement"，
+  `tensor_core_utilization` 的 pitfall 只催促"FP32 必须转 TF32"。
+- 实测 001（fp32）：第 5/10/12 步三个策略的首次候选都是单次 TF32，`maxdiff` 逐位相同
+  （0.0724392，确定性精度误差）；保留张量核的两次 3xTF32 修复为 0.59x、0.94x，第三次修复放弃
+  张量核（0.91x）；均未提交。
+- 处置：在 `tensor_core_utilization`、`mma_sync_instructions`、`tensor_core_precision_tuning`
+  的 Runtime Pitfalls 各加一条带出处的实测陷阱。**未**写入 `cheating_by_strategy.json`：
+  那 19 条是审计确认的作弊映射，而这是被校验正确拦下的失败，来源不同。
+
+### 9.3 流程
+
+- "never-tried 优先"只写在 prompt 里不起作用：089 在同一份代码上 20 步只用了 13 个不同策略
+  （`cache_access_hints` 4 次）。改为按"当前代码版本"硬排除已试条目，提交后清空。
+- 瓶颈类在当前版本上 3 次无提交或菜单耗尽即从诊断菜单移除；全部移除则结束该算子。
+- 早停原先只在"刚提交"时触发，饱和后空转的 20 步一次都没问；现在连续 4 步无提交也会问，
+  并复用该步已有的 NCU 测量。
+- 修复环遇到与上一次**完全相同**的错误报告 2 次即放弃该候选。

@@ -25,7 +25,12 @@ from .errors import (
     StabilityError,
     classify_failure,
 )
-from .protocol import e2e_geomean, has_passed, parse_bench_lines
+from .protocol import (
+    e2e_geomean,
+    find_kernel_launch_header,
+    has_passed,
+    parse_bench_lines,
+)
 
 __all__ = [
     "Failure",
@@ -49,6 +54,7 @@ __all__ = [
     "STRESS_REPEATS",
     "stress_available",
     "inject_stability_stress",
+    "null_kernel_source",
 ]
 
 
@@ -747,6 +753,12 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
     return prefix + text, True
 
 
+def null_kernel_source(driver_code: str) -> str:
+    """A launch_gpu_implementation that writes nothing, for the vacuity probe."""
+    header = find_kernel_launch_header(driver_code)
+    return "#include <cstdint>\n" + header.rstrip().rstrip(";") + "\n{\n}\n"
+
+
 # ---------------------------------------------------------------------------
 # Evaluator
 # ---------------------------------------------------------------------------
@@ -854,6 +866,42 @@ class KernelEvaluator:
                 f"({STRESS_REPEATS} repeated launches): "
                 f"{self._stability_line(stdout + stderr)}"
             )
+
+    async def verification_is_vacuous(self, folder: Path) -> bool:
+        """True when the driver passes a kernel that writes NO output.
+
+        Some operators' outputs are naturally far below the driver's absolute
+        tolerance (x / ||x|| over 1e8 elements is ~5e-4 against atol 1e-2), so
+        ``allclose`` accepts an untouched zero buffer. On such an operator
+        "passed" proves nothing and every measured speedup is suspect: a
+        candidate that computes less still passes, and the commit gate then
+        rewards it. The probe only detects this; it cannot repair the driver.
+        """
+        driver_code = self.test_code_path.read_text(
+            encoding="utf-8", errors="replace"
+        )
+        probe = Path(folder) / "vacuity_probe.cu"
+        probe.write_text(null_kernel_source(driver_code), encoding="utf-8")
+        binary_path = None
+        try:
+            binary_path = await compile_cu(
+                self.test_code_path,
+                probe,
+                self.sm_version,
+                timeout=600,
+                job_name=f"{probe} (vacuity probe)",
+            )
+            stdout, _ = await run_gpu_executable(
+                Path(binary_path), 3600, job_name=f"{probe} (vacuity probe)"
+            )
+            return has_passed(stdout)
+        except ExecutionError:
+            # The driver rejected the empty kernel: verification has teeth.
+            return False
+        finally:
+            probe.unlink(missing_ok=True)
+            if binary_path:
+                Path(binary_path).unlink(missing_ok=True)
 
     @staticmethod
     def _stability_line(text: str) -> str:

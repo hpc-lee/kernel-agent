@@ -45,6 +45,10 @@ class SystemConfig:
     # Only consider early stopping after this many optimization steps and
     # only immediately after a new version has been committed.
     EARLY_STOP_MIN_STEPS = max(1, int(os.getenv("EARLY_STOP_MIN_STEPS", "5")))
+    # Also ask the sufficiency question after this many steps without a
+    # commit: a saturated kernel otherwise grinds through the remaining
+    # steps at ~1.00x (the drought x DRAM prior in the knowledge base).
+    EARLY_STOP_DROUGHT = max(1, int(os.getenv("EARLY_STOP_DROUGHT", "4")))
     # A candidate is committed only when it is at least this much faster on
     # the driver's end-to-end geomean.
     COMMIT_SPEEDUP_THRESHOLD = float(

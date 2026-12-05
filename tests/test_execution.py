@@ -19,6 +19,7 @@ from src.agents.execution import (
     classify_error,
     extract_error_report,
     inject_stability_stress,
+    null_kernel_source,
     numerics_diagnostics,
     repair_guidance,
     stress_available,
@@ -309,6 +310,74 @@ class StabilityJudgementTests(unittest.IsolatedAsyncioTestCase):
                 await evaluator._run_stability_stress(
                     Path("/tmp/fake.bin"), Path("current.cu")
                 )
+
+
+class VacuityProbeTests(unittest.IsolatedAsyncioTestCase):
+    DRIVER = (
+        "#include <torch/torch.h>\n"
+        "void launch_gpu_implementation(\n"
+        "    void* output,\n"
+        "    void* X,\n"
+        "    int64_t n);\n"
+        "int main() {\n"
+        "    launch_gpu_implementation(nullptr, nullptr, 0);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        self.driver = self.folder / "driver.cpp"
+        self.driver.write_text(self.DRIVER, encoding="utf-8")
+        self.evaluator = KernelEvaluator(self.driver, "sm_86", _DummyLogger())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_null_kernel_keeps_the_exact_signature_and_writes_nothing(self):
+        source = null_kernel_source(self.DRIVER)
+        self.assertIn("void launch_gpu_implementation(", source)
+        self.assertIn("int64_t n)\n{\n}", source)
+        self.assertNotIn(";", source.split("{")[0].split("#include <cstdint>")[1])
+        self.assertNotIn("<<<", source)
+
+    async def _probe(self, run_result):
+        binary = self.folder / "probe.bin"
+        binary.write_bytes(b"x")
+        with patch(
+            "src.agents.execution.compile_cu",
+            new=AsyncMock(return_value=str(binary)),
+        ), patch("src.agents.execution.run_gpu_executable", new=run_result):
+            verdict = await self.evaluator.verification_is_vacuous(self.folder)
+        return verdict, binary
+
+    async def test_driver_that_passes_an_empty_kernel_is_vacuous(self):
+        verdict, binary = await self._probe(
+            AsyncMock(return_value=("passed: 2/2 checks\n", ""))
+        )
+        self.assertTrue(verdict)
+        # the probe leaves nothing behind
+        self.assertFalse(binary.exists())
+        self.assertFalse((self.folder / "vacuity_probe.cu").exists())
+
+    async def test_driver_that_rejects_an_empty_kernel_is_sound(self):
+        verdict, binary = await self._probe(
+            AsyncMock(
+                side_effect=ExecutionError(
+                    "Execution failed: FAIL N=2048 offset=0 maxdiff=231.4\n"
+                    "failed: 0/2 checks"
+                )
+            )
+        )
+        self.assertFalse(verdict)
+        self.assertFalse(binary.exists())
+
+    async def test_failed_line_without_exit_code_is_sound(self):
+        verdict, _ = await self._probe(
+            AsyncMock(return_value=("failed: 0/2 checks\n", ""))
+        )
+        self.assertFalse(verdict)
 
 
 if __name__ == "__main__":

@@ -85,8 +85,13 @@ class KernelAgent:
         self.last_bottleneck = None
         self.last_commit_step = 0
         self.direction_failures = 0
-        self._measurement_key = None
-        self._measurement = None
+        # State of the CURRENT code version; cleared on every commit, because
+        # a new version is a new kernel with a new profile.
+        self.tried_on_version: set[str] = set()
+        self.diagnosed_on_version: dict[str, int] = {}
+        self.lessons: list[str] = []
+        # True when the driver cannot tell a correct kernel from an empty one.
+        self.vacuous = False
 
     # ------------------------------------------------------------------
     async def initialize(self):
@@ -156,6 +161,44 @@ class KernelAgent:
         self.agent_logger.info(
             f"Initial e2e (geomean over shapes): {validation.e2e_ms:.6f} ms"
         )
+        await self._probe_vacuous_verification()
+
+    async def _probe_vacuous_verification(self) -> None:
+        """Flag operators whose driver accepts a kernel that writes nothing."""
+        try:
+            self.vacuous = await self.evaluator.verification_is_vacuous(
+                self.folder
+            )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Vacuity probe could not run ({exc}); verification strength "
+                "is unknown for this operator."
+            )
+            return
+        if not self.vacuous:
+            return
+        message = (
+            "VACUOUS VERIFICATION: driver.cpp reports 'passed' for a "
+            "launch_gpu_implementation that writes no output (the outputs are "
+            "below the driver's absolute tolerance). Numerics checks cannot "
+            "reject a wrong kernel on this operator, so every speedup "
+            "measured here is UNVERIFIED and must not be reported as a real "
+            "gain. Fix the driver (structured inputs or a relative-only "
+            "tolerance) to get trustworthy results."
+        )
+        self.agent_logger.error(message)
+        (self.folder / "UNVERIFIED.txt").write_text(
+            message + "\n", encoding="utf-8"
+        )
+        artifacts.log_step(
+            self.folder,
+            step=0,
+            bottleneck=None,
+            technique=None,
+            success=False,
+            e2e_ms=None,
+            message=message,
+        )
 
     # ------------------------------------------------------------------
     def _technique_history(self) -> dict:
@@ -180,33 +223,65 @@ class KernelAgent:
         for name, attempts in sorted(self.bottleneck_attempts.items()):
             commits = self.bottleneck_commits.get(name, 0)
             lines.append(f"- {name}: diagnosed {attempts} times, committed {commits}")
-        if (
-            self.last_bottleneck
-            and self.bottleneck_attempts.get(self.last_bottleneck, 0)
-            >= selection.BOTTLENECK_SWITCH_LIMIT
-            and not self.bottleneck_commits.get(self.last_bottleneck, 0)
-        ):
-            lines.append(
-                f"- {self.last_bottleneck} was diagnosed "
-                f"{self.bottleneck_attempts[self.last_bottleneck]} times with no "
-                "commit: switch to a different category if the code and NCU "
-                "evidence support one."
-            )
+        if self.lessons:
+            lines.append("Failed candidates on this operator (do not repeat):")
+            lines.extend(f"- {lesson}" for lesson in self.lessons[-6:])
         return "\n".join(lines)
 
-    async def _check_early_stop(self, current_code: str, current_e2e: float) -> bool:
-        """Re-profile the newly committed best and ask whether to stop."""
-        try:
-            measurement = await selection.measure_and_route(
-                current_code=current_code,
-                current_e2e=current_e2e,
-                folder=self.folder,
-                driver_path=self.test_code_path,
-                ncu_driver_path=self.ncu_driver_path,
-                gpu_sm=self.gpu_sm,
-                profiler=self.profiler,
-                logger=self.agent_logger,
+    def _excluded_bottlenecks(self, route) -> dict:
+        """Categories that cannot produce a new experiment on this version.
+
+        A category is closed when every entry under it was already tried on
+        the current code, or when it was diagnosed BOTTLENECK_SWITCH_LIMIT
+        times on this code with no commit.
+        """
+        history = self._technique_history()
+        excluded = {}
+        for bottleneck in self.knowledge.bottlenecks_for_route(route):
+            name = bottleneck.name
+            techniques, combinations = selection.menu_entries(
+                self.knowledge,
+                name,
+                self.gpu_sm,
+                exclude=self.tried_on_version,
+                history=history,
             )
+            if not techniques and not combinations:
+                excluded[name] = (
+                    "every strategy under it was already tried on this code "
+                    "version"
+                )
+            elif (
+                self.diagnosed_on_version.get(name, 0)
+                >= selection.BOTTLENECK_SWITCH_LIMIT
+            ):
+                excluded[name] = (
+                    f"diagnosed {self.diagnosed_on_version[name]} times on "
+                    "this code version with no commit"
+                )
+        return excluded
+
+    async def _check_early_stop(
+        self, current_code: str, current_e2e: float, measurement=None
+    ) -> bool:
+        """Ask whether the current kernel is at its practical ceiling.
+
+        A newly committed version is re-profiled (its profile is new); after a
+        step with no commit the step's own measurement already describes the
+        current code and is reused.
+        """
+        try:
+            if measurement is None:
+                measurement = await selection.measure_and_route(
+                    current_code=current_code,
+                    current_e2e=current_e2e,
+                    folder=self.folder,
+                    driver_path=self.test_code_path,
+                    ncu_driver_path=self.ncu_driver_path,
+                    gpu_sm=self.gpu_sm,
+                    profiler=self.profiler,
+                    logger=self.agent_logger,
+                )
             return await selection.should_stop_early(
                 chat=self.chat,
                 measurement=measurement,
@@ -265,6 +340,15 @@ class KernelAgent:
 
             try:
                 measurement = await measure()
+                excluded = self._excluded_bottlenecks(measurement.route)
+                if len(excluded) >= len(
+                    self.knowledge.bottlenecks_for_route(measurement.route)
+                ):
+                    self.agent_logger.info(
+                        "Every applicable strategy was tried on the current "
+                        "version without a commit; stopping."
+                    )
+                    break
                 if (
                     measurement.route == selection.Route.LAUNCHER
                     and selection.bare_launcher(current_code)
@@ -276,6 +360,7 @@ class KernelAgent:
                         "diagnosing the kernel instead."
                     )
                     measurement = await measure(force_kernel=True)
+                    excluded = self._excluded_bottlenecks(measurement.route)
                 diagnosis = await selection.diagnose(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -288,12 +373,14 @@ class KernelAgent:
                     logger=self.agent_logger,
                     model=self.model,
                     history=self._diagnosis_history(),
+                    exclude=excluded,
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
                         "No launcher bottleneck; collecting kernel NCU detail."
                     )
                     measurement = await measure(force_kernel=True)
+                    excluded = self._excluded_bottlenecks(measurement.route)
                     diagnosis = await selection.diagnose(
                         kb=self.knowledge,
                         chat=self.chat,
@@ -306,6 +393,7 @@ class KernelAgent:
                         logger=self.agent_logger,
                         model=self.model,
                         history=self._diagnosis_history(),
+                        exclude=excluded,
                     )
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
@@ -322,6 +410,7 @@ class KernelAgent:
                     previous_technique=self.last_technique or "",
                     gpu_sm=self.gpu_sm,
                     history=self._technique_history(),
+                    exclude=frozenset(self.tried_on_version),
                 )
             except Exception as exc:
                 self.direction_failures += 1
@@ -356,15 +445,37 @@ class KernelAgent:
                     ) from exc
                 continue
 
-            if choice is None:
-                self.agent_logger.info(
-                    "All optimization techniques have been applied; stopping."
-                )
-                break
             self.direction_failures = 0
+            if choice is None:
+                # Nothing new under this category; it is excluded from the
+                # next diagnosis (see _excluded_bottlenecks).
+                self.diagnosed_on_version[diagnosis.bottleneck] = (
+                    selection.BOTTLENECK_SWITCH_LIMIT
+                )
+                self.agent_logger.info(
+                    f"No untried strategy under {diagnosis.bottleneck}; "
+                    "re-diagnosing with that category closed."
+                )
+                artifacts.log_step(
+                    self.folder,
+                    step=self.step_count,
+                    bottleneck=diagnosis.bottleneck,
+                    technique=None,
+                    success=False,
+                    e2e_ms=None,
+                    message=(
+                        f"step {self.step_count}: no untried strategy under "
+                        f"{diagnosis.bottleneck}"
+                    ),
+                )
+                continue
 
             self.last_technique = choice.name
             self.last_bottleneck = diagnosis.bottleneck
+            self.tried_on_version.add(choice.name)
+            self.diagnosed_on_version[diagnosis.bottleneck] = (
+                self.diagnosed_on_version.get(diagnosis.bottleneck, 0) + 1
+            )
             self.technique_attempts[choice.name] = (
                 self.technique_attempts.get(choice.name, 0) + 1
             )
@@ -427,6 +538,10 @@ class KernelAgent:
                 self.technique_fails[choice.name] = (
                     self.technique_fails.get(choice.name, 0) + 1
                 )
+                self.lessons.append(
+                    f"step {self.step_count} {choice.name}: never passed "
+                    f"validation ({report[:200]})"
+                )
                 self.agent_logger.error(
                     f"Step {self.step_count} applying '{choice.name}' failed "
                     f"after {selection.MAX_REPAIR_CALLS} repair attempts: "
@@ -461,6 +576,8 @@ class KernelAgent:
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
                 self.last_commit_step = self.step_count
+                self.tried_on_version.clear()
+                self.diagnosed_on_version.clear()
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,
@@ -494,6 +611,16 @@ class KernelAgent:
                     retry_max=selection.MAX_FIX_ATTEMPTS,
                 )
             else:
+                lesson = (
+                    f"step {self.step_count} {choice.name}: correct but "
+                    f"{speedup:.2f}x (not committed)"
+                )
+                if validation.first_error:
+                    lesson += (
+                        "; its first attempt failed with "
+                        f"{validation.first_error[:200]}"
+                    )
+                self.lessons.append(lesson)
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({validation.e2e_ms:.6f} vs {current_e2e:.6f} ms e2e, "
@@ -515,12 +642,23 @@ class KernelAgent:
                     retry_max=selection.MAX_FIX_ATTEMPTS,
                 )
 
-            if committed and self.step_count >= config.EARLY_STOP_MIN_STEPS:
-                if await self._check_early_stop(current_code, current_e2e):
+            drought = self.step_count - self.last_commit_step
+            if self.step_count >= config.EARLY_STOP_MIN_STEPS and (
+                committed or drought >= config.EARLY_STOP_DROUGHT
+            ):
+                probe = None if committed else measurement
+                if await self._check_early_stop(
+                    current_code, current_e2e, measurement=probe
+                ):
                     break
 
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
         self.agent_logger.info(
             f"Optimization finished. Best result: {best_file} "
             f"({self.initial_e2e:.6f} -> {current_e2e:.6f} ms e2e)"
+            + (
+                " - UNVERIFIED: this operator's verification is vacuous"
+                if self.vacuous
+                else ""
+            )
         )
