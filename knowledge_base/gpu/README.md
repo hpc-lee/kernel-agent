@@ -13,31 +13,25 @@ through this table; when the script supplies them, the supplied values are used.
 RTX file stems use underscores (`rtx_a6000`); the preflight normalizes a reported
 name such as `NVIDIA RTX A6000` to that stem.
 
-Scope: standalone NVIDIA data-center/compute GPUs from Volta onward (V/A/H/B
-series), plus RTX cards with 48 GB or more that are used for training or LLM
-inference: RTX A6000 (48 GB), RTX 6000 Ada (48 GB), and RTX PRO 6000 (96 GB).
-GH200/GB200/GB300-class superchips/superpods are out of scope; so are
-mobile/laptop GPUs, non-RTX GTX parts, GeForce RTX, and RTX cards below 48 GB.
+Scope: only GPUs with at least **48 GB of per-GPU memory**, used for training or
+LLM inference. Data-center coverage: A100/A800 80 GB variants, A40 (48 GB),
+L40/L40S (48 GB), H100/H200/H800/H20, B100/B200/B300. RTX coverage: RTX A6000
+(48 GB), RTX 6000 Ada (48 GB), RTX PRO 6000 (96 GB). Excluded: V100/T4/A30/A10/
+A16/A2/L4 and every RTX card below 48 GB; GH200/GB200/GB300 superchips; mobile/
+laptop GPUs; non-RTX GTX parts.
 
 | GPU | Compute Capability | SMs | Key notes |
 |---|---|---|---|
-| [V100](v100.md) | sm_70 | 80 | 16/32GB HBM2 900GB/s; V100S 1,134GB/s; first Tensor cores; no TF32/BF16/FP8 |
-| [T4](t4.md) | sm_75 | 40 | 16GB GDDR6 320GB/s, 70W; INT8/INT4 inference; no FP8 |
-| [A100](a100.md) | sm_80 | 108 | 40/80GB HBM2e up to 2,039GB/s, 40MB L2 |
-| [A800](a800.md) | sm_80 | 108 | China variant: NVLink 400GB/s, memory unchanged; SXM 400W / PCIe 300W |
-| [A30](a30.md) | sm_80 | 56 | 24GB HBM2 933GB/s, 165W; GA100 cut-down; no FP8 |
+| [A100](a100.md) | sm_80 | 108 | 80GB HBM2e up to 2,039GB/s; 40GB variants reference-only; 40MB L2 |
+| [A800](a800.md) | sm_80 | 108 | 80GB HBM2e 2,039GB/s; 40GB variant reference-only; NVLink 400GB/s |
 | [A40](a40.md) | sm_86 | 84 | 48GB GDDR6 696GB/s, NVLink 112.5GB/s, no FP8 |
-| [A10](a10.md) | sm_86 | 72 | 24GB GDDR6 600GB/s, 150W; A10G variant; no FP8 |
-| [A16](a16.md) | sm_86 | 4x10 | Quad-GPU card: 4x16GB GDDR6 4x200GB/s, 250W; VDI/inference |
-| [A2](a2.md) | sm_86 | 10 | 16GB GDDR6 200GB/s, 40-60W; PCIe Gen4 x8; entry inference |
 | [RTX A6000](rtx_a6000.md) | sm_86 | 84 | 48GB GDDR6 ECC 768GB/s, 300W; NVLink 112.5GB/s |
-| [L4](l4.md) | sm_89 | 58 | 24GB GDDR6 300GB/s, 72W; FP8; low-power inference |
 | [L40](l40.md) | sm_89 | 142 | 48GB GDDR6 864GB/s, 300W; FP8; graphics + compute |
 | [L40S](l40s.md) | sm_89 | 142 | 48GB GDDR6 864GB/s, 350W; FP8; higher clocks than L40 |
 | [RTX 6000 Ada](rtx_6000_ada.md) | sm_89 | 142 | 48GB GDDR6 ECC 960GB/s, 300W; FP8; no NVLink |
 | [H100](h100.md) | sm_90a | 132 SXM / 114 PCIe | 80GB HBM3 3.35TB/s, 50MB L2, TMA/wgmma; NVL 94GB |
 | [H200](h200.md) | sm_90a | 132 | 141GB HBM3e 4.8TB/s, same compute class as H100 |
-| [H800](h800.md) | sm_90a | 132 | China variant: SXM 80GB HBM3 3.35TB/s; NVLink 400GB/s; FP64 cut to 1 TFLOPS |
+| [H800](h800.md) | sm_90a | 132 | China variant: 80GB HBM3 3.35TB/s; NVLink 400GB/s; FP64 cut |
 | [H20](h20.md) | sm_90a | 78 (reported) | China variant: 96GB HBM3 4.0TB/s, 400W; compute cut; verify at runtime |
 | [B100](b100.md) | sm_100a | not disclosed | 192GB HBM3e 8TB/s, 700W, tcgen05 |
 | [B200](b200.md) | sm_100a | 148 (third-party) | 192GB HBM3e 8TB/s, 1000W, tcgen05 |
@@ -45,25 +39,26 @@ mobile/laptop GPUs, non-RTX GTX parts, GeForce RTX, and RTX cards below 48 GB.
 | [RTX PRO 6000](rtx_pro_6000.md) | sm_120 | 188 | 96GB GDDR7 ECC 1,792GB/s, 600W; FP4/FP8; MIG; no NVLink |
 
 Notes:
-- Data-center coverage (standalone cards, Volta onward): V100, T4, A100, A800,
-  A30, A40, A10, A16, A2, L4, L40, L40S, H100, H200, H800, H20, B100, B200,
-  B300. GH200/GB200/GB300 superchips and superpods are intentionally excluded.
-- V100 covers SXM2, PCIe, and V100S PCIe variants. H100 covers SXM5, NVL, and
-  PCIe. A10 covers the AWS A10G variant. A16 is a single card with four GA107
-  devices (four CUDA devices); A2 is the entry-level inference part.
-- RTX selection rule: only cards with 48 GB or more are in scope. GeForce RTX
-  and RTX cards below 48 GB are intentionally excluded.
-- Professional RTX A6000 / RTX 6000 Ada / RTX PRO 6000 have ECC. The A6000 has
-  2-way NVLink (112.5 GB/s); the RTX 6000 Ada and RTX PRO 6000 have no NVLink.
-  RTX PRO 6000 supports MIG.
+- The 48 GB rule is **per-GPU memory**. A16 is excluded despite 64 GB total
+  because each of its four devices has only 16 GB. V100 (max 32 GB), T4 (16 GB),
+  A30/A10 (24 GB), A2 (16 GB), and L4 (24 GB) were removed.
+- A100/A800 documents keep the 40 GB variants for reference only; only the 80 GB
+  variants meet the 48 GB target. The performance tables are common to the 80 GB
+  and 40 GB SKUs.
+- Data-center target set: A100/A800 80 GB, A40, L40, L40S, H100, H200, H800,
+  H20, B100, B200, B300. GH200/GB200/GB300 superchips and superpods are excluded.
+- H100 covers SXM5, NVL, and PCIe; H200 covers NVL; B300 covers HGX B300 NVL8 /
+  GB300 variants.
+- RTX selection: only 48 GB+ professional cards. RTX A6000 and RTX 6000 Ada have
+  no MIG; the A6000 has 2-way NVLink (112.5 GB/s); RTX 6000 Ada and RTX PRO 6000
+  have no NVLink; RTX PRO 6000 supports MIG.
 - B100/B200 SM counts are not published by NVIDIA; 148 for B200 is a third-party
   consensus (2 dies x 74). Query `cudaDeviceProp.multiProcessorCount` at runtime.
 - H20 and B300 SM counts are reported/third-party values; NVIDIA has not published
   full official specifications for those variants. Verify at runtime.
 - B300 is compute capability 10.3 (`sm_103a`); B200 is 10.0 (`sm_100a`).
   `sm_100` SASS runs on `sm_103` via minor-version forward compatibility, not the
-  reverse. RTX PRO 6000 is compute capability 12.0 (`sm_120`), distinct from
-  the data-center parts.
+  reverse. RTX PRO 6000 is compute capability 12.0 (`sm_120`).
 - B200 bandwidth: NVIDIA HGX/DGX documents quote 8 TB/s; the Blackwell Technical
   Brief Table 3 lists 7.7 TB/s for the same 192 GB HBM3e part.
 - Official sources archived in /data/lihl/cuda_docs/whitepapers/ (A100/A40/H100/H200
