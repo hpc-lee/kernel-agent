@@ -129,8 +129,8 @@
 
 **硬件的 Compute Capability 和编译 target 是两件事。** H100 的硬件是 9.0；
 `sm_90` 是 baseline target，`sm_90a` 是架构特定 target（wgmma/setmaxnreg/
-DSMEM），不是不同的 GPU。脚本里的 `GPU_SM` 是编译 target，不是硬件
-capability。
+DSMEM），不是不同的 GPU。预检解析出的 `GPU_SM` 是编译 target，不是硬件
+capability；脚本不再直接提供 `GPU_SM`。
 
 | GPU_MODEL | 硬件 Compute Capability | 允许的 GPU_SM（compile target） |
 |---|---|---|
@@ -142,8 +142,9 @@ capability。
 | l40, l40s, rtx_6000_ada | 8.9 | sm_89 |
 | rtx_pro_6000 | 12.0 | sm_120 |
 
-脚本里的 `GPU_SM` 必须等于表中 target；预检比较实际 `compute_cap`（例如 9.0）
-与 `GPU_SM` 的数值基准（`sm_90a` → 9.0），并检查 nvcc 支持该 target。
+预检从型号表自动取 `GPU_SM`，脚本不再直接提供；预检比较实际 `compute_cap`
+（例如 9.0）与 `GPU_SM` 的数值基准（`sm_90a` → 9.0），并检查 nvcc 支持该
+target。
 凡是支持 `a` target 的架构统一用 `a` 版本：Hopper 用 `sm_90a`（覆盖
 baseline `sm_90`，并开放 wgmma/setmaxnreg/DSMEM），B100/B200 用 `sm_100a`
 （覆盖 baseline `sm_100`，并开放 tcgen05/TMEM），B300 用 `sm_103a`
@@ -190,7 +191,8 @@ datasheet 来源，预检只校验 nvcc 支持与实际 `compute_cap`；target �
 
 公司 H100 报成 H800 时：
 
-- 脚本只写 `GPU_MODEL=h100`；形态和 SM 自动解析；
+- 脚本只写 `GPU_MODEL=h100`；形态和 SM 自动解析；H100/H800 都是 `sm_90a`，
+  所以覆盖型号只影响注入的硬件文档，不影响 SM；
 - 设备名是 H800 SXM 时，形态自动为 sxm，SM 自动为 sm_90a；
 - 预检不比较型号名，只校验实际 compute capability = 9.0（与 `sm_90a` 一致）；
 - 日志打印：

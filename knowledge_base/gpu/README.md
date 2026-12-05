@@ -7,8 +7,8 @@ injects it into prompts.
 The file stem is `<GPU_MODEL>_<GPU_FORM_FACTOR>` (for example `a100_sxm` and
 `a100_pcie`). **Compute Capability** is the hardware capability reported by the
 device (for example `9.0`). **Compile targets** are the `nvcc -arch` values that
-are valid for that hardware; `GPU_SM` in the runner script is the chosen compile
-target, not the hardware capability.
+are valid for that hardware; the `GPU_SM` resolved by the preflight is the chosen
+compile target, not the hardware capability.
 
 Scope: only GPUs with at least **48 GB of per-GPU memory**, used for training or
 LLM inference. Both SXM and PCIe variants are retained for cards that have them;
@@ -55,10 +55,12 @@ Notes:
   (covers baseline sm_100 and adds tcgen05/TMEM). B300 uses `sm_103a` by the
   a-variant policy, but its compute capability is not stated in the official
   datasheet; verify the target with the installed CUDA toolchain.
-- `GPU_SM` in the runner script is the chosen compile target. The preflight
+- `GPU_SM` resolved by the preflight is the chosen compile target. The runner
+  script does not set it; the preflight maps the model to the a-variant target,
   compares the device-reported `compute_cap` (for example `9.0`) with the numeric
-  base of `GPU_SM` (for example `sm_90a` -> 9.0) and checks that nvcc supports
-  the exact target.
+  base of `GPU_SM` (for example `sm_90a` -> 9.0), and checks that nvcc supports
+  the exact target. H100 and H800 both resolve to `sm_90a`; the optional
+  `GPU_MODEL=h100` override changes the hardware document, not the SM.
 - The 48 GB rule is **per-GPU memory**. A16 is excluded despite 64 GB total
   because each of its four devices has only 16 GB. V100 (max 32 GB), T4 (16 GB),
   A30/A10 (24 GB), A2 (16 GB), and L4 (24 GB) were removed.
