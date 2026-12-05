@@ -131,10 +131,10 @@ def _is_truncated(finish_reason: str | None) -> bool:
     return (finish_reason or "").lower() in _TRUNCATED_FINISH_REASONS
 
 
-def _finish_label(finish_reason: str | None) -> str:
+def _finish_label(finish_reason: str | None) -> str | None:
     """Human-readable finish state for the trace log."""
     if not finish_reason:
-        return "unknown"
+        return None
     return _FINISH_LABELS.get(finish_reason.lower(), finish_reason)
 
 
@@ -368,11 +368,7 @@ class OpenAIChatModel:
             "call": call_id,
             "attempt": attempt,
             "model": self.model,
-            "finish": (
-                _finish_label(finish_reason)
-                if response_obj is not None
-                else None
-            ),
+            "finish": _finish_label(finish_reason),
             "truncation": _truncation_type(finish_reason, response or ""),
             "prompt_tokens": stats["prompt_tokens"],
             "reasoning_tokens": stats["reasoning_tokens"],
