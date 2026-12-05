@@ -183,7 +183,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                     "call",
                     "attempt",
                     "model",
-                    "finish_reason",
+                    "finish",
                     "truncation",
                     "prompt_tokens",
                     "reasoning_tokens",
@@ -198,7 +198,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["prompt_tokens"], 11)
             self.assertEqual(record["reasoning_tokens"], 2)
             self.assertEqual(record["answer_tokens"], 3)
-            self.assertEqual(record["finish_reason"], "stop")
+            self.assertEqual(record["finish"], "completed")
             self.assertIsNone(record["truncation"])
             self.assertIsNotNone(record["elapsed_s"])
             self.assertGreaterEqual(record["elapsed_s"], 0)
@@ -226,6 +226,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["call"], "step2_repair_3")
             self.assertEqual(record["attempt"], 3)
             self.assertEqual(record["error"], "boom")
+            self.assertIsNone(record["finish"])
             self.assertEqual(record["prompt_tokens"], 2)
             self.assertEqual(record["reasoning_tokens"], 0)
             self.assertEqual(record["answer_tokens"], 0)
@@ -270,9 +271,9 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 [call["call"] for call in calls],
                 ["step1_generate", "step1_generate_continue1"],
             )
-            self.assertEqual(calls[0]["finish_reason"], "length")
+            self.assertEqual(calls[0]["finish"], "max_tokens")
             self.assertEqual(calls[0]["truncation"], "reasoning")
-            self.assertEqual(calls[1]["finish_reason"], "stop")
+            self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 
     async def test_answer_truncation_continues_with_partial_answer(self):
@@ -302,7 +303,9 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 .read_text(encoding="utf-8")
                 .splitlines()
             ]
+            self.assertEqual(calls[0]["finish"], "max_tokens")
             self.assertEqual(calls[0]["truncation"], "answer")
+            self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 
     async def test_returns_empty_after_max_truncations(self):
@@ -338,7 +341,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(len(calls), attempts)
             self.assertTrue(
-                all(call["finish_reason"] == "length" for call in calls)
+                all(call["finish"] == "max_tokens" for call in calls)
             )
             self.assertTrue(
                 all(call["truncation"] == "reasoning" for call in calls)
