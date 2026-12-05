@@ -1,10 +1,12 @@
 import os
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from src.agents.knowledge import KnowledgeBase
 from src.agents.prompts import (
     POLICIES,
+    _short_strategy_excerpt,
     build_bottleneck_prompt,
     build_generation_prompt,
     build_launcher_prompt,
@@ -67,6 +69,20 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("KERNEL_OPTIMAL", prompt.text)
         self.assertIn("TARGET_KERNEL", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
+
+    def test_short_strategy_excerpt_keeps_full_applicable(self):
+        applicable = "\n".join(
+            f"- condition {i}: " + "x" * 100 for i in range(10)
+        )
+        doc = SimpleNamespace(
+            sections={
+                "Overview": "- Target architecture: all",
+                "Applicable Scenarios": applicable,
+            }
+        )
+        text = _short_strategy_excerpt(doc)
+        self.assertIn(applicable, text)
+        self.assertNotIn("...", text)
 
     def test_bottleneck_target_selection_for_two_profiles(self):
         prompt = build_bottleneck_prompt(

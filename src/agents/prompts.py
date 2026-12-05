@@ -156,8 +156,8 @@ def render_risk_line(risk) -> str:
     )
 
 
-def _short_strategy_excerpt(doc, max_chars: int = 600) -> str:
-    """Short applicability summary for the selection stage."""
+def _short_strategy_excerpt(doc) -> str:
+    """Selection-stage summary: Overview + full Applicable Scenarios."""
     if doc is None:
         return ""
     parts = []
@@ -167,12 +167,7 @@ def _short_strategy_excerpt(doc, max_chars: int = 600) -> str:
         parts.append(overview)
     if applicable:
         parts.append("Applicable Scenarios:\n" + applicable)
-    text = "\n".join(parts).strip()
-    if not text:
-        text = (doc.selection_excerpt or "").strip()
-    if len(text) > max_chars:
-        text = text[:max_chars].rstrip() + "\n..."
-    return text
+    return "\n".join(parts).strip()
 
 
 def render_strategy_menu(
