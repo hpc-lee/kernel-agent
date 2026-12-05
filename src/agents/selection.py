@@ -97,7 +97,6 @@ class TechniqueChoice:
     name: str
     kind: str
     reason: str
-    selection_excerpt: str
     generation_excerpt: str
 
 
@@ -465,17 +464,11 @@ async def choose_technique(
         seen.add(technique.name)
         techniques.append(technique)
 
-    relevant = {technique.name for technique in info.techniques}
-    combinations = (
-        [
-            combination
-            for combination in kb.all_combinations()
-            if (relevant & set(combination.members))
-            and combination.name != previous_technique
-        ]
-        if diagnosis.route == Route.KERNEL
-        else []
-    )
+    combinations = [
+        combination
+        for combination in kb.combinations_for(info.name)
+        if combination.name != previous_technique
+    ]
     if not techniques and not combinations:
         return None
 
@@ -490,7 +483,6 @@ async def choose_technique(
         evidence=measurement.evidence,
         target_kernel=diagnosis.target_kernel or "",
         previous_technique=previous_technique,
-        include_combinations=(diagnosis.route == Route.KERNEL),
     )
 
     try:
@@ -538,7 +530,6 @@ async def choose_technique(
             name=matched,
             kind="single",
             reason=reason,
-            selection_excerpt=doc.selection_excerpt if doc else description,
             generation_excerpt=(
                 doc.generation_excerpt if doc else description
             ),
@@ -553,9 +544,6 @@ async def choose_technique(
             name=combination_name,
             kind="combination",
             reason=reason,
-            selection_excerpt=(
-                doc.selection_excerpt if doc else ""
-            ),
             generation_excerpt=(
                 doc.generation_excerpt if doc else ""
             ),
@@ -572,9 +560,6 @@ async def choose_technique(
             name=first.name,
             kind="single",
             reason=reason,
-            selection_excerpt=(
-                doc.selection_excerpt if doc else first.description
-            ),
             generation_excerpt=(
                 doc.generation_excerpt if doc else first.description
             ),
@@ -585,7 +570,6 @@ async def choose_technique(
         name=first_combination.name,
         kind="combination",
         reason=reason,
-        selection_excerpt=doc.selection_excerpt if doc else "",
         generation_excerpt=doc.generation_excerpt if doc else "",
     )
 

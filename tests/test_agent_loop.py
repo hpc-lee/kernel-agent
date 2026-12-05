@@ -59,7 +59,6 @@ def choice():
         name="algorithmic_changes",
         kind="single",
         reason="cheaper",
-        selection_excerpt="selection",
         generation_excerpt="generation",
     )
 

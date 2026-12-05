@@ -13,11 +13,8 @@ from typing import Literal
 
 from .knowledge import (
     Bottleneck,
-    CombinationDoc,
     KnowledgeBase,
     Route,
-    StrategyDoc,
-    SynergyRow,
 )
 
 __all__ = [
@@ -173,10 +170,28 @@ def _short_strategy_excerpt(doc) -> str:
     return "\n".join(parts).strip()
 
 
+def _short_combination_excerpt(doc) -> str:
+    """Selection-stage summary: Overview without its members line, plus scenarios."""
+    if doc is None:
+        return ""
+    overview_lines = [
+        line
+        for line in (doc.sections.get("Overview") or "").splitlines()
+        if "members (in application order)" not in line.lower()
+    ]
+    overview = "\n".join(overview_lines).strip()
+    applicable = (doc.sections.get("Applicable Scenarios") or "").strip()
+    parts = []
+    if overview:
+        parts.append(overview)
+    if applicable:
+        parts.append("Applicable Scenarios:\n" + applicable)
+    return "\n".join(parts).strip()
+
+
 def render_strategy_menu(
     kb: KnowledgeBase,
     bottleneck: str,
-    combinations: tuple[CombinationDoc, ...] = (),
     exclude: str = "",
 ) -> str:
     lines = []
@@ -196,14 +211,6 @@ def render_strategy_menu(
         if short:
             lines.append("    Applicability:")
             lines.append(_indent(short))
-    for combination in combinations:
-        lines.append(
-            f"  - {combination.name}: "
-            f"{' -> '.join(combination.members)}"
-        )
-        risk_line = render_risk_line(combination.risk)
-        if risk_line:
-            lines.append(risk_line)
     return "\n".join(lines)
 
 
@@ -212,15 +219,11 @@ def render_combination_menu(
     bottleneck: str | None = None,
     exclude: str = "",
 ) -> str:
-    combinations = kb.all_combinations()
-    if bottleneck:
-        info = kb.bottleneck(bottleneck)
-        relevant = {technique.name for technique in info.techniques}
-        combinations = [
-            combination
-            for combination in combinations
-            if relevant & set(combination.members)
-        ]
+    combinations = (
+        kb.combinations_for(bottleneck)
+        if bottleneck
+        else kb.all_combinations()
+    )
     combinations = [
         combination
         for combination in combinations
@@ -235,6 +238,10 @@ def render_combination_menu(
         risk_line = render_risk_line(combination.risk)
         if risk_line:
             lines.append(risk_line)
+        short = _short_combination_excerpt(combination)
+        if short:
+            lines.append("    Applicability:")
+            lines.append(_indent(short))
     return "\n".join(lines)
 
 
@@ -823,21 +830,15 @@ def build_technique_prompt(
     evidence: str = "",
     target_kernel: str = "",
     previous_technique: str = "",
-    include_combinations: bool = True,
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
     info = kb.bottleneck(bottleneck)
     is_kernel = info.route == Route.KERNEL
-    combinations = kb.all_combinations() if include_combinations else []
     strategy_text = render_strategy_menu(
         kb, bottleneck, exclude=previous_technique
     )
-    combination_text = (
-        render_combination_menu(
-            kb, bottleneck=bottleneck, exclude=previous_technique
-        )
-        if combinations
-        else ""
+    combination_text = render_combination_menu(
+        kb, bottleneck=bottleneck, exclude=previous_technique
     )
     sections = [
         _section(

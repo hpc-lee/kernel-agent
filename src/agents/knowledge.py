@@ -53,7 +53,8 @@ COMBINATION_SECTIONS = (
     "Code Example",
     "References",
 )
-IMPLEMENTATION_STARTS = {
+GENERATION_STARTS = {
+    "principle",
     "implementation notes",
     "code example",
     "skeleton code",
@@ -112,10 +113,7 @@ class Bottleneck:
 class StrategyDoc:
     name: str
     sections: dict[str, str]
-    selection_excerpt: str
     generation_excerpt: str
-    risk: Optional[RiskProfile]
-    synergy: tuple[SynergyRow, ...]
 
 
 @dataclass(frozen=True)
@@ -123,7 +121,6 @@ class CombinationDoc:
     name: str
     sections: dict[str, str]
     members: tuple[str, ...]
-    selection_excerpt: str
     generation_excerpt: str
     risk: Optional[RiskProfile]
 
@@ -134,7 +131,6 @@ class BindRule:
     threshold: str
     verdict: str
     recall: str
-    evidence: str
 
 
 def _table_rows(text: str) -> list[list[str]]:
@@ -170,14 +166,16 @@ def _cheat_ids(value) -> list[str]:
     return [str(part).strip() for part in parts if str(part).strip()]
 
 
-def _split_document(text: str) -> tuple[str, str]:
-    """Split selection (before implementation) from generation (from it on)."""
+def _generation_excerpt(text: str) -> str:
+    """Return the document from its first generation section onward."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         match = re.match(r"^##\s+(.+?)\s*$", line)
-        if match and match.group(1).strip().lower() in IMPLEMENTATION_STARTS:
-            return "\n".join(lines[:i]).strip(), "\n".join(lines[i:]).strip()
-    raise KnowledgeError("document has no implementation/code-example section")
+        if match and match.group(1).strip().lower() in GENERATION_STARTS:
+            excerpt = "\n".join(lines[i:]).strip()
+            if excerpt:
+                return excerpt
+    raise KnowledgeError("document has no generation section")
 
 
 class KnowledgeBase:
@@ -193,8 +191,6 @@ class KnowledgeBase:
         self._strategy_risks: dict[str, RiskProfile] = {}
         self._combination_risks: dict[str, RiskProfile] = {}
         self._bind_rules: list[BindRule] = []
-        self._type_priors = ""
-        self._type_prior_count = 0
         self._constraints: dict[str, dict] = {}
         self._cheat_by_strategy: dict[str, list[str]] = {}
         self._pitfalls: list[dict] = []
@@ -274,21 +270,12 @@ class KnowledgeBase:
                     f"{path.name}: expected sections {STRATEGY_SECTIONS}, "
                     f"got {tuple(sections)}"
                 )
-            selection, generation = _split_document(text)
-            if not selection or not generation:
-                raise KnowledgeError(f"{path.name}: empty selection/generation excerpt")
+            generation = _generation_excerpt(text)
             name = path.stem
-            risk = self._strategy_risks.get(name)
-            synergy = tuple(
-                row for row in self._synergy if row.technique == name
-            )
             docs[name] = StrategyDoc(
                 name=name,
                 sections=sections,
-                selection_excerpt=selection,
                 generation_excerpt=generation,
-                risk=risk,
-                synergy=synergy,
             )
         self._strategy_docs = docs
 
@@ -315,13 +302,12 @@ class KnowledgeBase:
             )
             if not members:
                 raise KnowledgeError(f"{path.name}: empty members list")
-            selection, generation = _split_document(text)
+            generation = _generation_excerpt(text)
             name = path.stem
             combinations[name] = CombinationDoc(
                 name=name,
                 sections=sections,
                 members=members,
-                selection_excerpt=selection,
                 generation_excerpt=generation,
                 risk=self._combination_risks.get(name),
             )
@@ -389,20 +375,7 @@ class KnowledgeBase:
                 raise KnowledgeError(f"malformed BIND row: {cells}")
             if cells[0].lower() == "rule":
                 continue
-            self._bind_rules.append(BindRule(*cells[:5]))
-
-        type_match = re.search(
-            r"^## 3\. .*?(?=^## |\Z)", bottleneck_text, re.M | re.S
-        )
-        if not type_match:
-            raise KnowledgeError("operator-type section (## 3.) not found")
-        lines = [
-            line.strip().replace("**", "")
-            for line in type_match.group(0).splitlines()
-            if line.strip().startswith("- ")
-        ]
-        self._type_priors = "\n".join(lines)
-        self._type_prior_count = len(lines)
+            self._bind_rules.append(BindRule(*cells[:4]))
 
     @staticmethod
     def _parse_risk_section(text, pattern, header_label):
@@ -509,7 +482,6 @@ class KnowledgeBase:
             "strategy_risks": len(self._strategy_risks),
             "combination_risks": len(self._combination_risks),
             "bind_rules": len(self._bind_rules),
-            "type_priors": self._type_prior_count,
             "constraints": len(self._constraints),
             "cheat_mappings": len(self._cheat_by_strategy),
             "pitfalls": len(self._pitfalls),
@@ -524,7 +496,6 @@ class KnowledgeBase:
             "strategy_risks": 85,
             "combination_risks": 21,
             "bind_rules": 3,
-            "type_priors": 6,
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
@@ -569,6 +540,30 @@ class KnowledgeBase:
     def all_combinations(self) -> list[CombinationDoc]:
         return list(self._combinations.values())
 
+    def combinations_for(self, bottleneck: str) -> list[CombinationDoc]:
+        """Combinations relevant to a diagnosed bottleneck.
+
+        Kernel bottlenecks match on any shared technique. Launcher recipes
+        must be fully launcher-side; a GEMM recipe that merely shares one
+        technique must not appear in a host-overhead menu.
+        """
+        info = self.bottleneck(bottleneck)
+        relevant = {technique.name for technique in info.techniques}
+        launcher_names = {
+            technique.name
+            for launcher in self.bottlenecks_for_route(Route.LAUNCHER)
+            for technique in launcher.techniques
+        }
+        matches = []
+        for combination in self._combinations.values():
+            members = set(combination.members)
+            if not (relevant & members):
+                continue
+            if info.route == Route.LAUNCHER and not members <= launcher_names:
+                continue
+            matches.append(combination)
+        return matches
+
     def synergy_for(self, bottleneck: str) -> list[SynergyRow]:
         rows = [row for row in self._synergy if row.bottleneck == bottleneck]
         return sorted(rows, key=lambda row: row.adjx_value, reverse=True)
@@ -582,12 +577,6 @@ class KnowledgeBase:
     def bind_rules(self) -> list[BindRule]:
         return list(self._bind_rules)
 
-    def type_priors(self) -> str:
-        return self._type_priors
-
-    def technique_names(self) -> set[str]:
-        return set(self._strategy_docs)
-
     # ------------------------------------------------------------------
     # Matchers
     # ------------------------------------------------------------------
@@ -597,13 +586,13 @@ class KnowledgeBase:
         if not requested:
             return ""
         key = requested.lower()
+        combo_name = self._combination_lookup.get(key)
         ids = self._cheat_by_strategy.get(key)
         inherited = False
         members: tuple[str, ...] = ()
         canonical = requested
 
         if not ids:
-            combo_name = self._combination_lookup.get(key)
             if combo_name is None:
                 return ""
             combo = self._combinations[combo_name]
@@ -618,6 +607,8 @@ class KnowledgeBase:
             ids = sorted(collected, key=lambda cid: int(cid[1:]))
             if not ids:
                 return ""
+        elif combo_name is not None:
+            canonical = self._combinations[combo_name].name
 
         if inherited:
             header = (
@@ -627,6 +618,14 @@ class KnowledgeBase:
                 f"({', '.join(members)}); they were not separately audited as "
                 "a combination. The label is camouflage, not causation — do "
                 "NOT copy these shortcuts."
+            )
+        elif combo_name is not None:
+            header = (
+                f"ANTI-CHEAT — COMBINATION `{canonical}` (company audit "
+                f"history):\nConfirmed shortcuts under this label used "
+                f"{', '.join(ids)}. The label is camouflage, not causation; "
+                "the combination itself stays available, but do NOT copy these "
+                "shortcuts."
             )
         else:
             header = (

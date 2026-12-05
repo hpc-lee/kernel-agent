@@ -547,7 +547,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             diagnosis=diagnosis(),
             measurement=measurement(),
             choice=TechniqueChoice(
-                "algorithmic_changes", "single", "", "", "do it"
+                "algorithmic_changes", "single", "", "do it"
             ),
             code="old",
             driver_code="driver",
@@ -568,7 +568,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             diagnosis=diagnosis(),
             measurement=measurement(),
             choice=TechniqueChoice(
-                "algorithmic_changes", "single", "", "", "do it"
+                "algorithmic_changes", "single", "", "do it"
             ),
             code="old",
             driver_code="driver",

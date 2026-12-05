@@ -25,7 +25,6 @@ class KnowledgeLoadTests(unittest.TestCase):
             "strategy_risks": 85,
             "combination_risks": 21,
             "bind_rules": 3,
-            "type_priors": 6,
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
@@ -36,8 +35,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         doc = self.kb.strategy_doc("access_pattern_swizzling")
         self.assertIsNotNone(doc)
         self.assertEqual(tuple(doc.sections), STRATEGY_SECTIONS)
-        self.assertTrue(doc.selection_excerpt)
-        self.assertTrue(doc.generation_excerpt)
+        self.assertTrue(doc.generation_excerpt.startswith("## Principle"))
         self.assertIn("Implementation Notes", doc.generation_excerpt)
 
     def test_combination_document_shape(self):
@@ -45,7 +43,8 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIsNotNone(combo)
         self.assertEqual(tuple(combo.sections), COMBINATION_SECTIONS)
         self.assertIn("cp_async_pipelining", combo.members)
-        self.assertTrue(combo.generation_excerpt)
+        self.assertTrue(combo.generation_excerpt.startswith("## Principle"))
+        self.assertIn("Code Example", combo.generation_excerpt)
 
     def test_routes_and_diagnosis(self):
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
@@ -63,7 +62,18 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIsNotNone(self.kb.risk("algorithmic_changes"))
         self.assertTrue(self.kb.synergy_for("compute_throughput_saturated"))
         self.assertEqual(len(self.kb.bind_rules()), 3)
-        self.assertTrue(self.kb.type_priors())
+
+    def test_launcher_combinations_are_reachable(self):
+        api = {c.name for c in self.kb.combinations_for("api_overhead_dominant")}
+        transfer = {
+            c.name
+            for c in self.kb.combinations_for("transfer_bandwidth_limited")
+        }
+        self.assertIn("api_overhead_stack", api)
+        self.assertIn("pcie_transfer_pipeline", api)
+        self.assertIn("pcie_transfer_pipeline", transfer)
+        self.assertNotIn("api_overhead_stack", transfer)
+        self.assertNotIn("gemm_softmax_fusion", api)
 
 
 class MatcherTests(unittest.TestCase):
@@ -85,6 +95,13 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("C1.", text)
         self.assertIn("C2.", text)
         self.assertIn("C9.", text)
+
+    def test_direct_combination_cheat_is_labelled_combination(self):
+        text = self.kb.match_cheating("api_overhead_stack")
+        self.assertTrue(
+            text.startswith("ANTI-CHEAT — COMBINATION `api_overhead_stack`")
+        )
+        self.assertIn("C1.", text)
 
     def test_unknown_strategy_cheat_is_empty(self):
         self.assertEqual(self.kb.match_cheating("not_a_strategy"), "")

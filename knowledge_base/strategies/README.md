@@ -3,9 +3,11 @@
 Each file corresponds to one optimization technique in `optimization_database.json`.
 The filename MUST match the technique name exactly (`<technique>.md`).
 
-When `select_optimization` picks a strategy, the selection excerpt is injected into
-the selection prompt and the implementation excerpt into the generation prompt. If
-the file is missing, the short description from the knowledge base is used as fallback.
+The strategy selection menu uses each document's Overview and Applicable
+Scenarios. When a strategy is picked, generation receives the document from
+`## Principle` onward (Principle, Implementation Notes, Code Example, Caveats,
+Runtime Pitfalls, References). If the file is missing, the short description
+from the knowledge base is used as fallback.
 
 Total: 102 strategy documents, matching the 102 techniques
 in the company 19-bottleneck set. A technique shared by several bottlenecks appears

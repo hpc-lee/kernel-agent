@@ -228,7 +228,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Do NOT select it again", prompt.text)
         self.assertNotIn("  - algorithmic_changes:", prompt.text)
 
-    def test_launcher_technique_omits_kernel_position_stats(self):
+    def test_launcher_technique_has_combinations_but_no_kernel_stats(self):
         prompt = build_technique_prompt(
             self.kb,
             bottleneck="api_overhead_dominant",
@@ -237,14 +237,15 @@ class PromptBoundaryTests(unittest.TestCase):
             driver_code=DRIVER,
             gpu_info=GPU,
             evidence=EVIDENCE,
-            include_combinations=False,
         )
         names = self.names(prompt)
         self.assertIn("AVAILABLE OPTIMIZATIONS", names)
         self.assertIn("Route: launcher", prompt.text)
         self.assertNotIn("MEASURED SYNERGY", names)
         self.assertNotIn("POSITION GUIDANCE", names)
-        self.assertNotIn("COMBINED OPTIMIZATIONS", names)
+        self.assertIn("COMBINED OPTIMIZATIONS", names)
+        self.assertIn("api_overhead_stack", prompt.text)
+        self.assertNotIn("gemm_softmax_fusion", prompt.text)
         self.assertIn("You MUST select exactly ONE", prompt.text)
 
     def test_generation_injects_only_matched_cheating(self):
