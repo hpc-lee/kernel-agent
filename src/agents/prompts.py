@@ -1160,35 +1160,59 @@ def build_repair_prompt(
     return _make_prompt("repair", sections)
 
 
+def _clip_text(text: str, max_chars: int = 12000) -> str:
+    text = (text or "").strip()
+    if len(text) <= max_chars:
+        return text
+    marker = "\n... (truncated) ...\n"
+    keep = max_chars - len(marker)
+    head = keep * 2 // 3
+    tail = keep - head
+    return text[:head] + marker + text[-tail:]
+
+
 def build_reformat_prompt(
     *,
     code: str,
-    reason: str = "missing_code_block",
+    previous_response: str = "",
+    technique_name: str = "",
+    target_kernel: str = "",
+    driver_code: str = "",
 ) -> Prompt:
-    """Ask for a complete code block again; this is not a repair attempt."""
-    if reason == "truncated":
-        intro = (
-            "RESPONSE FORMAT RETRY: Your previous reply was CUT OFF by the "
-            "output-length limit before it finished. Nothing was compiled or "
-            "validated — there is NO new error to fix. Regenerate the "
-            "COMPLETE kernel code from the current kernel below. Keep your "
-            "reasoning short so the full code fits."
-        )
-    else:
-        intro = (
-            "RESPONSE FORMAT RETRY: Your previous reply did not contain the "
-            "kernel code in a ```cuda code block. Nothing was compiled or "
-            "validated — there is NO new error to fix. Regenerate the "
-            "COMPLETE kernel code from the current kernel below."
-        )
+    """Ask for one complete code block; this is not a repair attempt."""
+    intro = (
+        "RESPONSE FORMAT RETRY: Your previous reply did not contain one "
+        "complete ```cuda code block. Nothing was compiled or validated; "
+        "there is no new error to fix. Preserve the optimization you already "
+        "applied."
+    )
     sections = [
         _section("ROLE", intro),
+        _section(
+            "PREVIOUS RESPONSE",
+            _clip_text(previous_response) if previous_response else "",
+        ),
+        _section(
+            "TECHNIQUE",
+            f"Technique: {technique_name}" if technique_name else "",
+        ),
+        _section(
+            "TARGET KERNEL",
+            target_kernel,
+        ),
+        _section(
+            "HARNESS CONTRACT",
+            _harness_contract_text(driver_code) if driver_code else "",
+        ),
         _section("CURRENT KERNEL", _kernel_text(code)),
         _section(
             "RESPONSE FORMAT",
-            "Respond with ONLY the COMPLETE kernel code in one ```cuda code "
-            "block — nothing else, no explanations. The kernel entry signature "
-            "must match the test harness byte-for-byte.",
+            "Return the COMPLETE kernel code in exactly one ```cuda code "
+            "block — nothing else, no explanations. Use the previous response "
+            "as the intended code when possible; do not discard the "
+            "optimization you already applied. Keep the "
+            "launch_gpu_implementation signature byte-for-byte identical to "
+            "the harness contract.",
         ),
     ]
     return _make_prompt("reformat", sections)

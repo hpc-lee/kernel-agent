@@ -10,6 +10,7 @@ from src.agents.prompts import (
     build_bottleneck_prompt,
     build_generation_prompt,
     build_launcher_prompt,
+    build_reformat_prompt,
     build_repair_prompt,
     build_technique_prompt,
     extract_harness_contract,
@@ -294,6 +295,25 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertIn("launcher / host-side call path", launcher_prompt.text)
         self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
+
+    def test_reformat_preserves_previous_attempt_and_context(self):
+        prompt = build_reformat_prompt(
+            code=CODE,
+            previous_response="intended code without a fence",
+            technique_name="vectorized_memory_access",
+            target_kernel="k2",
+            driver_code=DRIVER_RICH,
+        )
+        names = self.names(prompt)
+        self.assertIn("PREVIOUS RESPONSE", names)
+        self.assertIn("TECHNIQUE", names)
+        self.assertIn("TARGET KERNEL", names)
+        self.assertIn("HARNESS CONTRACT", names)
+        self.assertIn("CURRENT KERNEL", names)
+        self.assertIn("intended code without a fence", prompt.text)
+        self.assertIn("Preserve the optimization", prompt.text)
+        self.assertIn("kFloat16", prompt.text)
+        self.assertIn("byte-for-byte", prompt.text)
 
     def test_repair_modification_scope_and_gpu_trim(self):
         gpu_doc = (

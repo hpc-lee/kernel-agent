@@ -593,7 +593,13 @@ async def generate(
         logger.warning(
             "Generation response had no code block; sending one format retry"
         )
-    reformat = build_reformat_prompt(code=code)
+    reformat = build_reformat_prompt(
+        code=code,
+        previous_response=text,
+        technique_name=choice.name,
+        target_kernel=diagnosis.target_kernel or "",
+        driver_code=driver_code,
+    )
     text = await chat.complete(reformat.text, step=step, purpose="reformat")
     try:
         return parse_code_fence(text)
