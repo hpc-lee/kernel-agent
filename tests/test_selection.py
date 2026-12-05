@@ -175,6 +175,34 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.ncu_summary, "")
         self.assertEqual(profiler.detail_calls, [])
 
+    async def test_low_coverage_profiles_top_two(self):
+        profiler = FakeProfiler({"k1": 0.5, "k2": 0.4})
+        code = (
+            "__global__ void k1() {}\n"
+            "__global__ void k2() {}\n"
+        )
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=code,
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.ncu_kernels, ("k1", "k2"))
+        self.assertEqual(
+            result.ncu_summary.count("NCU PROFILE — KERNEL"), 2
+        )
+        self.assertEqual(profiler.detail_calls, [["k1"], ["k2"]])
+        self.assertIn("kernel duration split", result.evidence)
+
     async def test_force_kernel_collects_detail(self):
         profiler = FakeProfiler({"k": 0.5})
         with patch(
@@ -269,6 +297,32 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
         self.assertFalse(result.optimal)
+
+    async def test_kernel_diagnosis_selects_target_kernel(self):
+        chat = FakeChat(
+            [
+                "TARGET_KERNEL: k2\n"
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "KERNEL_OPTIMAL: false\n"
+                "OPERATOR_TYPE: GEMM\n"
+                "REASON: k2 has the clearer signal"
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=replace(
+                measurement(), ncu_kernels=("k1", "k2")
+            ),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(result.target_kernel, "k2")
+        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
 
     async def test_kernel_diagnosis_requires_ncu_profile(self):
         chat = FakeChat([])

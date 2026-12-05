@@ -41,6 +41,7 @@ __all__ = [
     "LAUNCHER_ROUTE_SHARE",
     "MAX_FIX_ATTEMPTS",
     "NO_LAUNCHER_BOTTLENECK",
+    "TOP_K_COVERAGE_THRESHOLD",
     "Measurement",
     "Diagnosis",
     "TechniqueChoice",
@@ -57,6 +58,7 @@ __all__ = [
 LAUNCHER_ROUTE_SHARE = 0.20
 MAX_FIX_ATTEMPTS = 10
 NO_LAUNCHER_BOTTLENECK = "no_launcher_bottleneck"
+TOP_K_COVERAGE_THRESHOLD = 0.80
 
 
 @dataclass
@@ -71,6 +73,7 @@ class Measurement:
     ncu_summary: str
     probe_ok: bool
     evidence: str
+    ncu_kernels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -82,6 +85,7 @@ class Diagnosis:
     evidence: str
     ncu_summary: str
     optimal: bool = False
+    target_kernel: Optional[str] = None
 
 
 @dataclass
@@ -180,32 +184,78 @@ async def measure_and_route(
     kernel_ms = sum(durations.values())
     non_kernel_ms = max(0.0, current_e2e - kernel_ms)
     share = non_kernel_ms / current_e2e if current_e2e > 0 else 0.0
+    top_sorted = sorted(durations, key=durations.get, reverse=True)
 
     top1 = None
     ncu_summary = ""
+    ncu_kernels: list[str] = []
     if share > LAUNCHER_ROUTE_SHARE and not force_kernel:
         route = Route.LAUNCHER
     else:
         route = Route.KERNEL
-        top1 = max(durations, key=durations.get)
+        top1 = top_sorted[0]
         try:
             source_names = find_kernel_names(step_input)
         except Exception as exc:
             raise NcuError(
                 f"cannot parse source kernel names from {step_input}: {exc}"
             ) from exc
-        filter_names = detail_kernel_names(top1, source_names)
-        if filter_names is None:
-            raise NcuError(
-                f"cannot map NCU kernel {top1!r} to source kernel names "
-                f"{source_names!r} for {step_input}"
-            )
-        ncu_summary, _ = await profiler.profile_details(
-            binary_path,
-            step_input,
-            kernel_names=filter_names,
-            durations=durations,
+
+        coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
+        selected = (
+            top_sorted[:2]
+            if coverage < TOP_K_COVERAGE_THRESHOLD and len(top_sorted) > 1
+            else [top1]
         )
+        profiles: list[tuple[str, str]] = []
+        for rank, name in enumerate(selected, 1):
+            filter_names = detail_kernel_names(name, source_names)
+            if filter_names is None:
+                message = (
+                    f"cannot map NCU kernel {name!r} to source kernel names "
+                    f"{source_names!r} for {step_input}"
+                )
+                if rank == 1:
+                    raise NcuError(message)
+                logger.warning(message + "; skipping secondary kernel")
+                continue
+            ncu_name = filter_names[0]
+            if ncu_name in ncu_kernels:
+                continue
+            try:
+                summary, _ = await profiler.profile_details(
+                    binary_path,
+                    step_input,
+                    kernel_names=filter_names,
+                    durations=durations,
+                )
+            except Exception as exc:
+                if rank == 1:
+                    raise
+                logger.warning(
+                    f"NCU detail failed for secondary kernel {name!r}: {exc}; "
+                    "continuing with the primary kernel"
+                )
+                continue
+            ncu_kernels.append(ncu_name)
+            kernel_share = (
+                100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
+            )
+            profiles.append(
+                (
+                    f"NCU PROFILE — KERNEL {rank}: {ncu_name} "
+                    f"({kernel_share:.1f}% of kernel time)",
+                    summary,
+                )
+            )
+        if len(profiles) > 1:
+            ncu_summary = "\n\n".join(
+                f"{header}\n{summary}" for header, summary in profiles
+            )
+        elif profiles:
+            ncu_summary = profiles[0][1]
+        else:
+            ncu_summary = ""
 
     evidence = (
         f"- Route: {route.value}\n"
@@ -214,7 +264,19 @@ async def measure_and_route(
         f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
     )
     if top1 is not None:
-        evidence += f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms)\n"
+        coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
+        evidence += (
+            f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms, "
+            f"{coverage * 100:.1f}% of kernel time)\n"
+        )
+    if kernel_ms > 0:
+        evidence += "- kernel duration split:\n"
+        for name in top_sorted:
+            pct = 100.0 * durations[name] / kernel_ms
+            evidence += (
+                f"  - {name}: {durations[name]:.6f} ms "
+                f"({pct:.1f}% of kernel time)\n"
+            )
 
     return Measurement(
         e2e_ms=current_e2e,
@@ -227,6 +289,7 @@ async def measure_and_route(
         ncu_summary=ncu_summary,
         probe_ok=True,
         evidence=evidence,
+        ncu_kernels=tuple(ncu_kernels),
     )
 
 
@@ -266,6 +329,7 @@ async def diagnose(
             gpu_info=gpu_info,
             ncu_summary=measurement.ncu_summary,
             evidence=measurement.evidence,
+            ncu_kernels=measurement.ncu_kernels,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
@@ -273,6 +337,9 @@ async def diagnose(
     if not names:
         raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
 
+    target_default = (
+        measurement.ncu_kernels[0] if measurement.ncu_kernels else None
+    )
     try:
         text = await chat.complete(prompt.text, step=step, purpose="diagnose")
     except Exception as exc:
@@ -284,6 +351,7 @@ async def diagnose(
             operator_type=None,
             evidence=measurement.evidence,
             ncu_summary=measurement.ncu_summary,
+            target_kernel=target_default,
         )
 
     selected = parse_field(text, "SELECTED_BOTTLENECK") or parse_field(
@@ -291,6 +359,18 @@ async def diagnose(
     )
     operator_type = parse_operator_type(text)
     reason = parse_field(text, "REASON") or ""
+
+    target_raw = parse_field(text, "TARGET_KERNEL")
+    target_kernel = target_default
+    if measurement.ncu_kernels:
+        matched_target = match_name(list(measurement.ncu_kernels), target_raw)
+        if matched_target is not None:
+            target_kernel = matched_target
+        elif target_raw:
+            logger.warning(
+                f"LLM target kernel {target_raw!r} is not in "
+                f"{measurement.ncu_kernels!r}; using {target_default!r}"
+            )
 
     if (
         measurement.route == Route.LAUNCHER
@@ -318,6 +398,7 @@ async def diagnose(
             evidence=measurement.evidence,
             ncu_summary=measurement.ncu_summary,
             optimal=parse_optimal(text),
+            target_kernel=target_kernel,
         )
 
     proposed = (parse_field(text, "PROPOSED_BOTTLENECK") or "").strip()
@@ -347,6 +428,7 @@ async def diagnose(
         operator_type=operator_type,
         evidence=measurement.evidence,
         ncu_summary=measurement.ncu_summary,
+        target_kernel=target_kernel,
     )
 
 
@@ -385,6 +467,7 @@ async def choose_technique(
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
         evidence=measurement.evidence,
+        target_kernel=diagnosis.target_kernel or "",
         include_combinations=(diagnosis.route == Route.KERNEL),
     )
 
@@ -504,6 +587,7 @@ async def generate(
         driver_code=driver_code,
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
+        target_kernel=diagnosis.target_kernel or "",
     )
     text = await chat.complete(prompt.text, step=step, purpose="generate")
     try:

@@ -62,6 +62,22 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("KERNEL_OPTIMAL", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
+    def test_bottleneck_target_selection_for_two_profiles(self):
+        prompt = build_bottleneck_prompt(
+            self.kb,
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary="profile one\nprofile two",
+            evidence=EVIDENCE,
+            ncu_kernels=("k1", "k2"),
+        )
+        names = self.names(prompt)
+        self.assertIn("TARGET SELECTION", names)
+        self.assertIn("Do NOT merge or average", prompt.text)
+        self.assertIn("TARGET_KERNEL", prompt.text)
+        self.assertIn("k1, k2", prompt.text)
+
     def test_launcher_has_no_ncu(self):
         prompt = build_launcher_prompt(
             self.kb,

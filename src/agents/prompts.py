@@ -322,8 +322,22 @@ def build_bottleneck_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     evidence: str = "",
+    ncu_kernels: tuple[str, ...] = (),
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU)."""
+    if len(ncu_kernels) > 1:
+        target_text = (
+            "The NCU profiles above are separate and belong to different "
+            f"kernels: {', '.join(ncu_kernels)}.\n"
+            "Do NOT merge or average their metrics. First choose TARGET_KERNEL "
+            "from this list. Then diagnose SELECTED_BOTTLENECK using only that "
+            "kernel's profile. Use the other profile only to justify the "
+            "target choice."
+        )
+    elif ncu_kernels:
+        target_text = f"The target kernel is {ncu_kernels[0]}."
+    else:
+        target_text = ""
     sections = [
         _section(
             "ROLE",
@@ -354,6 +368,7 @@ def build_bottleneck_prompt(
         ),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
+        _section("TARGET SELECTION", target_text),
         _section("HISTORICAL STATISTICS ANCHOR", render_bind_priors(kb)),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
@@ -368,6 +383,7 @@ def build_bottleneck_prompt(
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
+            "TARGET_KERNEL: <kernel name from the NCU profiles>\n"
             "OPERATOR_TYPE: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
             "SELECTED_BOTTLENECK: <exact name from the menu>\n"
             "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
@@ -611,6 +627,7 @@ def build_technique_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     evidence: str = "",
+    target_kernel: str = "",
     include_combinations: bool = True,
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
@@ -628,6 +645,7 @@ def build_technique_prompt(
             f"- Bottleneck: {info.name}\n"
             f"- Definition: {info.definition}\n"
             f"- Route: kernel\n"
+            f"- Target kernel: {target_kernel or 'unknown'}\n"
             f"- Operator type: {operator_type or 'unknown'}",
         ),
         _section(
@@ -704,6 +722,7 @@ def build_generation_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     precision_note: str = "",
+    target_kernel: str = "",
 ) -> Prompt:
     """Generate one candidate. Anti-cheat history is injected here only."""
     cheating = kb.match_cheating(technique_name)
@@ -718,8 +737,9 @@ def build_generation_prompt(
         _section(
             "DIAGNOSIS",
             f"- Bottleneck: {bottleneck}\n"
-            f"- Route: {route}\n\n"
-            f"MEASURED EVIDENCE:\n{evidence or '- (not provided)'}",
+            f"- Route: {route}\n"
+            + (f"- Target kernel: {target_kernel}\n" if target_kernel else "")
+            + f"\nMEASURED EVIDENCE:\n{evidence or '- (not provided)'}",
         ),
         _section(
             "APPLY THIS TECHNIQUE",
