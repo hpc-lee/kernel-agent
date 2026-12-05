@@ -103,6 +103,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("99%", prompt.text)
         self.assertNotIn("KERNEL_OPTIMAL", prompt.text)
         self.assertIn("TARGET_KERNEL", prompt.text)
+        self.assertIn("Use exactly these keys", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
     def test_short_strategy_excerpt_keeps_full_applicable(self):
@@ -154,6 +155,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("HOST LAUNCH PATH", names)
         self.assertIn("no_launcher_bottleneck", prompt.text)
         self.assertIn("driver is fixed", prompt.text)
+        self.assertIn("Use exactly these keys", prompt.text)
 
     def test_launcher_omits_kernel_body_and_other_gpu_sections(self):
         code = (
@@ -208,7 +210,23 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("PROPOSED_STRATEGY", prompt.text)
         self.assertIn("SELECTED_OPTIMIZATION", prompt.text)
         self.assertIn("Selection priority", prompt.text)
+        self.assertIn("Use exactly these keys", prompt.text)
         self.assertNotIn("Cross-bottleneck strategies are valid", prompt.text)
+
+    def test_technique_excludes_previous_strategy(self):
+        prompt = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+            previous_technique="algorithmic_changes",
+        )
+        self.assertIn("PREVIOUS STRATEGY", self.names(prompt))
+        self.assertIn("Do NOT select it again", prompt.text)
+        self.assertNotIn("  - algorithmic_changes:", prompt.text)
 
     def test_launcher_technique_omits_kernel_position_stats(self):
         prompt = build_technique_prompt(
@@ -244,11 +262,15 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         names = self.names(injected)
         self.assertIn("ANTI-CHEAT", names)
+        self.assertIn("LIBRARY BAN", names)
+        self.assertIn("torch::/at::", injected.text)
+        self.assertIn("cuBLAS", injected.text)
+        self.assertIn("vendor library", injected.text)
         self.assertIn("C2.", injected.text)
         self.assertIn("C4.", injected.text)
         self.assertIn("C9.", injected.text)
         self.assertNotIn("C1.", injected.text)
-        self.assertIn("Do NOT use external libraries", injected.text)
+        self.assertIn("Do NOT include torch/ATen headers", injected.text)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
 
         clean = build_generation_prompt(
@@ -319,6 +341,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("CONFIDENCE", prompt.text)
         self.assertIn("ALGORITHMIC_HEADROOM", prompt.text)
         self.assertIn("kFloat16", prompt.text)
+        self.assertIn("Use exactly these keys", prompt.text)
 
     def test_reformat_preserves_previous_attempt_and_context(self):
         prompt = build_reformat_prompt(
@@ -413,11 +436,12 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("failure kind `compile`", prompt.text)
         self.assertIn("verify before applying", prompt.text)
         self.assertIn("Pitfall 1", prompt.text)
+        self.assertIn("torch::/at::", prompt.text)
         self.assertNotIn("NCU PROFILE", names)
         self.assertNotIn("HISTORY", names)
         self.assertNotIn("ANTI-CHEAT", names)
         self.assertNotIn("OPTIMIZATION STRATEGY", prompt.text)
-        self.assertIn("Do NOT introduce external libraries", prompt.text)
+        self.assertIn("Do NOT include torch/ATen headers", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
     def test_repair_numerics_explains_driver_format(self):

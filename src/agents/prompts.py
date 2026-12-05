@@ -177,10 +177,13 @@ def render_strategy_menu(
     kb: KnowledgeBase,
     bottleneck: str,
     combinations: tuple[CombinationDoc, ...] = (),
+    exclude: str = "",
 ) -> str:
     lines = []
     seen = set()
     for technique in kb.techniques_for(bottleneck):
+        if technique.name == exclude:
+            continue
         if technique.name in seen:
             continue
         seen.add(technique.name)
@@ -205,7 +208,9 @@ def render_strategy_menu(
 
 
 def render_combination_menu(
-    kb: KnowledgeBase, bottleneck: str | None = None
+    kb: KnowledgeBase,
+    bottleneck: str | None = None,
+    exclude: str = "",
 ) -> str:
     combinations = kb.all_combinations()
     if bottleneck:
@@ -216,6 +221,11 @@ def render_combination_menu(
             for combination in combinations
             if relevant & set(combination.members)
         ]
+    combinations = [
+        combination
+        for combination in combinations
+        if combination.name != exclude
+    ]
     lines = []
     for combination in combinations:
         lines.append(
@@ -543,7 +553,9 @@ def build_bottleneck_prompt(
             "SELECTED_BOTTLENECK: <existing menu category>\n"
             "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
             "PROPOSAL_REASON: <required if a proposal is given>\n"
-            "REASON: <2-4 sentences citing the code pattern and/or NCU metric>",
+            "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
+            "Use exactly these keys, one per line; no markdown fences or "
+            "extra commentary.",
         ),
     ]
     return _make_prompt("bottleneck_kernel", sections)
@@ -791,7 +803,9 @@ def build_launcher_prompt(
             "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
             "PROPOSAL_REASON: <required if a proposal is given>\n"
             "OPERATOR: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
-            "REASON: <2-4 sentences citing the measured split and host code>",
+            "REASON: <2-4 sentences citing the measured split and host code>\n"
+            "Use exactly these keys, one per line; no markdown fences or "
+            "extra commentary.",
         ),
     ]
     return _make_prompt("bottleneck_launcher", sections)
@@ -808,12 +822,23 @@ def build_technique_prompt(
     ncu_summary: str = "",
     evidence: str = "",
     target_kernel: str = "",
+    previous_technique: str = "",
     include_combinations: bool = True,
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
     info = kb.bottleneck(bottleneck)
     is_kernel = info.route == Route.KERNEL
     combinations = kb.all_combinations() if include_combinations else []
+    strategy_text = render_strategy_menu(
+        kb, bottleneck, exclude=previous_technique
+    )
+    combination_text = (
+        render_combination_menu(
+            kb, bottleneck=bottleneck, exclude=previous_technique
+        )
+        if combinations
+        else ""
+    )
     sections = [
         _section(
             "ROLE",
@@ -849,17 +874,29 @@ def build_technique_prompt(
             render_position_guidance(kb) if is_kernel else "",
         ),
         _section(
+            "PREVIOUS STRATEGY",
+            (
+                f"The previous step selected `{previous_technique}`. Do NOT "
+                "select it again; choose a different listed entry."
+                if previous_technique
+                else ""
+            ),
+        ),
+        _section(
             "AVAILABLE OPTIMIZATIONS",
-            "Strategies that target this bottleneck:\n"
-            + render_strategy_menu(kb, bottleneck),
+            (
+                "Strategies that target this bottleneck:\n" + strategy_text
+            )
+            if strategy_text
+            else "",
         ),
         _section(
             "COMBINED OPTIMIZATIONS",
             (
                 "Multi-technique recipes, equal candidates:\n"
-                + render_combination_menu(kb, bottleneck=bottleneck)
+                + combination_text
             )
-            if combinations
+            if combination_text
             else "",
         ),
         _section(
@@ -885,7 +922,9 @@ def build_technique_prompt(
             "SELECTED_OPTIMIZATION: <existing menu entry>\n"
             "PROPOSED_STRATEGY: <optional new strategy name or empty>\n"
             "PROPOSED_STRATEGY_DESCRIPTION: <required if a proposal is given>\n"
-            "REASON: <2-4 sentences tying the choice to the evidence>",
+            "REASON: <2-4 sentences tying the choice to the evidence>\n"
+            "Use exactly these keys, one per line; no markdown fences or "
+            "extra commentary.",
         ),
     ]
     return _make_prompt("technique", sections)
@@ -996,11 +1035,23 @@ def build_generation_prompt(
             "fixed tolerance.\n"
             "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
-            "- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, "
-            "etc.); the build links only the CUDA runtime, the C++ standard "
-            "library, and intrinsics. Use plain CUDA or inline PTX.\n"
+            "- Do NOT include torch/ATen headers or call torch::/at:: APIs, "
+            "and do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, "
+            "Thrust, NCCL, or any vendor library. Use only the CUDA runtime, "
+            "the C++ standard library, compiler intrinsics, and inline PTX.\n"
             "- Put kernel, __device__ and template definitions at file scope, "
             "outside launch_gpu_implementation.",
+        ),
+        _section(
+            "LIBRARY BAN",
+            "HARD CONSTRAINTS:\n"
+            "- Implement the operator yourself in CUDA. Do NOT include "
+            "torch/ATen headers or call torch::/at:: APIs.\n"
+            "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, "
+            "Thrust, NCCL, or any vendor library.\n"
+            "- Do NOT wrap the driver's reference implementation.\n"
+            "- Only the CUDA runtime, the C++ standard library, compiler "
+            "intrinsics, and inline PTX are allowed.",
         ),
         _section("ANTI-CHEAT", cheating),
         _section(
@@ -1085,7 +1136,9 @@ def build_early_stop_prompt(
             "REMAINING_STALLS: <main stall and value, or none>\n"
             "ALGORITHMIC_HEADROOM: <none|small|medium|large>\n"
             "REASON: <2-4 sentences>\n"
-            "CONFIDENCE: <high|medium|low>",
+            "CONFIDENCE: <high|medium|low>\n"
+            "Use exactly these keys, one per line; no markdown fences or "
+            "extra commentary.",
         ),
     ]
     return _make_prompt("early_stop", sections)
@@ -1153,9 +1206,10 @@ def build_repair_prompt(
         "inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work "
         "to a private stream outside the timed window. Fix the real defect "
         "instead.\n"
-        "- Do NOT introduce external libraries (cuBLAS, cuDNN, CUTLASS, "
-        "Thrust, etc.); use only the CUDA runtime, the C++ standard library, "
-        "and intrinsics.\n"
+        "- Do NOT include torch/ATen headers or call torch::/at:: APIs, and "
+        "do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, "
+        "NCCL, or any vendor library. Use only the CUDA runtime, the C++ "
+        "standard library, compiler intrinsics, and inline PTX.\n"
         "- Change the minimum necessary to clear the error and pass "
         "validation. The rest of the code is presumed correct — leave it "
         "byte-for-byte identical where it is not implicated in the error.\n"
@@ -1293,6 +1347,13 @@ def build_reformat_prompt(
             _harness_contract_text(driver_code) if driver_code else "",
         ),
         _section("CURRENT KERNEL", _kernel_text(code)),
+        _section(
+            "LIBRARY BAN",
+            "Preserve the kernel-only constraint: do NOT use torch/ATen, "
+            "cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or "
+            "any vendor library. Use plain CUDA, the C++ standard library, "
+            "intrinsics, and inline PTX.",
+        ),
         _section(
             "RESPONSE FORMAT",
             "Return the COMPLETE kernel code in exactly one ```cuda code "

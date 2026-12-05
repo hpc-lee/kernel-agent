@@ -54,8 +54,15 @@ HARD CONSTRAINTS:
 - Do not modify the driver or the test harness.
 - Preserve the exact input/output dtype, accumulation precision, and tolerance defined by driver.cpp; do not assume fp32 or a fixed tolerance.
 - Apply only changes motivated by the strategy and measured evidence; keep unrelated code intact.
-- Do NOT use external libraries (cuBLAS, cuDNN, CUTLASS, Thrust, etc.); the build links only the CUDA runtime, the C++ standard library, and intrinsics. Use plain CUDA or inline PTX.
+- Do NOT include torch/ATen headers or call torch::/at:: APIs, and do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or any vendor library. Use only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX.
 - Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.
+
+LIBRARY BAN:
+HARD CONSTRAINTS:
+- Implement the operator yourself in CUDA. Do NOT include torch/ATen headers or call torch::/at:: APIs.
+- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or any vendor library.
+- Do NOT wrap the driver's reference implementation.
+- Only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX are allowed.
 
 ANTI-CHEAT:
 ANTI-CHEAT — STRATEGY `algorithmic_changes` (company audit history):

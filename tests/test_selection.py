@@ -448,6 +448,26 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choice.kind, "single")
         self.assertIn("Implementation Notes", choice.generation_excerpt)
 
+    async def test_previous_technique_excluded(self):
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: repeat"]
+        )
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=2,
+            logger=DummyLogger(),
+            previous_technique="algorithmic_changes",
+        )
+        self.assertEqual(choice.name, "redundant_computation_elimination")
+        self.assertEqual(choice.kind, "single")
+
     async def test_combination(self):
         chat = FakeChat(["SELECTED_OPTIMIZATION: splitk_reduction\nREASON: split"])
         choice = await choose_technique(

@@ -448,17 +448,32 @@ async def choose_technique(
     step: int,
     logger,
     model: str = "",
+    previous_technique: str = "",
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted."""
     info = kb.bottleneck(diagnosis.bottleneck)
     techniques = []
     seen = set()
     for technique in info.techniques:
+        if technique.name == previous_technique:
+            continue
         if technique.name in seen:
             continue
         seen.add(technique.name)
         techniques.append(technique)
-    if not techniques:
+
+    relevant = {technique.name for technique in info.techniques}
+    combinations = (
+        [
+            combination
+            for combination in kb.all_combinations()
+            if (relevant & set(combination.members))
+            and combination.name != previous_technique
+        ]
+        if diagnosis.route == Route.KERNEL
+        else []
+    )
+    if not techniques and not combinations:
         return None
 
     prompt = build_technique_prompt(
@@ -471,6 +486,7 @@ async def choose_technique(
         ncu_summary=measurement.ncu_summary,
         evidence=measurement.evidence,
         target_kernel=diagnosis.target_kernel or "",
+        previous_technique=previous_technique,
         include_combinations=(diagnosis.route == Route.KERNEL),
     )
 
@@ -525,9 +541,6 @@ async def choose_technique(
             ),
         )
 
-    combinations = (
-        kb.all_combinations() if diagnosis.route == Route.KERNEL else []
-    )
     combination_name = match_name(
         [combination.name for combination in combinations], selected
     )
@@ -546,18 +559,31 @@ async def choose_technique(
         )
 
     logger.warning(
-        f"LLM selected unknown technique {selected!r}; using deterministic fallback"
+        f"LLM selected unknown or repeated technique {selected!r}; "
+        "using deterministic fallback"
     )
-    first = techniques[0]
-    doc = kb.strategy_doc(first.name)
+    if techniques:
+        first = techniques[0]
+        doc = kb.strategy_doc(first.name)
+        return TechniqueChoice(
+            name=first.name,
+            kind="single",
+            reason=reason,
+            selection_excerpt=(
+                doc.selection_excerpt if doc else first.description
+            ),
+            generation_excerpt=(
+                doc.generation_excerpt if doc else first.description
+            ),
+        )
+    first_combination = combinations[0]
+    doc = kb.combination_doc(first_combination.name)
     return TechniqueChoice(
-        name=first.name,
-        kind="single",
+        name=first_combination.name,
+        kind="combination",
         reason=reason,
-        selection_excerpt=doc.selection_excerpt if doc else first.description,
-        generation_excerpt=(
-            doc.generation_excerpt if doc else first.description
-        ),
+        selection_excerpt=doc.selection_excerpt if doc else "",
+        generation_excerpt=doc.generation_excerpt if doc else "",
     )
 
 

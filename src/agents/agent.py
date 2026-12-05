@@ -74,6 +74,7 @@ class KernelAgent:
         self.initial_e2e = None
         self.version_count = 0
         self.step_count = 0
+        self.last_technique = None
 
     # ------------------------------------------------------------------
     async def initialize(self):
@@ -252,6 +253,7 @@ class KernelAgent:
                     step=self.step_count,
                     logger=self.agent_logger,
                     model=self.model,
+                    previous_technique=self.last_technique or "",
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -286,6 +288,7 @@ class KernelAgent:
                 )
                 break
 
+            self.last_technique = choice.name
             self.agent_logger.info(
                 f"Selected bottleneck: {diagnosis.bottleneck}, "
                 f"technique: {choice.name}"
