@@ -9,6 +9,7 @@ from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
     Diagnosis,
     Measurement,
+    NO_LAUNCHER_BOTTLENECK,
     TechniqueChoice,
     choose_technique,
     detail_kernel_names,
@@ -173,6 +174,27 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.ncu_summary, "")
         self.assertEqual(profiler.detail_calls, [])
 
+    async def test_force_kernel_collects_detail(self):
+        profiler = FakeProfiler({"k": 0.5})
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code="__global__ void k() {}\n",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+                force_kernel=True,
+            )
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.ncu_summary, "NCU")
+        self.assertEqual(profiler.detail_calls, [["k"]])
+
     async def test_probe_failure_raises(self):
         profiler = FakeProfiler({})
         with patch(
@@ -323,16 +345,12 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.bottleneck, "api_overhead_dominant")
 
-    async def test_launcher_no_bottleneck_falls_back_to_kernel(self):
+    async def test_launcher_no_bottleneck_returns_sentinel(self):
         chat = FakeChat(
             [
                 "BOTTLENECK: no_launcher_bottleneck\n"
                 "OPERATOR: elementwise\n"
-                "REASON: fixed harness overhead",
-                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
-                "KERNEL_OPTIMAL: false\n"
-                "OPERATOR_TYPE: elementwise\n"
-                "REASON: DRAM bound",
+                "REASON: fixed harness overhead"
             ]
         )
         result = await diagnose(
@@ -346,9 +364,9 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=DummyLogger(),
         )
-        self.assertEqual(chat.calls, ["diagnose", "diagnose"])
-        self.assertEqual(result.route, Route.KERNEL)
-        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
+        self.assertEqual(chat.calls, ["diagnose"])
+        self.assertEqual(result.route, Route.LAUNCHER)
+        self.assertEqual(result.bottleneck, NO_LAUNCHER_BOTTLENECK)
 
 
 class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):

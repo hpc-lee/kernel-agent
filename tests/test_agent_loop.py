@@ -8,6 +8,7 @@ from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
     Diagnosis,
     Measurement,
+    NO_LAUNCHER_BOTTLENECK,
     TechniqueChoice,
     Validation,
 )
@@ -27,7 +28,7 @@ class DummyLogger:
         pass
 
 
-def measurement():
+def measurement(route=Route.KERNEL):
     return Measurement(
         e2e_ms=1.0,
         kernel_ms=0.9,
@@ -35,7 +36,7 @@ def measurement():
         share=0.1,
         durations={"k": 0.9},
         top_kernel="k",
-        route=Route.KERNEL,
+        route=route,
         ncu_summary="NCU",
         probe_ok=True,
         evidence="- evidence",
@@ -149,6 +150,41 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 3)
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
+
+    async def test_launcher_no_bottleneck_reprofiles_kernel(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        sentinel = Diagnosis(
+            bottleneck=NO_LAUNCHER_BOTTLENECK,
+            route=Route.LAUNCHER,
+            reason="no launcher bottleneck",
+            operator_type=None,
+            evidence="- evidence",
+            ncu_summary="",
+        )
+        measure = AsyncMock(
+            side_effect=[measurement(Route.LAUNCHER), measurement()]
+        )
+        diagnose_mock = AsyncMock(side_effect=[sentinel, diagnosis()])
+        with patch(
+            "src.agents.selection.measure_and_route", new=measure
+        ), patch(
+            "src.agents.selection.diagnose", new=diagnose_mock
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+        self.assertEqual(measure.await_count, 2)
+        self.assertTrue(measure.await_args_list[1].kwargs["force_kernel"])
+        self.assertEqual(diagnose_mock.await_count, 2)
+        self.assertEqual(self.agent.version_count, 2)
 
     async def test_run_no_commit_below_threshold(self):
         await self._initialize()

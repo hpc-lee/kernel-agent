@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -40,6 +40,7 @@ from .protocol import find_kernel_names
 __all__ = [
     "LAUNCHER_ROUTE_SHARE",
     "MAX_FIX_ATTEMPTS",
+    "NO_LAUNCHER_BOTTLENECK",
     "Measurement",
     "Diagnosis",
     "TechniqueChoice",
@@ -55,6 +56,7 @@ __all__ = [
 
 LAUNCHER_ROUTE_SHARE = 0.20
 MAX_FIX_ATTEMPTS = 10
+NO_LAUNCHER_BOTTLENECK = "no_launcher_bottleneck"
 
 
 @dataclass
@@ -151,6 +153,7 @@ async def measure_and_route(
     gpu_sm: str,
     profiler: KernelProfiler,
     logger,
+    force_kernel: bool = False,
 ) -> Measurement:
     """Step-start duration probe, launcher/kernel routing, top-1 detail."""
     step_input = artifacts.write_step_input(folder, current_code)
@@ -180,7 +183,7 @@ async def measure_and_route(
 
     top1 = None
     ncu_summary = ""
-    if share > LAUNCHER_ROUTE_SHARE:
+    if share > LAUNCHER_ROUTE_SHARE and not force_kernel:
         route = Route.LAUNCHER
     else:
         route = Route.KERNEL
@@ -289,30 +292,13 @@ async def diagnose(
         and _normalize_token(selected)
         in ("nolauncherbottleneck", "nolauncherfix", "nolauncher")
     ):
-        logger.info(
-            "No launcher-side bottleneck applies; falling back to kernel "
-            "diagnosis."
-        )
-        kernel_measurement = replace(
-            measurement,
-            route=Route.KERNEL,
-            evidence=measurement.evidence.replace(
-                "- Route: launcher",
-                "- Route: kernel (fallback: no launcher bottleneck)",
-            ),
-            ncu_summary="",
-        )
-        return await diagnose(
-            kb=kb,
-            chat=chat,
-            measurement=kernel_measurement,
-            code=code,
-            driver_code=driver_code,
-            gpu_info=gpu_info,
-            folder=folder,
-            step=step,
-            logger=logger,
-            model=model,
+        return Diagnosis(
+            bottleneck=NO_LAUNCHER_BOTTLENECK,
+            route=measurement.route,
+            reason=reason or "No launcher-side bottleneck applies.",
+            operator_type=operator_type,
+            evidence=measurement.evidence,
+            ncu_summary=measurement.ncu_summary,
         )
 
     matched = match_name(names, selected)

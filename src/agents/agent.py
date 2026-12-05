@@ -181,6 +181,33 @@ class KernelAgent:
                     logger=self.agent_logger,
                     model=self.model,
                 )
+                if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
+                    self.agent_logger.info(
+                        "No launcher bottleneck; collecting kernel NCU detail."
+                    )
+                    measurement = await selection.measure_and_route(
+                        current_code=current_code,
+                        current_e2e=current_e2e,
+                        folder=self.folder,
+                        driver_path=self.test_code_path,
+                        ncu_driver_path=self.ncu_driver_path,
+                        gpu_sm=self.gpu_sm,
+                        profiler=self.profiler,
+                        logger=self.agent_logger,
+                        force_kernel=True,
+                    )
+                    diagnosis = await selection.diagnose(
+                        kb=self.knowledge,
+                        chat=self.chat,
+                        measurement=measurement,
+                        code=current_code,
+                        driver_code=self.test_code,
+                        gpu_info=self.gpu_info,
+                        folder=self.folder,
+                        step=self.step_count,
+                        logger=self.agent_logger,
+                        model=self.model,
+                    )
                 if diagnosis.optimal:
                     self.agent_logger.info("Kernel is optimal; stopping.")
                     break
