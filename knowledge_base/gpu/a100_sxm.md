@@ -4,7 +4,6 @@
 - Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: SXM4 (HGX A100)
-- Release: 40 GB announced 2020-05-14; 80 GB announced 2020-11-16
 - Scope: SXM4 80 GB only. The PCIe and 40 GB variants are out of scope.
 
 ## Key Specifications
@@ -41,11 +40,3 @@
 - First generation with TF32, BF16, and 2:4 structured sparsity on tensor cores.
 - No FP8 support (FP8 starts at sm_89).
 - `cp.async` (sm_80+) is available for global-to-shared asynchronous copies.
-
-## Source
-- NVIDIA Newsroom, "NVIDIA's New Ampere Data Center GPU in Full Production"
-  (2020-05-14, A100 40 GB)
-- NVIDIA Newsroom, "NVIDIA Doubles Down: Announces A100 80GB GPU"
-  (2020-11-16, A100 80 GB)
-- NVIDIA A100 Tensor Core GPU Datasheet (SXM4 80 GB)
-- CUDA C++ Programming Guide Table 27 (sm_80)

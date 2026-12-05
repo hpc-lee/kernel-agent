@@ -6,7 +6,6 @@
 - 208 billion transistors
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM
-- Release: announced 2024-03-18 at GTC; shipping from late 2024
 
 ## Key Specifications
 - Memory: up to 192 GB HBM3e (HGX/DGX B200 systems ship 180 GB), 8 TB/s bandwidth
@@ -42,9 +41,3 @@
 - Same GB100 dual-die silicon as B100 with a higher power envelope (1000 W vs 700 W), hence higher clocks and throughput.
 - tcgen05.mma with TMEM accumulators; TMEM is a scarce per-CTA resource (256 KB) that must be managed explicitly.
 - The NVIDIA Blackwell Technical Brief Table 3 lists 7.7 TB/s for the 192 GB config; NVIDIA HGX/DGX B200 documentation quotes 8 TB/s. Both refer to the same HBM3e part.
-
-## Source
-- NVIDIA Blackwell Architecture Technical Brief (official PDF, per-GPU table)
-- NVIDIA GTC 2024 Blackwell announcement (2024-03-18)
-- NVIDIA HGX/DGX B200 documentation (180 GB, 8 TB/s)
-- CUDA C++ Programming Guide Table 27 (sm_100); Blackwell Tuning Guide

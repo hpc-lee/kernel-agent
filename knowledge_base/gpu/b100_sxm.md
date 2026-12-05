@@ -5,7 +5,6 @@
   target sm_100a (covers baseline sm_100 and adds tcgen05/TMEM)
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM
-- Release: announced 2024-03-18 at GTC; Blackwell products expected later in 2024
 
 ## Key Specifications
 - Memory: 192 GB HBM3e, 8 TB/s bandwidth
@@ -40,9 +39,4 @@ omitted rather than estimated.
 - First generation with tcgen05.mma (TMEM tensor memory accumulators), FP4 native support, and second-generation Transformer Engine.
 - Compile with -arch=sm_100a for tcgen05/TMEM; plain sm_100 does not expose architecture-specific instructions.
 - B100 and B200 share the GB100 dual-die silicon; B100 is the lower-power (700 W) bin.
-- NVIDIA does not publish a full B100 datasheet; the figures above come from GTC 2024 launch materials and OEM specifications.
-
-## Source
-- NVIDIA Blackwell Architecture Technical Brief (official PDF)
-- NVIDIA GTC 2024 Blackwell announcement (2024-03-18)
-- CUDA C++ Programming Guide Table 27 (sm_100); Blackwell Tuning Guide
+- Some B100 fields are not published; only the figures above are included.

@@ -5,7 +5,6 @@
   (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H200)
-- Release: announced 2023-11-13 at SC23; shipping from Q2 2024
 - Scope: SXM5 141 GB only. The NVL variant is out of scope.
 
 ## Key Specifications
@@ -43,8 +42,3 @@
 - Compute silicon is identical to H100; the differentiators are 141 GB HBM3e
   (1.76x H100 SXM capacity) and 4.8 TB/s bandwidth (1.43x).
 - Supports TMA, wgmma, clusters, and mbarrier; compile with `-arch=sm_90a`.
-
-## Source
-- NVIDIA H200 Tensor Core GPU Datasheet (SXM5)
-- NVIDIA SC23 H200 announcement (2023-11-13)
-- CUDA C++ Programming Guide Table 27 (sm_90)

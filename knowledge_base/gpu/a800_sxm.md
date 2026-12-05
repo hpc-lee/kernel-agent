@@ -5,7 +5,6 @@
   same die as A100, China-market variant
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: SXM4 (HGX A800)
-- Release: 2022-11 (NVIDIA confirmed; production in Q3 2022)
 - Scope: SXM4 80 GB only. The PCIe and 40 GB variants are out of scope.
 
 ## Key Specifications
@@ -45,9 +44,3 @@
 - Optimization implication: single-GPU kernel performance is identical to A100;
   only multi-GPU scale-up differs.
 - Supports `cp.async`, TF32/BF16, and 2:4 structured sparsity; no FP8.
-
-## Source
-- NVIDIA A800 OEM specifications (SXM4 80 GB)
-- NVIDIA statement on A800 availability (2022-11, as reported by Reuters and
-  Bloomberg)
-- CUDA C++ Programming Guide Table 27 (sm_80)

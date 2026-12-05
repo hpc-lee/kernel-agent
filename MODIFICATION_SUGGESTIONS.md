@@ -14,7 +14,8 @@
   不把 FP4 sparse 的 AI TOPS 拆成 dense/sparse 的 TF32/FP16/FP8 表，不写 `~`
   估算值。
 - **可以缺失**：没有官方/OEM 官方数据就不写，标注 `not published` 或省略。
-- 每份文档末尾列 `## Source`，写明 NVIDIA 或 OEM 官方来源。
+- GPU 文档只保留硬件信息；Release 日期只写在 README；来源口径记录在
+  README/本文档，不再逐篇列 `## Source`。
 
 ## 1. 背景
 

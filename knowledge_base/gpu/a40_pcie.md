@@ -4,7 +4,6 @@
 - Architecture: Ampere (GA102), compute capability 8.6; compile target sm_86
 - 84 SMs, 10,752 FP32 cores, 336 third-generation Tensor cores, 84 RT cores
 - Form factor: PCIe dual-slot
-- Release: announced 2020-10-05 at GTC; A40 availability Q1 2021
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 696 GB/s bandwidth
@@ -42,9 +41,3 @@
 - A40 does have NVLink: a 2-way low-profile bridge at 112.5 GB/s bidirectional.
 - Same SM generation (sm_86) as RTX 3090/RTX A6000; no FP8 support (FP8 starts at sm_89).
 - cp.async (sm_80+) available for global-to-shared asynchronous copies.
-
-## Source
-- NVIDIA A40 datasheet / product brief (compute, memory, NVLink, power)
-- NVIDIA A40 product page (NVLink 112.5 GB/s, PCIe Gen4, 300 W)
-- NVIDIA GTC 2020 A40 announcement (2020-10-05)
-- CUDA C++ Programming Guide Table 27 (sm_86)

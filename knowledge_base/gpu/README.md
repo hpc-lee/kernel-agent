@@ -23,6 +23,11 @@ Third-party leaks, media summaries, and derived values are not used in the
 numeric tables; fields without an official or major-OEM source are marked
 `not published` or omitted.
 
+Release dates are maintained in this README only. The per-GPU documents contain
+hardware information (architecture, compute capability, compile target, SM
+resources, memory, performance, limits, and hardware caveats); source and
+release metadata are intentionally not injected into prompts.
+
 | GPU | Form factor | Compute Capability | Compile targets | SMs | Release | Key notes |
 |---|---|---|---|---|---|---|
 | [A100 SXM4 80GB](a100_sxm.md) | SXM4 | 8.0 | sm_80 | 108 | 2020-11 (80GB); 2020-05 (40GB) | 80GB HBM2e 2,039GB/s; NVLink 600GB/s |

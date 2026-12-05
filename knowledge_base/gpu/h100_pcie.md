@@ -6,7 +6,6 @@
 - H100 PCIe: 114 SMs, 14,592 FP32 cores, 456 fourth-generation Tensor cores
 - H100 NVL: 94 GB HBM3 per GPU, dual-GPU PCIe card with NVLink bridge
 - Form factor: PCIe
-- Release: PCIe 2023; H100 NVL announced 2023-03-21
 - Scope: PCIe form factor only. H100 SXM5 is out of scope; NVL is included as
   a PCIe-form-factor variant.
 
@@ -52,9 +51,3 @@
 - The PCIe card has 114 SMs vs 132 on SXM5 and HBM2e at 2.0 TB/s vs HBM3 at
   3.35 TB/s; single-card performance is lower than SXM5.
 - TMA, wgmma, clusters, and mbarrier are available; compile with `-arch=sm_90a`.
-
-## Source
-- NVIDIA H100 Tensor Core GPU Datasheet (PCIe / NVL table)
-- NVIDIA GTC 2023 H100 NVL announcement (2023-03-21)
-- NVIDIA Hopper Architecture Whitepaper
-- CUDA C++ Programming Guide Table 27 (sm_90)

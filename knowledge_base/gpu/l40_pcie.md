@@ -4,7 +4,6 @@
 - Architecture: Ada Lovelace (AD102), compute capability 8.9; compile target sm_89
 - 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
 - Dual-slot PCIe card; 300 W
-- Release: announced 2022-09-20 at GTC; availability December 2022
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 864 GB/s
@@ -38,7 +37,7 @@
   cores, 1 RT core, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 96 MB
-- FP64 throughput is not listed in the official L40 datasheet; omitted.
+- FP64 throughput is not published; omitted.
 
 ## Notes
 - L40 is a data-center graphics/compute card (Omniverse, rendering, inference)
@@ -47,9 +46,3 @@
 - FP8 and 2:4 structured sparsity are available on sm_89.
 - The 48 GB frame buffer and 864 GB/s bandwidth make it suitable for
   memory-bound inference, but its vector/tensor throughput is below Hopper.
-
-## Source
-- NVIDIA L40 GPU Datasheet
-- NVIDIA GTC 2022 L40 announcement (2022-09-20)
-- NVIDIA Ada Lovelace GPU Architecture Whitepaper
-- CUDA C++ Programming Guide Table 27 (sm_89)

@@ -5,7 +5,6 @@
   (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H100)
-- Release: announced 2022-03-22 at GTC; shipping from Q3 2022
 - Scope: SXM5 80 GB only. The PCIe and NVL variants are out of scope.
 
 ## Key Specifications
@@ -45,9 +44,3 @@
   with FP8.
 - Compile with `-arch=sm_90a` for wgmma/setmaxnreg/DSMEM; plain sm_90 does not
   expose the architecture-specific variants.
-
-## Source
-- NVIDIA H100 Tensor Core GPU Datasheet (SXM5)
-- NVIDIA GTC 2022 H100 announcement (2022-03-22)
-- NVIDIA Hopper Architecture Whitepaper
-- CUDA C++ Programming Guide Table 27 (sm_90)

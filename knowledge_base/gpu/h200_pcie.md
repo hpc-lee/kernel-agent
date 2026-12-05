@@ -5,7 +5,6 @@
   (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
 - H200 NVL: 141 GB HBM3e per GPU, PCIe card with NVLink bridge
 - Form factor: PCIe (NVL)
-- Release: announced/released 2024-11
 - Scope: PCIe/NVL only. H200 SXM5 is out of scope.
 
 ## Key Specifications
@@ -44,8 +43,3 @@
   lower clocks/power reduce peak compute (FP32 60 vs 67 TFLOPS).
 - NVL uses NVLink bridges (2- or 4-way) rather than an SXM/HGX fabric.
 - Compile with `-arch=sm_90a` for wgmma/setmaxnreg/DSMEM.
-
-## Source
-- NVIDIA H200 Tensor Core GPU Datasheet (NVL)
-- NVIDIA H200 NVL announcement (2024-11)
-- CUDA C++ Programming Guide Table 27 (sm_90)

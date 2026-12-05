@@ -4,7 +4,6 @@
 - Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: PCIe
-- Release: 80 GB announced 2020-11-16; partner systems from H1 2021
 - Scope: PCIe 80 GB only. The SXM4 and 40 GB variants are out of scope.
 
 ## Key Specifications
@@ -43,9 +42,3 @@
 - 2-way NVLink bridge is available on the PCIe card; it is not an SXM/HGX
   scale-out fabric.
 - No FP8 support (FP8 starts at sm_89).
-
-## Source
-- NVIDIA Newsroom, "NVIDIA Doubles Down: Announces A100 80GB GPU"
-  (2020-11-16)
-- NVIDIA A100 Tensor Core GPU Datasheet (PCIe 80 GB)
-- CUDA C++ Programming Guide Table 27 (sm_80)

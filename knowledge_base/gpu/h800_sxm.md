@@ -5,7 +5,6 @@
   (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM); China-market variant
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H800)
-- Release: 2023-03 (NVIDIA confirmed at GTC 2023)
 - Scope: SXM5 80 GB only. The PCIe variant is out of scope.
 
 ## Key Specifications
@@ -49,8 +48,3 @@
 - Memory capacity and bandwidth are unchanged (80 GB HBM3, 3.35 TB/s).
 - Optimization implication: H800 SXM5 behaves like H100 SXM5 for single-GPU
   tensor-core kernels; avoid FP64-heavy work.
-
-## Source
-- NVIDIA H800 datasheet (SXM5: FP64 1 TFLOPS, 80 GB HBM3, 3.35 TB/s, 700 W)
-- NVIDIA GTC 2023 H800 confirmation (2023-03)
-- CUDA C++ Programming Guide Table 27 (sm_90)

@@ -5,7 +5,6 @@
   (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM); China-market variant
 - H800 PCIe: 80 GB card with reduced clocks and FP64 relative to SXM5
 - Form factor: PCIe
-- Release: 2023-03 (NVIDIA confirmed at GTC 2023)
 - Scope: PCIe 80 GB only. The SXM5 variant is out of scope.
 
 ## Key Specifications
@@ -38,7 +37,7 @@
   (FP8 E4M3/E5M2 + Transformer Engine), 16 SFUs, 4 warp schedulers; FP64 is
   restricted to 0.8 TFLOPS on the PCIe card
 - Unified L1/shared-memory data cache: 256 KB per SM
-- Clock: lower than the SXM5 card (see Lenovo product guide)
+- Clock: lower than the SXM5 card
 
 ## Notes
 - H800 PCIe uses HBM2e at 2.0 TB/s, not the SXM5 card's HBM3 at 3.35 TB/s.
@@ -46,10 +45,3 @@
   350 W TDP.
 - FP64 is restricted to 0.8 TFLOPS; avoid FP64-heavy kernels.
 - Compile with `-arch=sm_90a` for architecture-specific instructions.
-
-## Source
-- Lenovo ThinkSystem H800 PCIe Gen5 Product Guide LP1814 (official OEM source:
-  FP64 0.8 TFLOPS, HBM2e 2.0 TB/s, 350 W)
-- NVIDIA H800 datasheet (SXM5, for architecture comparison)
-- NVIDIA GTC 2023 H800 confirmation (2023-03)
-- CUDA C++ Programming Guide Table 27 (sm_90)

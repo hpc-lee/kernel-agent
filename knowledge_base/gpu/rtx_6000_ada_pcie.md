@@ -4,7 +4,6 @@
 - Architecture: Ada Lovelace (AD102), compute capability 8.9; compile target sm_89
 - 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
 - Dual-slot PCIe card
-- Release: announced 2022-09-20 at GTC; released December 2022
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 960 GB/s
@@ -48,10 +47,4 @@
   memory-bound inference/fine-tuning; tensor throughput is in the same class as
   L40S but with professional drivers and ECC.
 - FP8 and 2:4 structured sparsity are available on sm_89.
-- The official AI figure is 1,457.8 TOPS (FP8 with sparsity); dense is half.
-
-## Source
-- NVIDIA RTX 6000 Ada Generation Datasheet
-- NVIDIA GTC 2022 RTX 6000 Ada announcement (2022-09-20)
-- NVIDIA Ada Lovelace GPU Architecture Whitepaper
-- CUDA C++ Programming Guide Table 27 (sm_89)
+- AI figure: 1,457.8 TOPS (FP8 with sparsity); dense is half.
