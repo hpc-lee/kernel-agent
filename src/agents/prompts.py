@@ -237,8 +237,10 @@ def render_synergy(kb: KnowledgeBase, bottleneck: str) -> str:
     if not rows:
         return ""
     lines = [
-        "MEASURED (bottleneck x technique) PRIORS (adjx > 1.00 beats the "
-        "same-position baseline; EV = expected excess gain per selection):"
+        "MEASURED (bottleneck x technique) PRIORS - advisory tie-breaker; "
+        "current code/NCU applicability takes precedence "
+        "(adjx > 1.00 beats the same-position baseline; EV = expected "
+        "excess gain per selection):"
     ]
     for row in rows:
         tag = ""
@@ -271,9 +273,11 @@ def render_position_guidance(kb: KnowledgeBase) -> str:
         key=lambda row: row.adjx_value,
     )[:6]
     lines = [
-        "POSITION GUIDANCE (measured): the same technique can gain or lose "
-        "depending on when it is applied. Prefer true levers (adjx >= 1.02); "
-        "treat raw-gain/negative-adjx pairs as position traps."
+        "POSITION GUIDANCE (advisory tie-breaker): the same technique can "
+        "gain or lose depending on when it is applied. Current code/NCU "
+        "applicability takes precedence; then prefer true levers "
+        "(adjx >= 1.02) and treat raw-gain/negative-adjx pairs as position "
+        "traps."
     ]
     if levers:
         lines.append(
@@ -661,6 +665,7 @@ def build_technique_prompt(
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
     info = kb.bottleneck(bottleneck)
+    is_kernel = info.route == Route.KERNEL
     combinations = kb.all_combinations() if include_combinations else []
     sections = [
         _section(
@@ -673,7 +678,7 @@ def build_technique_prompt(
             "BOTTLENECK",
             f"- Bottleneck: {info.name}\n"
             f"- Definition: {info.definition}\n"
-            f"- Route: kernel\n"
+            f"- Route: {info.route.value}\n"
             f"- Target kernel: {target_kernel or 'unknown'}\n"
             f"- Operator type: {operator_type or 'unknown'}",
         ),
@@ -690,11 +695,11 @@ def build_technique_prompt(
         ),
         _section(
             "MEASURED SYNERGY",
-            render_synergy(kb, bottleneck),
+            render_synergy(kb, bottleneck) if is_kernel else "",
         ),
         _section(
             "POSITION GUIDANCE",
-            render_position_guidance(kb),
+            render_position_guidance(kb) if is_kernel else "",
         ),
         _section(
             "AVAILABLE OPTIMIZATIONS",
@@ -712,16 +717,20 @@ def build_technique_prompt(
         ),
         _section(
             "PICK ONLY FROM MENUS",
-            "Pick exactly ONE existing menu entry from the lists above (a "
-            "single technique or a combined recipe). Match the entry's "
-            "applicability conditions to the measured evidence and code. "
-            "Cross-bottleneck strategies are valid when their applicability "
-            "conditions match. Return the name exactly as listed.\n\n"
-            "If none of the listed strategies is suitable, you may propose a "
-            "new one in PROPOSED_STRATEGY. The proposal is recorded for "
-            "knowledge-base review only and is NOT used in this run; "
-            "SELECTED_OPTIMIZATION must still be the closest existing menu "
-            "entry.",
+            "You MUST select exactly ONE entry listed in AVAILABLE "
+            "OPTIMIZATIONS or COMBINED OPTIMIZATIONS. Unlisted strategies are "
+            "not selectable in this run. Return the name exactly as listed.\n\n"
+            "Selection priority:\n"
+            "1. Applicability conditions match the current code and NCU "
+            "evidence.\n"
+            "2. Lower measured risk.\n"
+            "3. For otherwise equal entries, prefer a true lever over a "
+            "position trap.\n"
+            "4. Otherwise prefer a single technique over a combination.\n\n"
+            "If no listed entry is ideal, select the closest existing entry. "
+            "You may also propose a new strategy in PROPOSED_STRATEGY with "
+            "PROPOSED_STRATEGY_DESCRIPTION; the proposal is recorded for "
+            "knowledge-base review only and is NOT used in this run.",
         ),
         _section(
             "RESPONSE FORMAT",

@@ -172,6 +172,27 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("NEVER-TRIED PREFERENCE", names)
         self.assertIn("PROPOSED_STRATEGY", prompt.text)
         self.assertIn("SELECTED_OPTIMIZATION", prompt.text)
+        self.assertIn("Selection priority", prompt.text)
+        self.assertNotIn("Cross-bottleneck strategies are valid", prompt.text)
+
+    def test_launcher_technique_omits_kernel_position_stats(self):
+        prompt = build_technique_prompt(
+            self.kb,
+            bottleneck="api_overhead_dominant",
+            operator_type="elementwise",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+            include_combinations=False,
+        )
+        names = self.names(prompt)
+        self.assertIn("AVAILABLE OPTIMIZATIONS", names)
+        self.assertIn("Route: launcher", prompt.text)
+        self.assertNotIn("MEASURED SYNERGY", names)
+        self.assertNotIn("POSITION GUIDANCE", names)
+        self.assertNotIn("COMBINED OPTIMIZATIONS", names)
+        self.assertIn("You MUST select exactly ONE", prompt.text)
 
     def test_generation_injects_only_matched_cheating(self):
         injected = build_generation_prompt(
