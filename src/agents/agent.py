@@ -1,6 +1,7 @@
 """Single-shape KernelAgent: initialize / run / commit state machine."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from ..config import config
@@ -18,7 +19,7 @@ from .profiling import KernelProfiler
 
 __all__ = ["KernelAgent", "COMMIT_SPEEDUP_THRESHOLD"]
 
-COMMIT_SPEEDUP_THRESHOLD = 1.02
+COMMIT_SPEEDUP_THRESHOLD = config.COMMIT_SPEEDUP_THRESHOLD
 
 
 class KernelAgent:
@@ -75,6 +76,17 @@ class KernelAgent:
         self.version_count = 0
         self.step_count = 0
         self.last_technique = None
+        # Per-operator outcome record: techniques and bottlenecks already tried.
+        self.technique_attempts: dict[str, int] = {}
+        self.technique_commits: dict[str, int] = {}
+        self.technique_fails: dict[str, int] = {}
+        self.bottleneck_attempts: dict[str, int] = {}
+        self.bottleneck_commits: dict[str, int] = {}
+        self.last_bottleneck = None
+        self.last_commit_step = 0
+        self.direction_failures = 0
+        self._measurement_key = None
+        self._measurement = None
 
     # ------------------------------------------------------------------
     async def initialize(self):
@@ -113,6 +125,7 @@ class KernelAgent:
                 f"Last error: {report}"
             ) from exc
 
+        Path(validation.binary_path).unlink(missing_ok=True)
         self.init_code = validation.code
         if validation.code != original:
             self.init_code_path.write_text(validation.code, encoding="utf-8")
@@ -145,6 +158,42 @@ class KernelAgent:
         )
 
     # ------------------------------------------------------------------
+    def _technique_history(self) -> dict:
+        """name -> (attempts, commits, consecutive failures)."""
+        names = (
+            set(self.technique_attempts)
+            | set(self.technique_commits)
+            | set(self.technique_fails)
+        )
+        return {
+            name: (
+                self.technique_attempts.get(name, 0),
+                self.technique_commits.get(name, 0),
+                self.technique_fails.get(name, 0),
+            )
+            for name in names
+        }
+
+    def _diagnosis_history(self) -> str:
+        """What this kernel already diagnosed, and what it produced."""
+        lines = []
+        for name, attempts in sorted(self.bottleneck_attempts.items()):
+            commits = self.bottleneck_commits.get(name, 0)
+            lines.append(f"- {name}: diagnosed {attempts} times, committed {commits}")
+        if (
+            self.last_bottleneck
+            and self.bottleneck_attempts.get(self.last_bottleneck, 0)
+            >= selection.BOTTLENECK_SWITCH_LIMIT
+            and not self.bottleneck_commits.get(self.last_bottleneck, 0)
+        ):
+            lines.append(
+                f"- {self.last_bottleneck} was diagnosed "
+                f"{self.bottleneck_attempts[self.last_bottleneck]} times with no "
+                "commit: switch to a different category if the code and NCU "
+                "evidence support one."
+            )
+        return "\n".join(lines)
+
     async def _check_early_stop(self, current_code: str, current_e2e: float) -> bool:
         """Re-profile the newly committed best and ask whether to stop."""
         try:
@@ -168,6 +217,7 @@ class KernelAgent:
                 current_e2e=current_e2e,
                 version_count=self.version_count,
                 step=self.step_count,
+                steps_since_commit=self.step_count - self.last_commit_step,
                 logger=self.agent_logger,
             )
         except Exception as exc:
@@ -183,6 +233,8 @@ class KernelAgent:
             raise RuntimeError("initialize() must be called before run()")
         current_code = self.init_code
         current_e2e = self.initial_e2e
+        # A measured profile is valid until the code (or the route) changes.
+        measurement_cache: dict[str, selection.Measurement] = {}
 
         for iteration in range(self.num_iterations):
             self.step_count = iteration + 1
@@ -191,17 +243,39 @@ class KernelAgent:
                 f"(current e2e: {current_e2e} ms) ==="
             )
 
+            code_key = hashlib.sha256(
+                current_code.encode("utf-8")
+            ).hexdigest()
+
+            async def measure(force_kernel: bool = False):
+                key = code_key + (":kernel" if force_kernel else "")
+                if key not in measurement_cache:
+                    measurement_cache[key] = await selection.measure_and_route(
+                        current_code=current_code,
+                        current_e2e=current_e2e,
+                        folder=self.folder,
+                        driver_path=self.test_code_path,
+                        ncu_driver_path=self.ncu_driver_path,
+                        gpu_sm=self.gpu_sm,
+                        profiler=self.profiler,
+                        logger=self.agent_logger,
+                        force_kernel=force_kernel,
+                    )
+                return measurement_cache[key]
+
             try:
-                measurement = await selection.measure_and_route(
-                    current_code=current_code,
-                    current_e2e=current_e2e,
-                    folder=self.folder,
-                    driver_path=self.test_code_path,
-                    ncu_driver_path=self.ncu_driver_path,
-                    gpu_sm=self.gpu_sm,
-                    profiler=self.profiler,
-                    logger=self.agent_logger,
-                )
+                measurement = await measure()
+                if (
+                    measurement.route == selection.Route.LAUNCHER
+                    and selection.bare_launcher(current_code)
+                ):
+                    # One bare launch with no host work: the non-kernel share
+                    # is fixed harness overhead and no launcher fix exists.
+                    self.agent_logger.info(
+                        "Launcher route with a bare single launch; "
+                        "diagnosing the kernel instead."
+                    )
+                    measurement = await measure(force_kernel=True)
                 diagnosis = await selection.diagnose(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -213,22 +287,13 @@ class KernelAgent:
                     step=self.step_count,
                     logger=self.agent_logger,
                     model=self.model,
+                    history=self._diagnosis_history(),
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
                         "No launcher bottleneck; collecting kernel NCU detail."
                     )
-                    measurement = await selection.measure_and_route(
-                        current_code=current_code,
-                        current_e2e=current_e2e,
-                        folder=self.folder,
-                        driver_path=self.test_code_path,
-                        ncu_driver_path=self.ncu_driver_path,
-                        gpu_sm=self.gpu_sm,
-                        profiler=self.profiler,
-                        logger=self.agent_logger,
-                        force_kernel=True,
-                    )
+                    measurement = await measure(force_kernel=True)
                     diagnosis = await selection.diagnose(
                         kb=self.knowledge,
                         chat=self.chat,
@@ -240,6 +305,7 @@ class KernelAgent:
                         step=self.step_count,
                         logger=self.agent_logger,
                         model=self.model,
+                        history=self._diagnosis_history(),
                     )
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
@@ -254,8 +320,11 @@ class KernelAgent:
                     logger=self.agent_logger,
                     model=self.model,
                     previous_technique=self.last_technique or "",
+                    gpu_sm=self.gpu_sm,
+                    history=self._technique_history(),
                 )
             except Exception as exc:
+                self.direction_failures += 1
                 report = extract_error_report(exc)
                 artifacts.log_error(
                     self.folder,
@@ -280,6 +349,11 @@ class KernelAgent:
                     e2e_ms=None,
                     message=f"step {self.step_count}: {report}",
                 )
+                if self.direction_failures >= selection.DIRECTION_FAILURE_LIMIT:
+                    raise RuntimeError(
+                        "direction selection failed "
+                        f"{self.direction_failures} times in a row: {report}"
+                    ) from exc
                 continue
 
             if choice is None:
@@ -289,6 +363,13 @@ class KernelAgent:
                 break
 
             self.last_technique = choice.name
+            self.last_bottleneck = diagnosis.bottleneck
+            self.technique_attempts[choice.name] = (
+                self.technique_attempts.get(choice.name, 0) + 1
+            )
+            self.bottleneck_attempts[diagnosis.bottleneck] = (
+                self.bottleneck_attempts.get(diagnosis.bottleneck, 0) + 1
+            )
             self.agent_logger.info(
                 f"Selected bottleneck: {diagnosis.bottleneck}, "
                 f"technique: {choice.name}"
@@ -308,6 +389,7 @@ class KernelAgent:
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
+                    commit_rule=selection.commit_rule_text(),
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -341,6 +423,9 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                     )
+                self.technique_fails[choice.name] = (
+                    self.technique_fails.get(choice.name, 0) + 1
+                )
                 self.agent_logger.error(
                     f"Step {self.step_count} applying '{choice.name}' failed "
                     f"after {selection.MAX_REPAIR_CALLS} repair attempts: "
@@ -360,12 +445,21 @@ class KernelAgent:
                 )
                 continue
 
+            Path(validation.binary_path).unlink(missing_ok=True)
             committed = False
             speedup = current_e2e / validation.e2e_ms
             if speedup > COMMIT_SPEEDUP_THRESHOLD:
                 committed = True
                 current_code = validation.code
                 current_e2e = validation.e2e_ms
+                self.technique_fails.pop(choice.name, None)
+                self.technique_commits[choice.name] = (
+                    self.technique_commits.get(choice.name, 0) + 1
+                )
+                self.bottleneck_commits[diagnosis.bottleneck] = (
+                    self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
+                )
+                self.last_commit_step = self.step_count
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,

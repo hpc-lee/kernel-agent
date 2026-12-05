@@ -469,7 +469,9 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choice.kind, "single")
 
     async def test_combination(self):
-        chat = FakeChat(["SELECTED_OPTIMIZATION: splitk_reduction\nREASON: split"])
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: contiguous_tensor_reduction\nREASON: reduce"]
+        )
         choice = await choose_technique(
             kb=self.kb,
             chat=chat,
@@ -482,7 +484,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=DummyLogger(),
         )
-        self.assertEqual(choice.name, "splitk_reduction")
+        self.assertEqual(choice.name, "contiguous_tensor_reduction")
         self.assertEqual(choice.kind, "combination")
 
     async def test_unknown_falls_back_to_first(self):

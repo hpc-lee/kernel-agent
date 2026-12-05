@@ -136,9 +136,16 @@ def split_files_for_compilation(
 
     main_file_text = main_file_text.replace(header_decl, "")
 
-    header_file_text = (
-        "#include <cstdint>\n#include <torch/torch.h>\n" + header_decl + "\n"
+    # The kernel translation unit includes this header too. torch/torch.h costs
+    # ~45 s of nvcc host compilation per candidate, and a raw-pointer entry
+    # (every generated kernel) does not need it - only include it when the
+    # declaration itself uses a torch/at type.
+    torch_include = (
+        "#include <torch/torch.h>\n"
+        if re.search(r"\b(?:torch|at|c10)::", header_decl)
+        else ""
     )
+    header_file_text = "#include <cstdint>\n" + torch_include + header_decl + "\n"
 
     main_file_text = f'#include "cuda_model.cuh"\n{main_file_text}'
     cuda_file_text = f'#include "cuda_model.cuh"\n{cuda_file_text}'

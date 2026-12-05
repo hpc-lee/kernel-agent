@@ -17,8 +17,9 @@ class KnowledgeLoadTests(unittest.TestCase):
     def test_counts(self):
         expected = {
             "bottlenecks": 19,
-            "optimizations": 147,
+            "optimizations": 139,
             "unique_techniques": 102,
+            "combination_refs": 36,
             "strategy_docs": 102,
             "combination_docs": 30,
             "synergy": 39,
@@ -69,11 +70,15 @@ class KnowledgeLoadTests(unittest.TestCase):
             c.name
             for c in self.kb.combinations_for("transfer_bandwidth_limited")
         }
-        self.assertIn("api_overhead_stack", api)
-        self.assertIn("pcie_transfer_pipeline", api)
-        self.assertIn("pcie_transfer_pipeline", transfer)
-        self.assertNotIn("api_overhead_stack", transfer)
-        self.assertNotIn("gemm_softmax_fusion", api)
+        self.assertEqual(api, {"api_overhead_stack"})
+        self.assertEqual(transfer, {"pcie_transfer_pipeline"})
+        # a recipe is mounted only under the bottleneck its own Overview names
+        compute = {
+            c.name
+            for c in self.kb.combinations_for("compute_throughput_saturated")
+        }
+        self.assertIn("sm80_gemm_cpasync_multistage", compute)
+        self.assertNotIn("api_overhead_stack", compute)
 
 
 class MatcherTests(unittest.TestCase):

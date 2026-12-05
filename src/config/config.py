@@ -45,6 +45,11 @@ class SystemConfig:
     # Only consider early stopping after this many optimization steps and
     # only immediately after a new version has been committed.
     EARLY_STOP_MIN_STEPS = max(1, int(os.getenv("EARLY_STOP_MIN_STEPS", "5")))
+    # A candidate is committed only when it is at least this much faster on
+    # the driver's end-to-end geomean.
+    COMMIT_SPEEDUP_THRESHOLD = float(
+        os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.02")
+    )
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):
         attempt_id = record["extra"].get("attempt_id")

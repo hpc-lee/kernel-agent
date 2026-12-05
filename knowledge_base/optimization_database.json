@@ -26,10 +26,17 @@
       {
         "technique": "tensor_core_precision_tuning",
         "description": "Pick the widest acceptable precision: TF32, BF16, FP8 (sm_89+), INT8 - each multiplies tensor core throughput"
+      },
+      {
+        "technique": "fused_operations",
+        "description": "Fuse the consecutive kernels of this operator (reset/reduce/finalize, producer/consumer passes) into fewer launches so intermediates never round-trip through global memory and the input is read once"
       }
     ],
     "diagnosis_method": "code",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "two_stage_reduction"
+    ]
   },
   "memory_bandwidth_saturated": {
     "bottleneck_definition": "DRAM bandwidth is the hard limit: the SMs want more bytes per second than the memory system can deliver",
@@ -64,16 +71,8 @@
         "description": "Drop repeated reads of the same data: shuffle/share across threads, hoist invariant loads, use ld.global.nc where safe"
       },
       {
-        "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory row stride (e.g. +1 float per row) so lanes hit distinct banks"
-      },
-      {
         "technique": "cache_access_hints",
         "description": "Use load hints __ldcs (streaming), __ldlu (last use), __ldcv (may-change) to keep transient data from evicting reusable data"
-      },
-      {
-        "technique": "fast_math_optimization",
-        "description": "Use --use_fast_math and intrinsics (__expf, __fdividef, -prec-div=false) where accuracy allows"
       },
       {
         "technique": "grid_size_optimization",
@@ -96,16 +95,15 @@
         "description": "Balance regs/smem/block size so no single resource caps resident warps prematurely"
       },
       {
-        "technique": "shared_memory_optimization",
-        "description": "Cut peak per-block smem: smaller tiles, narrower types, trim scratch so 2+ blocks fit per SM"
-      },
-      {
         "technique": "tma_swizzle_bank_conflicts",
         "description": "TMA with hardware swizzle modes: wider shared-memory transactions with conflict-free access"
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "contiguous_tensor_reduction"
+    ]
   },
   "memory_latency_bound": {
     "bottleneck_definition": "Memory access latency is not hidden: warps spend most cycles waiting on outstanding loads rather than the memory system being full; low occupancy and poor access locality frequently compound each other",
@@ -185,7 +183,12 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "latency_hiding_upgrade_path",
+      "tiled_double_buffered_cpasync",
+      "cache_blocking_prefetch"
+    ]
   },
   "memory_bank_conflicts": {
     "bottleneck_definition": "Shared-memory bank conflicts serialize accesses that should have been serviced in one cycle",
@@ -213,7 +216,11 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "shared_memory_tiled_swizzle",
+      "tma_multicast_swizzle"
+    ]
   },
   "cache_inefficient": {
     "bottleneck_definition": "Poor cache hit rates: data is evicted before reuse, so requests that should hit L1/L2 go to DRAM",
@@ -241,7 +248,8 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": []
   },
   "compute_throughput_saturated": {
     "bottleneck_definition": "Execution pipes are the limit: arithmetic throughput (FMA/tensor/ALU, or the XU special-function pipe for transcendental-heavy kernels like softmax/exp/sin/rsqrt) is maxed out and adding memory tricks will not help; also covers compute-bound kernels that should switch precision (tf32/fp16 tensor cores, fast-math approximations)",
@@ -309,11 +317,23 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "ampere_3xtf32_gemm",
+      "sm80_gemm_cpasync_multistage",
+      "sm90_gemm_cpasync_warpspecialized",
+      "sm90_gemm_mixed_input",
+      "sm90_gemm_sparse",
+      "sm90_gemm_tma_no_ws",
+      "sm90_gemm_tma_warpspecialized",
+      "sm100_gemm_blockscaled_fp8",
+      "sm100_gemm_mixed_tma_cpasync",
+      "sm100_gemm_tcgen05_mainline"
+    ]
   },
   "instruction_mix_suboptimal": {
     "bottleneck_definition": "Instruction mix is unbalanced: non-math instructions (conversions, address arithmetic, branches, MIO) consume issue slots and starve the math pipes",
-    "profiler_signals": "Low FLOP/s despite decent issue rate; pipe utilization uneven (e.g.",
+    "profiler_signals": "Low FLOP/s despite decent issue rate; pipe utilization uneven (e.g. ALU or XU pipe high while the FMA/tensor pipe stays low); the inner loop shows integer div/mod, 64-bit index chains, int<->float or float<->double conversions, or scalar loads where packed ones fit. NCU alone cannot separate this from compute_throughput_saturated - the inner-loop code is the evidence.",
     "optimizations": [
       {
         "technique": "instruction_scheduling_optimization",
@@ -334,18 +354,11 @@
       {
         "technique": "integer_arithmetic_optimization",
         "description": "Replace div/mod with multiply-shift (magic numbers), fold address math into 64-bit base+offset, minimize conversions"
-      },
-      {
-        "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory row stride (e.g. +1 float per row) so lanes hit distinct banks"
-      },
-      {
-        "technique": "memory_layout_permutation",
-        "description": "Store data in the order the kernel reads it, making the hot access pattern conflict-free by construction"
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": []
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
@@ -369,11 +382,14 @@
       }
     ],
     "diagnosis_method": "code+ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "divergence_instruction_balance"
+    ]
   },
   "low_occupancy_register_pressure": {
     "bottleneck_definition": "Register usage caps resident warps: too few warps per SM to hide latency, and/or registers spill to local memory",
-    "profiler_signals": "Primary signal: NCU Occupancy section shows the theoretical occupancy is limited by registers, and achieved occupancy is close to theoretical (i.e.",
+    "profiler_signals": "Primary signal: NCU Occupancy section shows the theoretical occupancy is limited by registers, and achieved occupancy is close to theoretical (i.e. the register limit, not scheduling, caps resident warps); 'Registers per thread' is high (roughly 64+) and/or the local-memory load/store sectors are nonzero (register spills). Low occupancy alone is normal for large-tile GEMM/conv kernels and is not by itself this bottleneck.",
     "optimizations": [
       {
         "technique": "register_pressure_reduction",
@@ -405,7 +421,11 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "occupancy_codesign",
+      "setmaxnreg_ws_reallocation"
+    ]
   },
   "low_occupancy_shared_memory": {
     "bottleneck_definition": "Per-block shared-memory usage caps the number of resident blocks, leaving SMs underpopulated with warps",
@@ -437,7 +457,10 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "occupancy_codesign"
+    ]
   },
   "insufficient_parallelism": {
     "bottleneck_definition": "The grid is too small to fill the machine: SMs or warps sit idle because there are not enough independent threads of work",
@@ -478,10 +501,22 @@
       {
         "technique": "workload_balancing",
         "description": "Equalize per-thread work so warps hit barriers together; split 512+ thread blocks; strip divergence before sync points"
+      },
+      {
+        "technique": "algorithmic_changes",
+        "description": "Replace a serial per-thread recurrence (cumsum/cumprod scan, running statistic) with a parallel formulation: chunked local scans plus a carry pass, or a Kogge-Stone warp scan, so the work spreads over many threads instead of one thread per row"
       }
     ],
     "diagnosis_method": "code+ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "two_stage_reduction",
+      "contiguous_tensor_reduction",
+      "splitk_reduction",
+      "streamk_load_balanced",
+      "cluster_coordination",
+      "sm90_persistent_ws_rasterized"
+    ]
   },
   "hybrid_bound": {
     "bottleneck_definition": "Both memory and compute are meaningfully utilized: neither alone is the clear limit, and improvements must come from better overlap or a better intensity balance",
@@ -506,14 +541,14 @@
       {
         "technique": "SIMD_operations",
         "description": "Packed types (half2/float4 + __hfma2) raise both bandwidth efficiency and arithmetic per instruction"
-      },
-      {
-        "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory row stride (e.g. +1 float per row) so lanes hit distinct banks"
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "memory_compute_overlap_pipeline",
+      "gemm_softmax_fusion"
+    ]
   },
   "api_overhead_dominant": {
     "bottleneck_definition": "CPU-side overhead dominates: kernel launch latency, API calls, or host-device synchronization - not GPU execution - is the wall. Applicable when the host wrapper performs multiple launches, per-call setup/allocation, copies, property queries, or synchronization inside the timed region. A bare single launch with no host-side setup is not this category.",
@@ -549,7 +584,10 @@
       }
     ],
     "diagnosis_method": "code",
-    "route": "launcher"
+    "route": "launcher",
+    "combinations": [
+      "api_overhead_stack"
+    ]
   },
   "transfer_bandwidth_limited": {
     "bottleneck_definition": "Host-device data movement (PCIe/NVLink) is the wall: transfer time dominates or starves compute. Applicable only when the timed region includes cudaMemcpy/memset or H2D/D2H transfers. Not applicable when the timed call only launches the kernel with no device transfers.",
@@ -577,11 +615,14 @@
       }
     ],
     "diagnosis_method": "code",
-    "route": "launcher"
+    "route": "launcher",
+    "combinations": [
+      "pcie_transfer_pipeline"
+    ]
   },
   "wave_quantization": {
     "bottleneck_definition": "Waves per SM is not an integer: the grid needs one extra partial wave beyond the whole waves, and during that tail wave most SMs sit idle while a few blocks finish",
-    "profiler_signals": "NCU launch metrics: launch__waves_per_multiprocessor has a significant fractional part (e.g.",
+    "profiler_signals": "NCU launch metrics: launch__waves_per_multiprocessor has a significant fractional part (e.g. 1.2 or 2.1) with only a few waves in total, so the partial tail wave is a large share of the run time; the grid is not a multiple of SMs x resident blocks per SM. Irrelevant when waves per SM is large (roughly 8 or more).",
     "optimizations": [
       {
         "technique": "grid_wave_alignment",
@@ -597,11 +638,15 @@
       }
     ],
     "diagnosis_method": "code+ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "wave_quantization_fix",
+      "sm90_persistent_ws_rasterized"
+    ]
   },
   "synchronization_bound": {
     "bottleneck_definition": "Barrier waiting dominates: warps spend most cycles waiting at CTA barriers, not on memory or math",
-    "profiler_signals": "NCU: stalled_barrier the top warp stall, but not from divergent pre-barrier paths - from frequent block-wide __syncthreads (e.g.",
+    "profiler_signals": "NCU: stalled_barrier the top warp stall, but not from divergent pre-barrier paths - from frequent block-wide __syncthreads (e.g. one or two barriers per inner-loop iteration or per small tile, or a log2(blockDim) shared-memory reduction tree).",
     "optimizations": [
       {
         "technique": "reduce_synchronization_frequency",
@@ -617,11 +662,14 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "async_sync_elimination"
+    ]
   },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
-    "profiler_signals": "NCU: stalled_wait / short_scoreboard dominant with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences.",
+    "profiler_signals": "NCU: stalled_wait (fixed-latency dependency) the dominant stall with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences. A dominant short_scoreboard stall is NOT this category - it points to shared_memory_bandwidth_saturated or memory_bank_conflicts.",
     "optimizations": [
       {
         "technique": "multiple_accumulators",
@@ -634,18 +682,11 @@
       {
         "technique": "fma_conversion",
         "description": "Merge mul+add into single FMA instructions to halve chain length and use the fused pipe"
-      },
-      {
-        "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory row stride (e.g. +1 float per row) so lanes hit distinct banks"
-      },
-      {
-        "technique": "memory_layout_permutation",
-        "description": "Store data in the order the kernel reads it, making the hot access pattern conflict-free by construction"
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": []
   },
   "shared_memory_bandwidth_saturated": {
     "bottleneck_definition": "The L1/shared-memory data path is the hard limit: shared memory bandwidth (not DRAM, not compute) is saturated, typically from heavy tile staging in conv/GEMM kernels without bank conflicts",
@@ -685,7 +726,10 @@
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "shared_memory_tiled_swizzle"
+    ]
   },
   "l2_bandwidth_saturated": {
     "bottleneck_definition": "The L2/interconnect fabric is the hard limit: SMs request more L2 bandwidth than the L2 system can deliver, while DRAM itself is NOT saturated (the working set is largely served by L2). Typical sources: repeated tile re-loads in GEMM/conv loops, register-spill local traffic stacking on compulsory streams, operand re-fetch without register retention",
@@ -716,10 +760,6 @@
         "description": "Spread accesses across L2 sets/partitions to avoid L2 conflict misses and partition camping that re-fetch the same lines"
       },
       {
-        "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory strides so SMEM staging does not amplify each L2 fetch into multiple replayed requests"
-      },
-      {
         "technique": "data_layout_transformation",
         "description": "Reorder storage (AoS->SoA, NHWC) so the hot path streams contiguous L2 lines instead of straddling several"
       },
@@ -728,15 +768,14 @@
         "description": "Remove register-spill local-memory traffic: spill loads/stores pass through L1/L2 and stack on the saturated fabric (check -Xptxas -v)"
       },
       {
-        "technique": "integer_arithmetic_optimization",
-        "description": "Replace div/mod with multiply-shift and fold address math so the address stream itself adds fewer L2 requests"
-      },
-      {
         "technique": "tma_async_copy",
         "description": "Bulk async global<->shared tile copies (sm_90+): one descriptor per tile replaces many scalar L2 requests and overlaps the fetch with compute"
       }
     ],
     "diagnosis_method": "ncu",
-    "route": "kernel"
+    "route": "kernel",
+    "combinations": [
+      "tma_multicast_swizzle"
+    ]
   }
 }

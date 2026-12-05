@@ -107,6 +107,7 @@ class Bottleneck:
     route: Route
     diagnosis_method: str
     techniques: tuple[TechniqueRef, ...]
+    combinations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class StrategyDoc:
     name: str
     sections: dict[str, str]
     generation_excerpt: str
+    min_sm: int = 0
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,7 @@ class CombinationDoc:
     members: tuple[str, ...]
     generation_excerpt: str
     risk: Optional[RiskProfile]
+    min_sm: int = 0
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,25 @@ def _cheat_ids(value) -> list[str]:
     """Normalize ``"C2, C4, C9"`` or ``["C2", "C4"]`` to a list of ids."""
     parts = value.split(",") if isinstance(value, str) else value
     return [str(part).strip() for part in parts if str(part).strip()]
+
+
+def _sm_number(value: str) -> Optional[int]:
+    """``sm_86`` -> 86, ``sm_90a`` -> 90; None when there is no sm token."""
+    match = re.search(r"sm_(\d+)", value or "")
+    return int(match.group(1)) if match else None
+
+
+def _min_sm(overview: str) -> int:
+    """Minimum compute capability from the Overview's Target architecture line.
+
+    ``all ...`` means no requirement (0); otherwise the first ``sm_NN`` token
+    is the floor (``sm_90a+`` -> 90, ``sm_100a / sm_101a`` -> 100).
+    """
+    match = re.search(r"Target architecture:\s*(.+)", overview or "")
+    line = match.group(1).strip() if match else ""
+    if not line or line.lower().startswith("all"):
+        return 0
+    return _sm_number(line) or 0
 
 
 def _generation_excerpt(text: str) -> str:
@@ -253,6 +275,7 @@ class KnowledgeBase:
                 route=route,
                 diagnosis_method=entry.get("diagnosis_method", "ncu"),
                 techniques=tuple(techniques),
+                combinations=tuple(entry.get("combinations", [])),
             )
 
     def _load_strategy_docs(self):
@@ -276,6 +299,7 @@ class KnowledgeBase:
                 name=name,
                 sections=sections,
                 generation_excerpt=generation,
+                min_sm=_min_sm(sections.get("Overview", "")),
             )
         self._strategy_docs = docs
 
@@ -310,6 +334,15 @@ class KnowledgeBase:
                 members=members,
                 generation_excerpt=generation,
                 risk=self._combination_risks.get(name),
+                # A recipe needs every member, so it inherits the highest floor.
+                min_sm=max(
+                    [_min_sm(sections.get("Overview", ""))]
+                    + [
+                        self._strategy_docs[m].min_sm
+                        for m in members
+                        if m in self._strategy_docs
+                    ]
+                ),
             )
         self._combinations = combinations
         self._combination_lookup = {
@@ -469,6 +502,21 @@ class KnowledgeBase:
                 raise KnowledgeError(
                     f"combination {combination.name}: unknown members {unknown}"
                 )
+        mounted = set()
+        for bottleneck in self.bottlenecks.values():
+            unknown = [
+                c for c in bottleneck.combinations if c not in self._combinations
+            ]
+            if unknown:
+                raise KnowledgeError(
+                    f"bottleneck {bottleneck.name}: unknown combinations {unknown}"
+                )
+            mounted.update(bottleneck.combinations)
+        unmounted = sorted(set(self._combinations) - mounted)
+        if unmounted:
+            raise KnowledgeError(
+                f"combinations not mounted under any bottleneck: {unmounted}"
+            )
 
         self._stats = {
             "bottlenecks": len(self.bottlenecks),
@@ -476,6 +524,9 @@ class KnowledgeBase:
                 len(b.techniques) for b in self.bottlenecks.values()
             ),
             "unique_techniques": len(technique_names),
+            "combination_refs": sum(
+                len(b.combinations) for b in self.bottlenecks.values()
+            ),
             "strategy_docs": len(self._strategy_docs),
             "combination_docs": len(self._combinations),
             "synergy": len(self._synergy),
@@ -488,8 +539,9 @@ class KnowledgeBase:
         }
         expected = {
             "bottlenecks": 19,
-            "optimizations": 147,
+            "optimizations": 139,
             "unique_techniques": 102,
+            "combination_refs": 36,
             "strategy_docs": 102,
             "combination_docs": 30,
             "synergy": 39,
@@ -528,8 +580,21 @@ class KnowledgeBase:
             b for b in self.bottlenecks.values() if b.route == wanted
         ]
 
-    def techniques_for(self, bottleneck: str) -> list[TechniqueRef]:
-        return list(self.bottleneck(bottleneck).techniques)
+    def techniques_for(
+        self, bottleneck: str, gpu_sm: str = ""
+    ) -> list[TechniqueRef]:
+        """Techniques mounted under a bottleneck, usable on ``gpu_sm``.
+
+        An empty ``gpu_sm`` disables the architecture filter.
+        """
+        target = _sm_number(gpu_sm)
+        techniques = []
+        for technique in self.bottleneck(bottleneck).techniques:
+            doc = self._strategy_docs.get(technique.name)
+            if target is not None and doc is not None and doc.min_sm > target:
+                continue
+            techniques.append(technique)
+        return techniques
 
     def strategy_doc(self, name: str) -> Optional[StrategyDoc]:
         return self._strategy_docs.get(name)
@@ -540,29 +605,23 @@ class KnowledgeBase:
     def all_combinations(self) -> list[CombinationDoc]:
         return list(self._combinations.values())
 
-    def combinations_for(self, bottleneck: str) -> list[CombinationDoc]:
-        """Combinations relevant to a diagnosed bottleneck.
+    def combinations_for(
+        self, bottleneck: str, gpu_sm: str = ""
+    ) -> list[CombinationDoc]:
+        """Recipes explicitly mounted under a bottleneck, usable on ``gpu_sm``.
 
-        Kernel bottlenecks match on any shared technique. Launcher recipes
-        must be fully launcher-side; a GEMM recipe that merely shares one
-        technique must not appear in a host-overhead menu.
+        Mounts live in ``optimization_database.json`` (``combinations``): a
+        recipe is listed under the bottleneck its own Overview names, not under
+        every bottleneck that happens to share one member technique.
         """
-        info = self.bottleneck(bottleneck)
-        relevant = {technique.name for technique in info.techniques}
-        launcher_names = {
-            technique.name
-            for launcher in self.bottlenecks_for_route(Route.LAUNCHER)
-            for technique in launcher.techniques
-        }
-        matches = []
-        for combination in self._combinations.values():
-            members = set(combination.members)
-            if not (relevant & members):
+        target = _sm_number(gpu_sm)
+        combinations = []
+        for name in self.bottleneck(bottleneck).combinations:
+            combination = self._combinations[name]
+            if target is not None and combination.min_sm > target:
                 continue
-            if info.route == Route.LAUNCHER and not members <= launcher_names:
-                continue
-            matches.append(combination)
-        return matches
+            combinations.append(combination)
+        return combinations
 
     def synergy_for(self, bottleneck: str) -> list[SynergyRow]:
         rows = [row for row in self._synergy if row.bottleneck == bottleneck]

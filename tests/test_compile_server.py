@@ -1,6 +1,10 @@
 import unittest
 
-from src.servers.compile import clip_error_output, extract_arch_version
+from src.servers.compile import (
+    clip_error_output,
+    extract_arch_version,
+    split_files_for_compilation,
+)
 
 
 class ExtractArchVersionTests(unittest.TestCase):
@@ -32,6 +36,32 @@ class ClipErrorOutputTests(unittest.TestCase):
         self.assertTrue(clipped.endswith("TAIL"))
         self.assertIn("truncated", clipped)
         self.assertLessEqual(len(clipped), 140)
+
+
+class SplitFilesTests(unittest.TestCase):
+    DRIVER = (
+        "#include <torch/torch.h>\n"
+        "void launch_gpu_implementation(void* output, void* A, int64_t N);\n"
+    )
+    DRIVER_TORCH_DECL = (
+        "#include <torch/torch.h>\n"
+        "void launch_gpu_implementation(torch::Tensor output, at::Tensor A);\n"
+    )
+
+    def test_raw_pointer_entry_keeps_torch_out_of_the_kernel_tu(self):
+        main_text, header_text, cuda_text = split_files_for_compilation(
+            self.DRIVER, "__global__ void k() {}\n"
+        )
+        self.assertIn("#include <cstdint>", header_text)
+        self.assertNotIn("torch/torch.h", header_text)
+        self.assertIn("#include <torch/torch.h>", main_text)
+        self.assertIn('#include "cuda_model.cuh"', cuda_text)
+
+    def test_torch_typed_entry_keeps_the_torch_include(self):
+        _, header_text, _ = split_files_for_compilation(
+            self.DRIVER_TORCH_DECL, "__global__ void k() {}\n"
+        )
+        self.assertIn("#include <torch/torch.h>", header_text)
 
 
 if __name__ == "__main__":

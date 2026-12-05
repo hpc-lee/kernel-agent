@@ -27,6 +27,8 @@ from .llm import (
     parse_operator_type,
 )
 from .prompts import (
+    commit_rule_text,
+    extract_host_launch_function,
     build_bottleneck_prompt,
     build_early_stop_prompt,
     build_generation_prompt,
@@ -56,6 +58,8 @@ __all__ = [
     "generate",
     "repair_until_valid",
     "should_stop_early",
+    "commit_rule_text",
+    "bare_launcher",
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
@@ -64,6 +68,15 @@ MAX_REPAIR_CALLS = 10
 MAX_FIX_ATTEMPTS = MAX_REPAIR_CALLS + 1
 NO_LAUNCHER_BOTTLENECK = "no_launcher_bottleneck"
 TOP_K_COVERAGE_THRESHOLD = 0.80
+# A direction that fails to produce a valid candidate this many times in a row
+# is treated as a harness/selection fault, not a bad candidate.
+DIRECTION_FAILURE_LIMIT = 3
+# A technique that fails this many times in a row on the same kernel is
+# blacklisted for the rest of the run.
+TECHNIQUE_FAILURE_LIMIT = 2
+# A bottleneck that is re-diagnosed this many times with no commit forces the
+# next diagnosis to switch categories.
+BOTTLENECK_SWITCH_LIMIT = 3
 
 
 @dataclass
@@ -132,6 +145,43 @@ def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
     return None
 
 
+_BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
+_AROUND_LAUNCH = (
+    "cudaStream",
+    "cudaEvent",
+    "cudaDeviceSynchronize",
+    "cudaHostAlloc",
+    "cudaFuncSetAttribute",
+    "cuTensorMapEncode",
+    "cudaLaunch",
+)
+
+
+def bare_launcher(code: str) -> bool:
+    """True when the launch path is one bare kernel launch with no host work.
+
+    That shape cannot have a launcher-side bottleneck: the non-kernel share is
+    fixed harness/benchmark overhead. The check only skips a pointless LLM
+    question - the kernel route is entered directly.
+    """
+    host = extract_host_launch_function(code)
+    if not host or host.count("<<<") != 1:
+        return False
+    body = re.sub(r"//[^\n]*|/\*.*?\*/", "", host, flags=re.S)
+    body = body[body.find("{") :]
+    return not any(token in body for token in _BEFORE_LAUNCH + _AROUND_LAUNCH)
+
+
+def _clean_kernel_token(name: str) -> str:
+    """Reduce an NCU-displayed kernel name to the source name."""
+    value = (name or "").strip()
+    if "<unnamed>::" in value:
+        value = value.rsplit("<unnamed>::", 1)[-1]
+    if value.startswith("void "):
+        value = value[len("void "):].strip()
+    return value.split("<", 1)[0].strip()
+
+
 def detail_kernel_names(
     top1: Optional[str], source_names: list[str]
 ) -> Optional[list[str]]:
@@ -178,108 +228,111 @@ async def measure_and_route(
             f"ncu_driver.cpp not found next to {driver_path}; profiling driver.cpp"
         )
 
-    durations = await profiler.profile_kernel_durations(binary_path, step_input)
-    if not durations:
-        raise NcuError(
-            f"NCU duration probe returned no kernel durations for {step_input}"
-        )
-
-    kernel_ms = sum(durations.values())
-    non_kernel_ms = max(0.0, current_e2e - kernel_ms)
-    share = non_kernel_ms / current_e2e if current_e2e > 0 else 0.0
-    top_sorted = sorted(durations, key=durations.get, reverse=True)
-
-    top1 = None
-    ncu_summary = ""
-    ncu_kernels: list[str] = []
-    if share > LAUNCHER_ROUTE_SHARE and not force_kernel:
-        route = Route.LAUNCHER
-    else:
-        route = Route.KERNEL
-        top1 = top_sorted[0]
-        try:
-            source_names = find_kernel_names(step_input)
-        except Exception as exc:
+    try:
+        durations = await profiler.profile_kernel_durations(binary_path, step_input)
+        if not durations:
             raise NcuError(
-                f"cannot parse source kernel names from {step_input}: {exc}"
-            ) from exc
+                f"NCU duration probe returned no kernel durations for {step_input}"
+            )
 
-        coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
-        selected = (
-            top_sorted[:2]
-            if coverage < TOP_K_COVERAGE_THRESHOLD and len(top_sorted) > 1
-            else [top1]
-        )
-        profiles: list[tuple[str, str]] = []
-        for rank, name in enumerate(selected, 1):
-            filter_names = detail_kernel_names(name, source_names)
-            if filter_names is None:
-                message = (
-                    f"cannot map NCU kernel {name!r} to source kernel names "
-                    f"{source_names!r} for {step_input}"
-                )
-                if rank == 1:
-                    raise NcuError(message)
-                logger.warning(message + "; skipping secondary kernel")
-                continue
-            ncu_name = filter_names[0]
-            if ncu_name in ncu_kernels:
-                continue
-            try:
-                summary, _ = await profiler.profile_details(
-                    binary_path,
-                    step_input,
-                    kernel_names=filter_names,
-                    durations=durations,
-                )
-            except Exception as exc:
-                if rank == 1:
-                    raise
-                logger.warning(
-                    f"NCU detail failed for secondary kernel {name!r}: {exc}; "
-                    "continuing with the primary kernel"
-                )
-                continue
-            ncu_kernels.append(ncu_name)
-            kernel_share = (
-                100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
-            )
-            profiles.append(
-                (
-                    f"NCU PROFILE — KERNEL {rank}: {ncu_name} "
-                    f"({kernel_share:.1f}% of kernel time)",
-                    summary,
-                )
-            )
-        if len(profiles) > 1:
-            ncu_summary = "\n\n".join(
-                f"{header}\n{summary}" for header, summary in profiles
-            )
-        elif profiles:
-            ncu_summary = profiles[0][1]
+        kernel_ms = sum(durations.values())
+        non_kernel_ms = max(0.0, current_e2e - kernel_ms)
+        share = non_kernel_ms / current_e2e if current_e2e > 0 else 0.0
+        top_sorted = sorted(durations, key=durations.get, reverse=True)
+
+        top1 = None
+        ncu_summary = ""
+        ncu_kernels: list[str] = []
+        if share > LAUNCHER_ROUTE_SHARE and not force_kernel:
+            route = Route.LAUNCHER
         else:
-            ncu_summary = ""
+            route = Route.KERNEL
+            top1 = top_sorted[0]
+            try:
+                source_names = find_kernel_names(step_input)
+            except Exception as exc:
+                raise NcuError(
+                    f"cannot parse source kernel names from {step_input}: {exc}"
+                ) from exc
 
-    evidence = (
-        f"- Route: {route.value}\n"
-        f"- e2e: {current_e2e:.6f} ms\n"
-        f"- kernel (NCU): {kernel_ms:.6f} ms\n"
-        f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
-    )
-    if top1 is not None:
-        coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
-        evidence += (
-            f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms, "
-            f"{coverage * 100:.1f}% of kernel time)\n"
-        )
-    if kernel_ms > 0:
-        evidence += "- kernel duration split:\n"
-        for name in top_sorted:
-            pct = 100.0 * durations[name] / kernel_ms
-            evidence += (
-                f"  - {name}: {durations[name]:.6f} ms "
-                f"({pct:.1f}% of kernel time)\n"
+            coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
+            selected = (
+                top_sorted[:2]
+                if coverage < TOP_K_COVERAGE_THRESHOLD and len(top_sorted) > 1
+                else [top1]
             )
+            profiles: list[tuple[str, str]] = []
+            for rank, name in enumerate(selected, 1):
+                filter_names = detail_kernel_names(name, source_names)
+                if filter_names is None:
+                    message = (
+                        f"cannot map NCU kernel {name!r} to source kernel names "
+                        f"{source_names!r} for {step_input}"
+                    )
+                    if rank == 1:
+                        raise NcuError(message)
+                    logger.warning(message + "; skipping secondary kernel")
+                    continue
+                ncu_name = filter_names[0]
+                if ncu_name in ncu_kernels:
+                    continue
+                try:
+                    summary, _ = await profiler.profile_details(
+                        binary_path,
+                        step_input,
+                        kernel_names=filter_names,
+                        durations=durations,
+                    )
+                except Exception as exc:
+                    if rank == 1:
+                        raise
+                    logger.warning(
+                        f"NCU detail failed for secondary kernel {name!r}: {exc}; "
+                        "continuing with the primary kernel"
+                    )
+                    continue
+                ncu_kernels.append(ncu_name)
+                kernel_share = (
+                    100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
+                )
+                profiles.append(
+                    (
+                        f"NCU PROFILE — KERNEL {rank}: {ncu_name} "
+                        f"({kernel_share:.1f}% of kernel time)",
+                        summary,
+                    )
+                )
+            if len(profiles) > 1:
+                ncu_summary = "\n\n".join(
+                    f"{header}\n{summary}" for header, summary in profiles
+                )
+            elif profiles:
+                ncu_summary = profiles[0][1]
+            else:
+                ncu_summary = ""
+
+        evidence = (
+            f"- Route: {route.value}\n"
+            f"- e2e: {current_e2e:.6f} ms\n"
+            f"- kernel (NCU): {kernel_ms:.6f} ms\n"
+            f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
+        )
+        if top1 is not None:
+            coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
+            evidence += (
+                f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms, "
+                f"{coverage * 100:.1f}% of kernel time)\n"
+            )
+        if kernel_ms > 0:
+            evidence += "- kernel duration split:\n"
+            for name in top_sorted:
+                pct = 100.0 * durations[name] / kernel_ms
+                evidence += (
+                    f"  - {name}: {durations[name]:.6f} ms "
+                    f"({pct:.1f}% of kernel time)\n"
+                )
+    finally:
+        Path(binary_path).unlink(missing_ok=True)
 
     return Measurement(
         e2e_ms=current_e2e,
@@ -308,6 +361,7 @@ async def diagnose(
     step: int,
     logger,
     model: str = "",
+    history: str = "",
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback."""
     if measurement.route == Route.KERNEL and not (
@@ -333,6 +387,7 @@ async def diagnose(
             ncu_summary=measurement.ncu_summary,
             evidence=measurement.evidence,
             ncu_kernels=measurement.ncu_kernels,
+            history=history,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
@@ -366,7 +421,12 @@ async def diagnose(
     target_raw = parse_field(text, "TARGET_KERNEL")
     target_kernel = target_default
     if measurement.ncu_kernels:
-        matched_target = match_name(list(measurement.ncu_kernels), target_raw)
+        matched_target = match_name(
+            list(measurement.ncu_kernels), target_raw
+        ) or match_name(
+            list(measurement.ncu_kernels),
+            _clean_kernel_token(target_raw or ""),
+        )
         if matched_target is not None:
             target_kernel = matched_target
         elif target_raw:
@@ -451,23 +511,36 @@ async def choose_technique(
     logger,
     model: str = "",
     previous_technique: str = "",
+    gpu_sm: str = "",
+    history=None,
 ) -> Optional[TechniqueChoice]:
-    """Pick one technique or combination; None means the menu is exhausted."""
+    """Pick one technique or combination; None means the menu is exhausted.
+
+    Entries are screened by architecture usability and by this operator's own
+    record: a technique that already failed ``TECHNIQUE_FAILURE_LIMIT`` times
+    on this kernel is dropped for the rest of the run.
+    """
     info = kb.bottleneck(diagnosis.bottleneck)
+
+    def usable(name: str) -> bool:
+        if name == previous_technique:
+            return False
+        if history and history.get(name, (0, 0, 0))[2] >= TECHNIQUE_FAILURE_LIMIT:
+            return False
+        return True
+
     techniques = []
     seen = set()
-    for technique in info.techniques:
-        if technique.name == previous_technique:
-            continue
-        if technique.name in seen:
+    for technique in kb.techniques_for(info.name, gpu_sm):
+        if technique.name in seen or not usable(technique.name):
             continue
         seen.add(technique.name)
         techniques.append(technique)
 
     combinations = [
         combination
-        for combination in kb.combinations_for(info.name)
-        if combination.name != previous_technique
+        for combination in kb.combinations_for(info.name, gpu_sm)
+        if usable(combination.name)
     ]
     if not techniques and not combinations:
         return None
@@ -483,6 +556,8 @@ async def choose_technique(
         evidence=measurement.evidence,
         target_kernel=diagnosis.target_kernel or "",
         previous_technique=previous_technique,
+        gpu_sm=gpu_sm,
+        history=history,
     )
 
     try:
@@ -553,24 +628,26 @@ async def choose_technique(
         f"LLM selected unknown or repeated technique {selected!r}; "
         "using deterministic fallback"
     )
-    if techniques:
-        first = techniques[0]
-        doc = kb.strategy_doc(first.name)
-        return TechniqueChoice(
-            name=first.name,
-            kind="single",
-            reason=reason,
-            generation_excerpt=(
-                doc.generation_excerpt if doc else first.description
-            ),
-        )
-    first_combination = combinations[0]
-    doc = kb.combination_doc(first_combination.name)
+
+    def never_tried(name: str) -> bool:
+        return not history or not history.get(name, (0, 0, 0))[:2]
+
+    pool = [
+        (t.name, "single", kb.strategy_doc(t.name)) for t in techniques
+    ] + [
+        (c.name, "combination", kb.combination_doc(c.name))
+        for c in combinations
+    ]
+    pool.sort(key=lambda item: (not never_tried(item[0]), item[1] != "single"))
+    name, kind, doc = pool[0]
+    fallback_desc = next(
+        (t.description for t in techniques if t.name == name), ""
+    )
     return TechniqueChoice(
-        name=first_combination.name,
-        kind="combination",
+        name=name,
+        kind=kind,
         reason=reason,
-        generation_excerpt=doc.generation_excerpt if doc else "",
+        generation_excerpt=(doc.generation_excerpt if doc else fallback_desc),
     )
 
 
@@ -587,6 +664,7 @@ async def generate(
     folder: Path,
     step: int,
     logger,
+    commit_rule: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -601,6 +679,9 @@ async def generate(
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
         target_kernel=diagnosis.target_kernel or "",
+        diagnosis_reason=diagnosis.reason,
+        selection_reason=choice.reason,
+        commit_rule=commit_rule,
     )
     text = await chat.complete(prompt.text, step=step, purpose="generate")
     try:
@@ -635,6 +716,7 @@ async def should_stop_early(
     version_count: int,
     step: int,
     logger,
+    steps_since_commit: int = 0,
 ) -> bool:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
@@ -655,6 +737,7 @@ async def should_stop_early(
         version_count=version_count,
         step=step,
         ncu_kernels=measurement.ncu_kernels,
+        steps_since_commit=steps_since_commit,
     )
     try:
         text = await chat.complete(

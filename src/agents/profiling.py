@@ -35,7 +35,8 @@ __all__ = [
     "UTILIZATION_METRICS",
 ]
 
-# The 30 detail metrics from ncu_profiling.md, grouped for prompt rendering.
+# Detail metrics, grouped for prompt rendering: the 30 from ncu_profiling.md
+# plus the FP64 pipe, L2 atomic traffic, and the remaining warp-stall reasons.
 PROFILE_METRIC_GROUPS = [
     (
         "Duration & Throughput (SOL)",
@@ -99,6 +100,10 @@ PROFILE_METRIC_GROUPS = [
                 "smsp__inst_executed_pipe_xu.avg.pct_of_peak_sustained_active",
                 "XU (special function) pipe utilization",
             ),
+            (
+                "smsp__inst_executed_pipe_fp64.avg.pct_of_peak_sustained_active",
+                "FP64 (double) pipe utilization",
+            ),
         ],
     ),
     (
@@ -122,6 +127,10 @@ PROFILE_METRIC_GROUPS = [
                 "l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum",
                 "Local memory store sectors (register spills)",
             ),
+            (
+                "lts__t_sectors_srcunit_tex_op_atom.sum",
+                "L2 atomic sectors (global atomics)",
+            ),
         ],
     ),
     (
@@ -142,6 +151,42 @@ PROFILE_METRIC_GROUPS = [
             (
                 "smsp__warp_issue_stalled_barrier_per_warp_active.pct",
                 "Stall: barrier",
+            ),
+            (
+                "smsp__warp_issue_stalled_lg_throttle_per_warp_active.pct",
+                "Stall: LG throttle (global/local load-store queue full)",
+            ),
+            (
+                "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct",
+                "Stall: MIO throttle (shared-memory/special-math queue full)",
+            ),
+            (
+                "smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct",
+                "Stall: math pipe throttle (execution pipe busy)",
+            ),
+            (
+                "smsp__warp_issue_stalled_not_selected_per_warp_active.pct",
+                "Stall: not selected (ready, scheduler picked another warp)",
+            ),
+            (
+                "smsp__warp_issue_stalled_no_instruction_per_warp_active.pct",
+                "Stall: no instruction (fetch / instruction cache)",
+            ),
+            (
+                "smsp__warp_issue_stalled_imc_miss_per_warp_active.pct",
+                "Stall: IMC miss (constant cache)",
+            ),
+            (
+                "smsp__warp_issue_stalled_drain_per_warp_active.pct",
+                "Stall: drain (pending stores at exit)",
+            ),
+            (
+                "smsp__warp_issue_stalled_membar_per_warp_active.pct",
+                "Stall: membar (memory fence)",
+            ),
+            (
+                "smsp__warp_issue_stalled_branch_resolving_per_warp_active.pct",
+                "Stall: branch resolving",
             ),
         ],
     ),
@@ -240,7 +285,7 @@ _DURATION_METRIC = "gpu__time_duration.sum"
 
 _NOT_COLLECTED = (
     "NOT COLLECTED: absolute DRAM/L2 byte counts, per-instruction counts, "
-    "source-level counters, the other warp-stall reasons, and roofline points. "
+    "source-level counters, and roofline points. "
     "Byte counts must come from the driver's BENCH_LINE, not NCU."
 )
 
@@ -288,8 +333,12 @@ class KernelProfiler:
         return df["Kernel Name"].astype(str).str.split("(").str[0].str.strip()
 
     @staticmethod
-    def _duration_ms(group: pd.DataFrame) -> float:
-        """Median gpu__time_duration.sum of one kernel group, in ms."""
+    def _duration_ms(group: pd.DataFrame, total: bool = False) -> float:
+        """gpu__time_duration.sum of one kernel group, in ms.
+
+        Median over the kernel's launches by default; ``total=True`` sums them
+        (the kernel's whole cost within one launch_gpu_implementation call).
+        """
         rows = group[group["Metric Name"] == _DURATION_METRIC]
         if rows.empty:
             return 0.0
@@ -298,9 +347,10 @@ class KernelProfiler:
             if "Metric Unit" in rows.columns
             else ""
         )
-        value = pd.to_numeric(
+        values = pd.to_numeric(
             rows["Metric Value"].astype(str).str.replace(",", ""), errors="coerce"
-        ).median()
+        )
+        value = values.sum() if total else values.median()
         if pd.isna(value):
             return 0.0
         if "nsec" in unit or unit == "ns":
@@ -377,7 +427,7 @@ class KernelProfiler:
 
         df["_kernel"] = self._base_kernel_names(df)
         durations = {
-            str(name): self._duration_ms(group)
+            str(name): self._duration_ms(group, total=True)
             for name, group in df.groupby("_kernel")
         }
         if not durations:

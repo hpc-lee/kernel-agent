@@ -424,3 +424,57 @@ shared_memory_tiled_swizzle
 - [NVIDIA CUDA C++ Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/)
 - [NVIDIA CUTLASS repository](https://github.com/NVIDIA/cutlass)
 - [TensorRT-LLM Nsight Compute bottleneck guide](https://github.com/nvidia/tensorrt-llm/blob/530bc969338517c430b3bdb1e69d7ed8d0589129/.claude/skills/perf-nsight-compute-analysis/references/bottleneck-guide.md)
+
+---
+
+## 8. 二次审计（2026-12-06，对照当前代码与 `kernel-cuda-init/level1-oneshape`）
+
+### 8.1 覆盖：19 类是否满足全部算子瓶颈
+
+- 与公司 `reference/company_database.json` 逐条比对：19 个瓶颈名称、147 条单技术引用完全一致；
+  差异只在本地新增的 `route` / `diagnosis_method` 与改写过的 `profiler_signals`。
+- 但 `profiler_signals` 有 4 条被截断在 `(e.g.` / `(i.e.`：`instruction_mix_suboptimal`、
+  `low_occupancy_register_pressure`、`wave_quantization`、`synchronization_bound`；已按参考库补全。
+- `dependency_latency_bound` 的 `stalled_wait / short_scoreboard` 会让 shared-memory 受限的
+  kernel 被误判；已改为只认 `stalled_wait`，并注明 dominant `short_scoreboard` 指向
+  `shared_memory_bandwidth_saturated` / `memory_bank_conflicts`。
+- 官方 triage 清单里仍缺独立类别的：atomic 争用、LSU wavefront / lg_throttle、instruction/constant
+  cache、memory fence。它们现在只能落在相邻类别，靠新增的 stall 指标（`lg_throttle`、`mio_throttle`、
+  `math_pipe_throttle`、`not_selected`、`no_instruction`、`imc_miss`、`drain`、`membar`、
+  `branch_resolving`）和 `L2 atomic sectors`、`FP64 pipe` 来区分。**新增类别是对齐论文的破坏性改动，
+  本次不做，只保留证据。**
+
+### 8.2 策略挂载
+
+- 删除 10 条无因果依据的挂载（审计 §3.2 的 P0 项）：`bank_conflict_padding` 7→2、
+  `memory_layout_permutation` 5→3、`fast_math_optimization` 从 `memory_bandwidth_saturated` 删除、
+  `integer_arithmetic_optimization` 从 `l2_bandwidth_saturated` 删除、`shared_memory_optimization`
+  从 `memory_bandwidth_saturated` 删除。
+- 补 2 条缺失挂载（都是已有文档、只是没有瓶颈引用）：`algorithmic_changes` →
+  `insufficient_parallelism`（串行前缀和/累积积改为分块扫描 + carry），`fused_operations` →
+  `high_level_inefficiency`（多 kernel 的 reset/reduce/finalize 融合）。
+- 结果：单技术引用 147→139，唯一技术仍 102；与论文的 147 不再逐字一致，差异是修正后的账。
+
+### 8.3 组合策略
+
+- 原实现按“任一成员交集”挂载，113 条引用（论文 26 条），一个 GEMM recipe 会出现在 5-7 个
+  不相关瓶颈下。改为在 `optimization_database.json` 里按各组合 Overview 自述的瓶颈**显式挂载**：
+  36 条引用、30 个组合全部可达（`two_stage_reduction` 同时挂在 `high_level_inefficiency` 与
+  `insufficient_parallelism`，前者是 12-04 跑出 2.17x 的那条路）。
+- 加载器现在校验“每个组合至少被一个瓶颈挂载”，避免静默失效。
+
+### 8.4 架构过滤
+
+- 加载时从 Overview 的 `Target architecture` 解析 `sm_NN` 下限；组合取成员下限的最大值。
+- `techniques_for` / `combinations_for` 接受 `GPU_SM` 并过滤。A40（sm_86）上
+  `compute_throughput_saturated` 从 15 单技术/10 组合降到 10/2；10 个单技术（TMA、wgmma、
+  tcgen05、cluster、setmaxnreg…）与 13 个组合不再进入菜单。
+
+### 8.5 仍缺失（建议下一步）
+
+- 算子族配方：scan（并行前缀和）、conv（implicit GEMM / depthwise / transposed）、
+  norm/loss（单趟融合 + fp32 累加而非 fp64）、pooling、elementwise 流式。现有 102 篇是“技术”
+  而非“算子族 playbook”，LLM 只能靠 `algorithmic_changes` 泛化。
+- 组合的实测先验：39 条 synergy 仍只覆盖 5 个瓶颈，`memory_bandwidth_saturated`、
+  `cache_inefficient`、`thread_divergence_high`、`wave_quantization`、`l2_bandwidth_saturated` 为空。
+- 新增瓶颈类别（atomic / LSU / icache / fence）需要同步 NCU 指标与菜单，改动面大，需单独立项。

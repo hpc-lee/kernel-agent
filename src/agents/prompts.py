@@ -36,6 +36,7 @@ __all__ = [
     "render_strong_signatures",
     "extract_harness_contract",
     "build_early_stop_prompt",
+    "extract_host_launch_function",
 ]
 
 
@@ -189,20 +190,56 @@ def _short_combination_excerpt(doc) -> str:
     return "\n".join(parts).strip()
 
 
+def render_history_line(history, name: str) -> str:
+    """Per-operator outcome record for one menu entry."""
+    if not history:
+        return "    this operator: never tried"
+    attempts, commits, fails = history.get(name, (0, 0, 0))
+    if not attempts and not fails:
+        return "    this operator: never tried"
+    return (
+        f"    this operator: attempted {attempts}, committed {commits}, "
+        f"failed {fails}"
+    )
+
+
+def render_history(history, candidates) -> str:
+    """Tried / never-tried split so the selection can follow the 3x rule."""
+    if not history:
+        return ""
+    tried = []
+    fresh = []
+    for name in candidates:
+        attempts, commits, fails = history.get(name, (0, 0, 0))
+        if attempts or fails:
+            tried.append(f"{name} (attempted {attempts}, committed {commits}, failed {fails})")
+        else:
+            fresh.append(name)
+    lines = []
+    if tried:
+        lines.append("Already tried on this operator: " + "; ".join(tried))
+    if fresh:
+        lines.append("Never tried on this operator: " + ", ".join(fresh))
+    return "\n".join(lines)
+
+
 def render_strategy_menu(
     kb: KnowledgeBase,
     bottleneck: str,
     exclude: str = "",
+    gpu_sm: str = "",
+    history=None,
 ) -> str:
     lines = []
     seen = set()
-    for technique in kb.techniques_for(bottleneck):
+    for technique in kb.techniques_for(bottleneck, gpu_sm):
         if technique.name == exclude:
             continue
         if technique.name in seen:
             continue
         seen.add(technique.name)
         lines.append(f"  - {technique.name}: {technique.description}")
+        lines.append(render_history_line(history, technique.name))
         risk_line = render_risk_line(kb.risk(technique.name))
         if risk_line:
             lines.append(risk_line)
@@ -218,9 +255,11 @@ def render_combination_menu(
     kb: KnowledgeBase,
     bottleneck: str | None = None,
     exclude: str = "",
+    gpu_sm: str = "",
+    history=None,
 ) -> str:
     combinations = (
-        kb.combinations_for(bottleneck)
+        kb.combinations_for(bottleneck, gpu_sm)
         if bottleneck
         else kb.all_combinations()
     )
@@ -235,6 +274,7 @@ def render_combination_menu(
             f"  - {combination.name}: "
             f"{' -> '.join(combination.members)}"
         )
+        lines.append(render_history_line(history, combination.name))
         risk_line = render_risk_line(combination.risk)
         if risk_line:
             lines.append(risk_line)
@@ -379,6 +419,34 @@ def _bullet_block(lines: list[str]) -> str:
     return "\n".join(f"  - {line}" for line in lines)
 
 
+def _function_body(text: str, name: str) -> str:
+    """Body of the first ``name(...) { ... }`` definition in *text*."""
+    match = re.search(rf"\b{re.escape(name)}\s*\(", text)
+    if not match:
+        return ""
+    close = _scan_balanced(text, match.end() - 1, "(", ")")
+    if close < 0:
+        return ""
+    brace = text.find("{", close)
+    if brace < 0:
+        return ""
+    end = _scan_balanced(text, brace, "{", "}")
+    return text[brace + 1 : end] if end > 0 else ""
+
+
+def _distinct_launch_calls(text: str) -> set:
+    """Distinct launch statements in *text* (whitespace-normalized)."""
+    calls = set()
+    for match in _LAUNCH_CALL_RE.finditer(text):
+        start = match.start()
+        close = _scan_balanced(text, match.end() - 1, "(", ")")
+        if close < 0:
+            continue
+        statement = re.sub(r"\s+", " ", text[start : close + 1]).strip()
+        calls.add(statement)
+    return calls
+
+
 def extract_harness_contract(driver_code: str) -> str:
     """Extract the kernel-relevant contract from driver.cpp.
 
@@ -404,38 +472,31 @@ def extract_harness_contract(driver_code: str) -> str:
         ) and name not in dtypes:
             dtypes.append(name)
 
-    shapes: list[str] = []
-    for line in lines:
-        if any(
-            token in line
-            for token in ("torch::randn", "torch::rand", "torch::zeros", "torch::empty")
-        ):
-            for shape in _SHAPE_RE.findall(line):
-                if shape not in shapes:
-                    shapes.append(shape)
-
-    constants = [line for line in lines if _CONST_LINE_RE.search(line)]
+    verify_body = _function_body(text, "verify")
+    bench_body = _function_body(text, "bench")
+    inputs = [
+        line.strip()
+        for line in verify_body.splitlines()
+        if re.match(r"auto\s+\w+\s*=", line.strip())
+    ]
+    constants = [
+        line
+        for line in lines
+        if _CONST_LINE_RE.search(line)
+        and not re.search(r"\bmid\b|\btimes\b|\bpassed\b", line)
+    ]
     output_alloc = [line for line in lines if _OUTPUT_ALLOC_RE.search(line)]
     reference = [line for line in lines if _REFERENCE_RE.search(line)]
     tolerance = [line for line in lines if _TOLERANCE_RE.search(line)]
-    timing = [line for line in lines if _TIMING_RE.search(line)]
-
-    declaration_lines = (
-        {re.sub(r"\s+", " ", entry_match.group(0)).strip()}
-        if entry_match
-        else set()
-    )
-    launch_lines = [
-        line
-        for line in lines
-        if "launch_gpu_implementation" in line.replace(" ", "")
-        and "void " not in line
-        and line not in declaration_lines
-        and not line.startswith("//")
+    if not tolerance:
+        tolerance = [line for line in constants if "kTol" in line]
+    timing = [
+        line for line in constants
+        if re.search(r"\b(kWarmup|kTrials)\b", line)
     ]
-    launch_count = max(
-        0,
-        len(_LAUNCH_CALL_RE.findall(text)) - (1 if entry_match else 0),
+    timed_launches = len(_distinct_launch_calls(bench_body))
+    launch_count = timed_launches or max(
+        0, len(_LAUNCH_CALL_RE.findall(text)) - (1 if entry_match else 0)
     )
 
     parts = [
@@ -444,8 +505,12 @@ def extract_harness_contract(driver_code: str) -> str:
     ]
     if dtypes:
         parts.append("- Dtypes: " + ", ".join(dtypes))
-    if shapes:
-        parts.append("- Tensor shapes: " + "; ".join(shapes))
+    inputs = _contract_lines(inputs, limit=6)
+    if inputs:
+        parts.append(
+            "- Input tensors (built in verify(); these are the real shapes "
+            "and value ranges):\n" + _bullet_block(inputs)
+        )
     constants = _contract_lines(constants)
     if constants:
         parts.append("- Shape/constant setup:\n" + _bullet_block(constants))
@@ -455,18 +520,15 @@ def extract_harness_contract(driver_code: str) -> str:
     reference = _contract_lines(reference, limit=5)
     if reference:
         parts.append("- Reference semantics:\n" + _bullet_block(reference))
-    tolerance = _contract_lines(tolerance, limit=5)
+    tolerance = _contract_lines(tolerance, limit=3)
     if tolerance:
         parts.append(
             "- Tolerance / validation:\n" + _bullet_block(tolerance)
         )
     parts.append(f"- Kernel launches per timed call: {launch_count}")
-    launch_lines = _contract_lines(launch_lines, limit=3)
-    if launch_lines:
-        parts.append("- Launch calls:\n" + _bullet_block(launch_lines))
-    timing = _contract_lines(timing, limit=5)
+    timing = _contract_lines(timing, limit=3)
     if timing:
-        parts.append("- Timing/benchmark hooks:\n" + _bullet_block(timing))
+        parts.append("- Benchmark protocol:\n" + _bullet_block(timing))
     return "\n".join(parts)
 
 
@@ -487,6 +549,7 @@ def build_bottleneck_prompt(
     ncu_summary: str = "",
     evidence: str = "",
     ncu_kernels: tuple[str, ...] = (),
+    history: str = "",
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU)."""
     if len(ncu_kernels) > 1:
@@ -530,6 +593,26 @@ def build_bottleneck_prompt(
             "reduction, scan, transpose, other. State it in OPERATOR_TYPE; it "
             "is used when selecting an optimization strategy.",
         ),
+        _section(
+            "OPERATOR-TYPE DIRECTION",
+            "The type is a guide, not a filter - every category stays "
+            "selectable.\n"
+            "- gemm / conv: when the profile is memory- or issue-busy without "
+            "tensor cores in use, compute_throughput_saturated is the usual "
+            "primary direction; busy memory is often just the not-yet-tensor-"
+            "core state.\n"
+            "- elementwise / data movement: DRAM / L2 / L1 bandwidth "
+            "categories are the primary direction.\n"
+            "- reduction: look at the second stage - too few blocks for the "
+            "final combine, atomics or synchronization, the second pass of a "
+            "two-pass implementation.\n"
+            "- scan: the challenge is exposing parallelism (a serial "
+            "per-thread recurrence), not bandwidth or compute throughput.\n"
+            "- transpose: memory_latency_bound and layout/coalescing "
+            "categories dominate.\n"
+            "- other: diagnose from the code and the NCU numbers alone.",
+        ),
+        _section("DIAGNOSIS HISTORY", history),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("TARGET SELECTION", target_text),
@@ -667,7 +750,7 @@ def _scan_balanced(text: str, start: int, opener: str, closer: str) -> int:
     return -1
 
 
-def _extract_host_launch_function(code: str) -> str:
+def extract_host_launch_function(code: str) -> str:
     """Extract the ``launch_gpu_implementation`` definition from init.cu."""
     if not code:
         return ""
@@ -730,7 +813,7 @@ def build_launcher_prompt(
     if "- Route:" not in split:
         split = "- Route: launcher (non-kernel share > 20%)\n" + split
 
-    host_code = _extract_host_launch_function(code)
+    host_code = extract_host_launch_function(code)
     if host_code:
         host_text = (
             "Host-side launch path extracted from init.cu; kernel bodies and "
@@ -830,16 +913,23 @@ def build_technique_prompt(
     evidence: str = "",
     target_kernel: str = "",
     previous_technique: str = "",
+    gpu_sm: str = "",
+    history=None,
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
     info = kb.bottleneck(bottleneck)
     is_kernel = info.route == Route.KERNEL
     strategy_text = render_strategy_menu(
-        kb, bottleneck, exclude=previous_technique
+        kb, bottleneck, exclude=previous_technique, gpu_sm=gpu_sm,
+        history=history,
     )
     combination_text = render_combination_menu(
-        kb, bottleneck=bottleneck, exclude=previous_technique
+        kb, bottleneck=bottleneck, exclude=previous_technique, gpu_sm=gpu_sm,
+        history=history,
     )
+    menu_names = [
+        t.name for t in kb.techniques_for(bottleneck, gpu_sm)
+    ] + [c.name for c in kb.combinations_for(bottleneck, gpu_sm)]
     sections = [
         _section(
             "ROLE",
@@ -884,6 +974,10 @@ def build_technique_prompt(
             ),
         ),
         _section(
+            "PER-OPERATOR HISTORY",
+            render_history(history, menu_names),
+        ),
+        _section(
             "AVAILABLE OPTIMIZATIONS",
             (
                 "Strategies that target this bottleneck:\n" + strategy_text
@@ -907,11 +1001,16 @@ def build_technique_prompt(
             "not selectable in this run. Return the name exactly as listed.\n\n"
             "Selection priority:\n"
             "1. Applicability conditions match the current code and NCU "
-            "evidence.\n"
-            "2. Lower measured risk.\n"
-            "3. For otherwise equal entries, prefer a true lever over a "
-            "position trap.\n"
-            "4. Otherwise prefer a single technique over a combination.\n\n"
+            "evidence. A technique whose scenarios do not match loses to one "
+            "whose scenarios match.\n"
+            "2. PREFER A NEVER-TRIED ENTRY. Measured history: a technique's "
+            "first use on a kernel commits about 3x more often than a retry. "
+            "Re-try an already-tried entry only when it committed on this "
+            "operator and the code has changed materially since.\n"
+            "3. Never pick an entry that already failed twice on this "
+            "operator unless nothing else fits.\n"
+            "4. Lower measured risk, then a true lever over a position trap.\n"
+            "5. Otherwise prefer a single technique over a combination.\n\n"
             "If no listed entry is ideal, select the closest existing entry. "
             "You may also propose a new strategy in PROPOSED_STRATEGY with "
             "PROPOSED_STRATEGY_DESCRIPTION; the proposal is recorded for "
@@ -961,6 +1060,21 @@ def _modification_scope(route: str, target_kernel: str) -> str:
     )
 
 
+def commit_rule_text() -> str:
+    """The measured gate the candidate must clear (from config)."""
+    from ..config import config
+
+    threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.02)
+    return (
+        f"The harness benchmarks the whole launch_gpu_implementation() call "
+        f"and commits this candidate only if it is at least {threshold:g}x "
+        f"FASTER than the current version. A change that is neutral or slower "
+        f"is discarded. Spend the change where it can produce a measurable "
+        f"win on the timed call (including the launcher path when the timed "
+        f"call includes copies or extra launches)."
+    )
+
+
 def build_generation_prompt(
     kb: KnowledgeBase,
     *,
@@ -974,6 +1088,9 @@ def build_generation_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     target_kernel: str = "",
+    diagnosis_reason: str = "",
+    selection_reason: str = "",
+    commit_rule: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -990,8 +1107,11 @@ def build_generation_prompt(
             f"- Bottleneck: {bottleneck}\n"
             f"- Route: {route}\n"
             + (f"- Target kernel: {target_kernel}\n" if target_kernel else "")
+            + (f"- Why this bottleneck: {diagnosis_reason}\n" if diagnosis_reason else "")
+            + (f"- Why this technique: {selection_reason}\n" if selection_reason else "")
             + f"\nMEASURED EVIDENCE:\n{evidence or '- (not provided)'}",
         ),
+        _section("COMMIT RULE", commit_rule),
         _section(
             "MODIFICATION SCOPE",
             _modification_scope(route, target_kernel),
@@ -1076,6 +1196,7 @@ def build_early_stop_prompt(
     version_count: int,
     step: int,
     ncu_kernels: tuple[str, ...] = (),
+    steps_since_commit: int = 0,
 ) -> Prompt:
     """Decide whether the current kernel is at its practical ceiling."""
     speedup = initial_e2e / current_e2e if current_e2e > 0 else 0.0
@@ -1098,6 +1219,7 @@ def build_early_stop_prompt(
             f"- Speedup vs V0: {speedup:.3f}x\n"
             f"- Committed versions: {version_count}\n"
             f"- Optimization step: {step}\n"
+            f"- Steps since the last commit: {steps_since_commit}\n"
             f"- Profiled kernels: {targets}",
         ),
         _section("MEASURED EVIDENCE", evidence),
