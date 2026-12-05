@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -12,6 +13,7 @@ from .errors import FeedbackError, NcuError
 from .execution import (
     KernelEvaluator,
     classify_error,
+    classify_failure,
     extract_error_report,
     repair_guidance,
 )
@@ -519,14 +521,57 @@ async def repair_until_valid(
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
         try:
-            await lint_cu(
-                driver_path,
-                current,
-                gpu_sm,
-                timeout=120,
-                job_name=f"{current} (lint)",
+            lint_start = time.monotonic()
+            try:
+                await lint_cu(
+                    driver_path,
+                    current,
+                    gpu_sm,
+                    timeout=120,
+                    job_name=f"{current} (lint)",
+                )
+            except Exception as exc:
+                artifacts.log_check(
+                    folder,
+                    step=step,
+                    attempt=attempt,
+                    stage="lint",
+                    success=False,
+                    elapsed_s=time.monotonic() - lint_start,
+                    error_type=classify_failure(exc).value,
+                )
+                raise
+            artifacts.log_check(
+                folder,
+                step=step,
+                attempt=attempt,
+                stage="lint",
+                success=True,
+                elapsed_s=time.monotonic() - lint_start,
             )
-            binary_path = await evaluator.compile_and_validate(current)
+
+            evaluate_start = time.monotonic()
+            try:
+                binary_path = await evaluator.compile_and_validate(current)
+            except Exception as exc:
+                artifacts.log_check(
+                    folder,
+                    step=step,
+                    attempt=attempt,
+                    stage="evaluate",
+                    success=False,
+                    elapsed_s=time.monotonic() - evaluate_start,
+                    error_type=classify_failure(exc).value,
+                )
+                raise
+            artifacts.log_check(
+                folder,
+                step=step,
+                attempt=attempt,
+                stage="evaluate",
+                success=True,
+                elapsed_s=time.monotonic() - evaluate_start,
+            )
             return Validation(
                 code=code,
                 binary_path=Path(binary_path),

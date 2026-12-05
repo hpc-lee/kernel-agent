@@ -52,6 +52,26 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["bottleneck"], "b")
         self.assertFalse(entry["success"])
 
+    def test_log_check(self):
+        artifacts.log_check(
+            self.folder,
+            step=2,
+            attempt=3,
+            stage="lint",
+            success=False,
+            elapsed_s=0.5,
+            error_type="lint",
+        )
+        entry = json.loads(
+            (self.folder / "check_stats.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(entry["step"], 2)
+        self.assertEqual(entry["attempt"], 3)
+        self.assertEqual(entry["stage"], "lint")
+        self.assertFalse(entry["success"])
+        self.assertEqual(entry["elapsed_s"], 0.5)
+        self.assertEqual(entry["error_type"], "lint")
+
     def test_selection_history(self):
         artifacts.record_selection(self.folder, "entry one")
         artifacts.record_selection(self.folder, "entry two")

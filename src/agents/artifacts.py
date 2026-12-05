@@ -4,7 +4,8 @@ Keeps the existing on-disk schema: V{n}/init.cu, versions.jsonl,
 optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Full LLM
 request / reasoning / response texts are written by llm.py under
 llm_requests/, llm_reasonings/, llm_responses/, with llm_calls.jsonl as the
-per-call index, token summary, and latency record.
+per-call index, token summary, and latency record. check_stats.jsonl records
+per-stage lint/evaluate success rate and elapsed time.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ __all__ = [
     "now_str",
     "append_jsonl",
     "log_step",
+    "log_check",
     "log_version",
     "record_selection",
     "load_selection_history",
@@ -60,6 +62,30 @@ def log_step(
             "success": success,
             "e2e_ms": e2e_ms,
             "message": message,
+        },
+    )
+
+
+def log_check(
+    folder: Path,
+    *,
+    step: int,
+    attempt: int,
+    stage: str,
+    success: bool,
+    elapsed_s: float,
+    error_type: str | None = None,
+) -> None:
+    append_jsonl(
+        Path(folder) / "check_stats.jsonl",
+        {
+            "time": now_str(),
+            "step": step,
+            "attempt": attempt,
+            "stage": stage,
+            "success": success,
+            "elapsed_s": round(elapsed_s, 3),
+            "error_type": error_type,
         },
     )
 

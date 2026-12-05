@@ -2,6 +2,7 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import os
+import re
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pathlib import Path
@@ -30,10 +31,14 @@ def get_cmake_prefix_path() -> str:
 
 
 def extract_arch_version(sm_version: str) -> str:
-    assert "sm" in sm_version, f"Invalid sm version format: {sm_version}"
-    arch_version = sm_version.split("sm_")[1]
-    assert int(arch_version) >= 50, f"Invalid sm version: {sm_version}"
-    return arch_version
+    """Return the nvcc arch suffix, preserving the Hopper/Blackwell ``a``."""
+    match = re.fullmatch(r"sm_(\d+)(a?)", sm_version)
+    if not match:
+        raise ValueError(f"Invalid sm version format: {sm_version}")
+    base, suffix = match.groups()
+    if int(base) < 50:
+        raise ValueError(f"Invalid sm version: {sm_version}")
+    return base + suffix
 
 
 def write_compilation_files(
