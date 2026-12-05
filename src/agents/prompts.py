@@ -645,6 +645,7 @@ def build_repair_prompt(
     gpu_info: str,
     attempt: int,
     defect_guidance: str,
+    error_kind: str = "",
     pitfalls: str = "",
     max_attempts: int = 10,
 ) -> Prompt:
@@ -689,6 +690,7 @@ def build_repair_prompt(
             "ERROR TYPE",
             f"{error_type} (repair attempt {attempt}/{max_attempts})",
         ),
+        _section("ERROR KIND", error_kind),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
     ]
     if "NUMERICS" in (error_type or "").upper():
@@ -726,8 +728,16 @@ def build_repair_prompt(
             _section(
                 "CANDIDATE CODE PITFALLS",
                 (
-                    "Auto-matched from the error text; verify before applying."
-                    f"\n\n{pitfalls}"
+                    (
+                        "Auto-matched from the error text"
+                        + (
+                            f" for failure kind `{error_kind}`"
+                            if error_kind
+                            else ""
+                        )
+                        + "; verify before applying."
+                        f"\n\n{pitfalls}"
+                    )
                     if pitfalls
                     else ""
                 ),

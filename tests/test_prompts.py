@@ -138,10 +138,14 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
             attempt=1,
             defect_guidance="Fix only the concrete error lines.",
+            error_kind="compile",
             pitfalls=self.kb.match_pitfall(error),
         )
         names = self.names(prompt)
+        self.assertIn("ERROR KIND", names)
+        self.assertIn("compile", prompt.text)
         self.assertIn("CANDIDATE CODE PITFALLS", names)
+        self.assertIn("failure kind `compile`", prompt.text)
         self.assertIn("verify before applying", prompt.text)
         self.assertIn("Pitfall 1", prompt.text)
         self.assertNotIn("NCU PROFILE", names)
@@ -160,8 +164,10 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
             attempt=1,
             defect_guidance="Check precision and indexing.",
+            error_kind="numerics",
         )
         self.assertIn("DRIVER OUTPUT FORMAT", self.names(prompt))
+        self.assertIn("ERROR KIND", self.names(prompt))
         self.assertIn("FAIL <key> dist=<n> <tag> maxdiff=<x>", prompt.text)
         self.assertIn("failed: N/M checks", prompt.text)
 
@@ -226,6 +232,7 @@ class PromptGoldenTests(unittest.TestCase):
             gpu_info=GPU,
             attempt=1,
             defect_guidance="Fix only the concrete error lines.",
+            error_kind="compile",
             pitfalls=self.kb.match_pitfall(error),
         )
         self._assert_golden("repair_with_pitfall.txt", prompt)

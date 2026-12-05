@@ -652,14 +652,17 @@ class KnowledgeBase:
         error_text: str,
         kind: FailureKind | None = None,
     ) -> str:
-        """Return the top-2 pitfalls matching the error text and failure kind."""
+        """Return the top-2 pitfalls matching the error text.
+
+        Text matching is primary. When ``kind`` is given, pitfalls tagged for
+        that failure kind are preferred; if none match, the result falls back
+        to all text matches so a missing tag cannot hide a real match.
+        """
         text = error_text or ""
         if not text.strip():
             return ""
         scored = []
         for pitfall in self._pitfalls:
-            if kind is not None and kind.value not in pitfall.get("kinds", []):
-                continue
             exact_hits = sum(
                 1
                 for exact in pitfall.get("exact", [])
@@ -670,23 +673,33 @@ class KnowledgeBase:
                 for pattern in pitfall.get("regex", [])
                 if re.search(pattern, text, re.I)
             )
-            if exact_hits or regex_hits:
-                scored.append(
-                    (
-                        exact_hits,
-                        regex_hits,
-                        pitfall.get("priority", 5),
-                        -int(pitfall["id"]),
-                        pitfall,
-                    )
+            if not (exact_hits or regex_hits):
+                continue
+            kind_match = (
+                kind is not None
+                and kind.value in pitfall.get("kinds", [])
+            )
+            scored.append(
+                (
+                    exact_hits,
+                    regex_hits,
+                    kind_match,
+                    pitfall.get("priority", 5),
+                    -int(pitfall["id"]),
+                    pitfall,
                 )
+            )
         if not scored:
             return ""
-        scored.sort(key=lambda item: item[:4], reverse=True)
+        compatible = [item for item in scored if item[2]]
+        pool = compatible or scored
+        pool.sort(key=lambda item: item[:5], reverse=True)
         lines: list[str] = []
-        for _, _, _, _, pitfall in scored[:2]:
+        for _, _, _, _, _, pitfall in pool[:2]:
+            applies = ", ".join(pitfall.get("kinds", []))
             lines.append(
                 f"Pitfall {pitfall['id']} - {pitfall['title']}\n"
+                f"  Applies to: {applies}\n"
                 f"  Observed error: {pitfall.get('error_text', '')}\n"
                 f"  Wrong: {pitfall.get('wrong', '')}\n"
                 f"  Correct: {pitfall.get('correct', '')}"

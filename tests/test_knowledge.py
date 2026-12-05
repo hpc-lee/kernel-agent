@@ -106,26 +106,26 @@ class MatcherTests(unittest.TestCase):
     def test_unknown_pitfall_is_empty(self):
         self.assertEqual(self.kb.match_pitfall("everything is fine"), "")
 
-    def test_pitfall_filtered_by_failure_kind(self):
+    def test_pitfall_prefers_matching_failure_kind(self):
+        text = (
+            "CUDA error: misaligned address\n"
+            "error: expression must have a constant value"
+        )
+        runtime = self.kb.match_pitfall(text, kind=FailureKind.RUNTIME)
+        self.assertIn("Pitfall 10 -", runtime)
+        self.assertNotIn("Pitfall 1 -", runtime)
+
+    def test_pitfall_falls_back_to_text_match(self):
         compile_text = "error: expression must have a constant value"
         self.assertIn(
             "Pitfall 1",
-            self.kb.match_pitfall(
-                compile_text, kind=FailureKind.COMPILE
-            ),
+            self.kb.match_pitfall(compile_text, kind=FailureKind.COMPILE),
         )
-        self.assertNotIn(
+        self.assertIn(
             "Pitfall 1",
             self.kb.match_pitfall(compile_text, kind=FailureKind.RUNTIME),
         )
         self.assertIn(
-            "Pitfall 10",
-            self.kb.match_pitfall(
-                "CUDA error: misaligned address",
-                kind=FailureKind.RUNTIME,
-            ),
-        )
-        self.assertNotIn(
             "Pitfall 10",
             self.kb.match_pitfall(
                 "CUDA error: misaligned address",

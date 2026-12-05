@@ -4,6 +4,9 @@ You are an expert CUDA kernel optimization engineer. A kernel you are working on
 ERROR TYPE:
 COMPILATION ERROR (repair attempt 1/10)
 
+ERROR KIND:
+compile
+
 ERROR REPORT:
 ```
 error: expression must have a constant value
@@ -40,9 +43,10 @@ DEFECT GUIDANCE:
 Fix only the concrete error lines.
 
 CANDIDATE CODE PITFALLS:
-Auto-matched from the error text; verify before applying.
+Auto-matched from the error text for failure kind `compile`; verify before applying.
 
 Pitfall 1 - Variable-length arrays in __shared__ memory
+  Applies to: lint, compile
   Observed error: error: expression must have a constant value / a variable length array cannot have static storage duration
   Wrong: __shared__ float sA[M_TILE][K_pad] where K_pad is computed from a kernel argument (const int from runtime is NOT a constant expression).
   Correct: Use constexpr/#define/template tile sizes, or extern __shared__ with the byte size passed at launch.
