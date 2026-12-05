@@ -22,7 +22,10 @@ export NUM_ITERATIONS=200
 export REASONING_EFFORT=max
 
 # GPU model, SXM/PCIe form factor, and GPU_SM are auto-detected by the preflight
-# from the shared GPU service. No GPU variables are set here.
+# from the shared GPU service. Normally no GPU variables are needed.
+# Optional rare override: if the service reports a disguised model name (for
+# example, an H100 reported as H800), export GPU_MODEL before running this
+# script. Form factor and GPU_SM are still auto-detected; do not set them here.
 
 # Shared compile / GPU services (already running; edit these two lines for
 # remote hosts). Start them separately with scripts/start_shared_services.sh.
