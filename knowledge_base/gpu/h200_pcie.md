@@ -1,8 +1,8 @@
 # NVIDIA H200 GPU (NVL 141GB, PCIe)
 
 ## Overview
-- Architecture: Hopper (GH100), compute capability 9.0; compile targets sm_90 /
-  sm_90a (sm_90a for wgmma/setmaxnreg/DSMEM)
+- Architecture: Hopper (GH100), compute capability 9.0; compile target sm_90a
+  (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
 - H200 NVL: 141 GB HBM3e per GPU, PCIe card with NVLink bridge
 - Form factor: PCIe (NVL)
 - Release: announced/released 2024-11

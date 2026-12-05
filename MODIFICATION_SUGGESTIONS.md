@@ -131,15 +131,17 @@ capability。
 | GPU_MODEL | 硬件 Compute Capability | 允许的 GPU_SM（compile target） |
 |---|---|---|
 | a100, a800 | 8.0 | sm_80 |
-| h100, h200, h800, h20 | 9.0 | sm_90, sm_90a（性能优先用 sm_90a） |
-| b100, b200 | 10.0 | sm_100, sm_100a（tcgen05/TMEM 用 sm_100a） |
+| h100, h200, h800, h20 | 9.0 | sm_90a（覆盖 baseline sm_90，并增加 wgmma/setmaxnreg/DSMEM） |
+| b100, b200 | 10.0 | sm_100a（覆盖 baseline sm_100，并增加 tcgen05/TMEM） |
 | b300 | not published | verify with installed CUDA toolchain |
 | a40, rtx_a6000 | 8.6 | sm_86 |
 | l40, l40s, rtx_6000_ada | 8.9 | sm_89 |
 | rtx_pro_6000 | 12.0 | sm_120 |
 
-脚本里的 `GPU_SM` 必须在允许列表里；预检比较实际 `compute_cap`（例如 9.0）
+脚本里的 `GPU_SM` 必须等于表中 target；预检比较实际 `compute_cap`（例如 9.0）
 与 `GPU_SM` 的数值基准（`sm_90a` → 9.0），并检查 nvcc 支持该 target。
+Hopper 统一用 `sm_90a`：它覆盖 baseline `sm_90` 的指令集，并额外开放
+wgmma/setmaxnreg/DSMEM。B100/B200 同理统一用 `sm_100a`。
 `sm_90a` / `sm_100a` 是架构特定 target，不向前兼容（例如 `sm_90a` 不能用于
 sm_100/sm_103）。B300 的 compute capability 没有官方 datasheet 来源，预检
 只校验 nvcc 支持与实际 `compute_cap`，并要求脚本显式给出 `GPU_SM`。
@@ -336,6 +338,7 @@ python scripts/run_optimization.py ...
 2. H100 NVL / H200 NVL 归入 `*_pcie.md` 是否可接受？（当前建议：是）
 3. 是否按 §5.1 将全部文件统一改名为 `<model>_<form_factor>.md`？
    这会同时更新 README、`load_gpu_info` 和测试。
-4. `GPU_SM` 是否允许 `sm_90`（baseline）与 `sm_90a`（architecture-specific）
-   并存？当前设计：两者都允许；默认推荐 `sm_90a`（wgmma/setmaxnreg/DSMEM），
-   `sm_90` 用于 baseline。B100/B200 同理：`sm_100` 与 `sm_100a` 都允许。
+4. H100/H200/H800/H20 统一使用 `sm_90a`（覆盖 baseline sm_90，并增加
+   wgmma/setmaxnreg/DSMEM）；B100/B200 统一使用 `sm_100a`（覆盖 baseline
+   sm_100，并增加 tcgen05/TMEM）。`sm_90` / `sm_100` 作为 baseline 事实保留在
+   文档说明中，但不作为脚本默认 target。

@@ -1,8 +1,8 @@
 # NVIDIA H100 GPU (SXM5 80GB)
 
 ## Overview
-- Architecture: Hopper (GH100), compute capability 9.0; compile targets sm_90 /
-  sm_90a (sm_90a for wgmma/setmaxnreg/DSMEM)
+- Architecture: Hopper (GH100), compute capability 9.0; compile target sm_90a
+  (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H100)
 - Release: announced 2022-03-22 at GTC; shipping from Q3 2022
