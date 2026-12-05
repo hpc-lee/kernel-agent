@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import os
 import shutil
 import sys
 from loguru import logger
@@ -13,6 +14,11 @@ sys.path.insert(0, str(ROOT_DIR))
 from src.agents.agent import KernelAgent
 from src.config import config
 from src.resources import TCPClient
+
+# Seed validation/repair (initialize) is expensive: keep at most this many
+# operators initializing at once, independently of the operator concurrency.
+# Default is 5; INIT_CONCURRENCY can override it for special runs.
+INIT_CONCURRENCY = int(os.getenv("INIT_CONCURRENCY", "5"))
 
 
 def build_entries_from_operator_paths(operator_paths):
@@ -46,48 +52,51 @@ def build_entries_from_operator_paths(operator_paths):
     return entries
 
 
-async def process_problem(entry, folder, semaphore):
+async def process_problem(entry, folder, semaphore, init_semaphore):
     """Run the iterative optimization loop for one operator."""
     problem_id = entry["id"]
     job_logger = logger.bind(problem_id=problem_id)
     async with semaphore:
-        if folder.exists():
-            # Fresh start: drop all previous artifacts of this operator.
-            shutil.rmtree(folder)
-            job_logger.info(f"Cleared previous artifacts: {folder}")
+        # Only INIT_CONCURRENCY operators may clear/build/initialize at once.
+        async with init_semaphore:
+            if folder.exists():
+                # Fresh start: drop all previous artifacts of this operator.
+                shutil.rmtree(folder)
+                job_logger.info(f"Cleared previous artifacts: {folder}")
 
-        agent = KernelAgent(
-            agent_name="ncu_optimization",
-            base_folder=folder,
-            logger=job_logger,
-            model=config.MODEL,
-            gpu_model=config.GPU_MODEL,
-            gpu_sm=config.GPU_SM,
-            gpu_form_factor=config.GPU_FORM_FACTOR,
-            test_code_path=entry["driver_cpp_path"],
-            init_code_path=entry["init_cu_path"],
-        )
+            agent = KernelAgent(
+                agent_name="ncu_optimization",
+                base_folder=folder,
+                logger=job_logger,
+                model=config.MODEL,
+                gpu_model=config.GPU_MODEL,
+                gpu_sm=config.GPU_SM,
+                gpu_form_factor=config.GPU_FORM_FACTOR,
+                test_code_path=entry["driver_cpp_path"],
+                init_code_path=entry["init_cu_path"],
+            )
 
-        # Attach run.log AFTER the (possible) directory wipe + recreate:
-        # an earlier add would open the file, rmtree would unlink it, and
-        # the operator would lose its log for the whole run.
-        job_logger_id = job_logger.add(
-            folder / "run.log",
-            level=config.LOG_LEVEL,
-            backtrace=True,
-            diagnose=True,
-            format=config.CUSTOM_LOGGER_FORMAT,
-            filter=lambda record: record["extra"].get("problem_id") == problem_id,
-            mode="w",
-        )
+            # Attach run.log AFTER the (possible) directory wipe + recreate:
+            # an earlier add would open the file, rmtree would unlink it, and
+            # the operator would lose its log for the whole run.
+            job_logger_id = job_logger.add(
+                folder / "run.log",
+                level=config.LOG_LEVEL,
+                backtrace=True,
+                diagnose=True,
+                format=config.CUSTOM_LOGGER_FORMAT,
+                filter=lambda record: record["extra"].get("problem_id") == problem_id,
+                mode="w",
+            )
 
-        # Start fresh: compile + validate the seed, repair if needed, commit V0.
-        try:
-            await agent.initialize()
-        except Exception as e:
-            job_logger.error(f"❌ Initialization failed for {problem_id}: {e}")
-            job_logger.remove(job_logger_id)
-            return
+            # Start fresh: compile + validate the seed, repair if needed,
+            # commit V0.
+            try:
+                await agent.initialize()
+            except Exception as e:
+                job_logger.error(f"❌ Initialization failed for {problem_id}: {e}")
+                job_logger.remove(job_logger_id)
+                return
 
         job_logger.info(
             f"Starting optimization with {config.NUM_ITERATIONS} iterations"
@@ -165,20 +174,24 @@ async def async_main():
         )
         return
 
-    # Create a semaphore to limit concurrency
+    # Operator-level concurrency and a separate initialize concurrency.
     semaphore = asyncio.Semaphore(args.concurrency)
+    init_semaphore = asyncio.Semaphore(INIT_CONCURRENCY)
 
     # Create a list to hold all the tasks
     tasks = []
 
-    logger.info(f"Processing {len(entries)} problems")
+    logger.info(
+        f"Processing {len(entries)} problems "
+        f"(concurrency={args.concurrency}, init_concurrency={INIT_CONCURRENCY})"
+    )
     for entry in entries:
         problem_id = entry["id"]
         folder = OUT_DIR / problem_id
 
         # Create a task for this problem
         task = asyncio.create_task(
-            process_problem(entry, folder, semaphore)
+            process_problem(entry, folder, semaphore, init_semaphore)
         )
         logger.debug(f"Created task for {problem_id}")
         tasks.append(task)
