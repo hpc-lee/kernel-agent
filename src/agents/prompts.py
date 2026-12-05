@@ -156,6 +156,25 @@ def render_risk_line(risk) -> str:
     )
 
 
+def _short_strategy_excerpt(doc, max_chars: int = 600) -> str:
+    """Short applicability summary for the selection stage."""
+    if doc is None:
+        return ""
+    parts = []
+    overview = (doc.sections.get("Overview") or "").strip()
+    applicable = (doc.sections.get("Applicable Scenarios") or "").strip()
+    if overview:
+        parts.append(overview)
+    if applicable:
+        parts.append("Applicable Scenarios:\n" + applicable)
+    text = "\n".join(parts).strip()
+    if not text:
+        text = (doc.selection_excerpt or "").strip()
+    if len(text) > max_chars:
+        text = text[:max_chars].rstrip() + "\n..."
+    return text
+
+
 def render_strategy_menu(
     kb: KnowledgeBase,
     bottleneck: str,
@@ -172,9 +191,10 @@ def render_strategy_menu(
         if risk_line:
             lines.append(risk_line)
         doc = kb.strategy_doc(technique.name)
-        if doc and doc.selection_excerpt:
-            lines.append("    Selection excerpt:")
-            lines.append(_indent(doc.selection_excerpt))
+        short = _short_strategy_excerpt(doc)
+        if short:
+            lines.append("    Applicability:")
+            lines.append(_indent(short))
     for combination in combinations:
         lines.append(
             f"  - {combination.name}: "
@@ -183,15 +203,23 @@ def render_strategy_menu(
         risk_line = render_risk_line(combination.risk)
         if risk_line:
             lines.append(risk_line)
-        if combination.selection_excerpt:
-            lines.append("    Selection excerpt:")
-            lines.append(_indent(combination.selection_excerpt))
     return "\n".join(lines)
 
 
-def render_combination_menu(kb: KnowledgeBase) -> str:
+def render_combination_menu(
+    kb: KnowledgeBase, bottleneck: str | None = None
+) -> str:
+    combinations = kb.all_combinations()
+    if bottleneck:
+        info = kb.bottleneck(bottleneck)
+        relevant = {technique.name for technique in info.techniques}
+        combinations = [
+            combination
+            for combination in combinations
+            if relevant & set(combination.members)
+        ]
     lines = []
-    for combination in kb.all_combinations():
+    for combination in combinations:
         lines.append(
             f"  - {combination.name}: "
             f"{' -> '.join(combination.members)}"
@@ -199,9 +227,6 @@ def render_combination_menu(kb: KnowledgeBase) -> str:
         risk_line = render_risk_line(combination.risk)
         if risk_line:
             lines.append(risk_line)
-        if combination.selection_excerpt:
-            lines.append("    Selection excerpt:")
-            lines.append(_indent(combination.selection_excerpt))
     return "\n".join(lines)
 
 
@@ -359,6 +384,14 @@ def build_bottleneck_prompt(
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("TARGET SELECTION", target_text),
         _section("STRONG SIGNATURES", render_strong_signatures(kb)),
+        _section(
+            "PROPOSAL",
+            "If no menu category fits, you may propose a new bottleneck in "
+            "PROPOSED_BOTTLENECK with PROPOSAL_REASON. The proposal is recorded "
+            "for knowledge-base review only and is NOT used in this run; "
+            "SELECTED_BOTTLENECK must still be the closest existing menu "
+            "category.",
+        ),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
         _section(
@@ -374,7 +407,9 @@ def build_bottleneck_prompt(
             "Respond STRICTLY in this format (no other text):\n"
             "TARGET_KERNEL: <kernel name from the NCU profiles>\n"
             "OPERATOR_TYPE: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
-            "SELECTED_BOTTLENECK: <exact name from the menu>\n"
+            "SELECTED_BOTTLENECK: <existing menu category>\n"
+            "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
+            "PROPOSAL_REASON: <required if a proposal is given>\n"
             "REASON: <2-4 sentences citing the code pattern and/or NCU metric>",
         ),
     ]
@@ -583,6 +618,15 @@ def build_launcher_prompt(
             "(CUDA Graph capture, static launch config, cached tensor maps) "
             "over further small edits.",
         ),
+        _section(
+            "PROPOSAL",
+            "If neither category fits and no_launcher_bottleneck is not "
+            "appropriate, you may propose a new launcher bottleneck in "
+            "PROPOSED_BOTTLENECK with PROPOSAL_REASON. The proposal is "
+            "recorded for knowledge-base review only and is NOT used in this "
+            "run; BOTTLENECK must still be an existing category or "
+            "no_launcher_bottleneck.",
+        ),
         _section("HOST LAUNCH PATH", host_text),
         _section(
             "TEST HARNESS CONTRACT",
@@ -598,6 +642,8 @@ def build_launcher_prompt(
             "Respond STRICTLY in this format (no other text):\n"
             "BOTTLENECK: <transfer_bandwidth_limited|api_overhead_dominant|"
             "no_launcher_bottleneck>\n"
+            "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
+            "PROPOSAL_REASON: <required if a proposal is given>\n"
             "OPERATOR: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
             "REASON: <2-4 sentences citing the measured split and host code>",
         ),
@@ -636,12 +682,6 @@ def build_technique_prompt(
             f"- Target kernel: {target_kernel or 'unknown'}\n"
             f"- Operator type: {operator_type or 'unknown'}",
         ),
-        _section(
-            "NEVER-TRIED PREFERENCE",
-            "A strategy not yet tried on this kernel has a higher success rate "
-            "than retrying a failed one. Prefer an untried entry unless the "
-            "code has changed in a way that removes the previous failure cause.",
-        ),
         _section("MEASURED EVIDENCE", evidence),
         _section(
             "NCU PROFILE",
@@ -670,27 +710,30 @@ def build_technique_prompt(
             "COMBINED OPTIMIZATIONS",
             (
                 "Multi-technique recipes, equal candidates:\n"
-                + render_combination_menu(kb)
+                + render_combination_menu(kb, bottleneck=bottleneck)
             )
             if combinations
             else "",
         ),
         _section(
             "PICK ONLY FROM MENUS",
-            "Pick exactly ONE entry from the menus above (a single technique "
-            "or a combined recipe). Match the entry's applicability conditions "
-            "to the measured evidence and code. Cross-bottleneck strategies "
-            "are valid when their applicability conditions match. Return the "
-            "name exactly as listed.\n\n"
-            "If none of the listed strategies is suitable, propose a new one:\n"
-            "PROPOSED_STRATEGY: <short snake_case name>\n"
-            "PROPOSED_STRATEGY_DESCRIPTION: <self-contained: principle, "
-            "applicability, implementation steps, code sketch, pitfalls>",
+            "Pick exactly ONE existing menu entry from the lists above (a "
+            "single technique or a combined recipe). Match the entry's "
+            "applicability conditions to the measured evidence and code. "
+            "Cross-bottleneck strategies are valid when their applicability "
+            "conditions match. Return the name exactly as listed.\n\n"
+            "If none of the listed strategies is suitable, you may propose a "
+            "new one in PROPOSED_STRATEGY. The proposal is recorded for "
+            "knowledge-base review only and is NOT used in this run; "
+            "SELECTED_OPTIMIZATION must still be the closest existing menu "
+            "entry.",
         ),
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
-            "SELECTED_OPTIMIZATION: <technique name or combined strategy name>\n"
+            "SELECTED_OPTIMIZATION: <existing menu entry>\n"
+            "PROPOSED_STRATEGY: <optional new strategy name or empty>\n"
+            "PROPOSED_STRATEGY_DESCRIPTION: <required if a proposal is given>\n"
             "REASON: <2-4 sentences tying the choice to the evidence>",
         ),
     ]

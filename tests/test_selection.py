@@ -351,7 +351,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
 
-    async def test_unknown_proposal_falls_back(self):
+    async def test_unknown_proposal_is_saved_then_falls_back(self):
         chat = FakeChat(
             [
                 "PROPOSED_BOTTLENECK: my_bottleneck\n"
@@ -370,7 +370,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
-        self.assertFalse(
+        self.assertTrue(
             (self.folder / "proposals" / "bottlenecks.jsonl").exists()
         )
 
@@ -500,7 +500,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
             model="m",
         )
-        self.assertEqual(choice.kind, "proposed")
+        self.assertEqual(choice.kind, "single")
         self.assertTrue(
             (self.folder / "proposals" / "strategies.jsonl").exists()
         )

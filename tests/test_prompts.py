@@ -153,6 +153,9 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("AVAILABLE OPTIMIZATIONS", names)
         self.assertIn("COMBINED OPTIMIZATIONS", names)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
+        self.assertNotIn("NEVER-TRIED PREFERENCE", names)
+        self.assertIn("PROPOSED_STRATEGY", prompt.text)
+        self.assertIn("SELECTED_OPTIMIZATION", prompt.text)
 
     def test_generation_injects_only_matched_cheating(self):
         injected = build_generation_prompt(

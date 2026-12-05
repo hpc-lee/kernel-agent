@@ -302,6 +302,7 @@ async def diagnose(
     folder: Path,
     step: int,
     logger,
+    model: str = "",
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback."""
     if measurement.route == Route.KERNEL and not (
@@ -368,6 +369,25 @@ async def diagnose(
                 f"LLM target kernel {target_raw!r} is not in "
                 f"{measurement.ncu_kernels!r}; using {target_default!r}"
             )
+
+    proposed = (parse_field(text, "PROPOSED_BOTTLENECK") or "").strip()
+    if proposed:
+        artifacts.save_proposal(
+            folder,
+            "bottlenecks",
+            {
+                "name": proposed,
+                "reason": parse_field(text, "PROPOSAL_REASON") or reason,
+                "route": measurement.route.value,
+                "evidence": measurement.evidence,
+                "code_head": code[:4000],
+            },
+            model,
+        )
+        logger.info(
+            f"Saved proposed bottleneck: {proposed} "
+            "(recorded only; not used in this run)"
+        )
 
     if (
         measurement.route == Route.LAUNCHER
@@ -461,6 +481,31 @@ async def choose_technique(
 
     reason = parse_field(text, "REASON") or ""
     selected = parse_field(text, "SELECTED_OPTIMIZATION")
+
+    proposed = (parse_field(text, "PROPOSED_STRATEGY") or "").strip()
+    if proposed:
+        description = (
+            parse_field(text, "PROPOSED_STRATEGY_DESCRIPTION")
+            or f"Apply the proposed strategy '{proposed}'."
+        )
+        artifacts.save_proposal(
+            folder,
+            "strategies",
+            {
+                "name": proposed,
+                "description": description,
+                "bottleneck": diagnosis.bottleneck,
+                "route": diagnosis.route.value,
+                "evidence": measurement.evidence,
+                "code_head": code[:4000],
+            },
+            model,
+        )
+        logger.info(
+            f"Saved proposed strategy: {proposed} "
+            "(recorded only; not used in this run)"
+        )
+
     matched = match_name([technique.name for technique in techniques], selected)
     if matched:
         description = next(
@@ -495,34 +540,6 @@ async def choose_technique(
             generation_excerpt=(
                 doc.generation_excerpt if doc else ""
             ),
-        )
-
-    proposed = (parse_field(text, "PROPOSED_STRATEGY") or "").strip()
-    if proposed:
-        description = (
-            parse_field(text, "PROPOSED_STRATEGY_DESCRIPTION")
-            or f"Apply the proposed strategy '{proposed}'."
-        )
-        artifacts.save_proposal(
-            folder,
-            "strategies",
-            {
-                "name": proposed,
-                "description": description,
-                "bottleneck": diagnosis.bottleneck,
-                "route": diagnosis.route.value,
-                "evidence": measurement.evidence,
-                "code_head": code[:4000],
-            },
-            model,
-        )
-        logger.info(f"Saved proposed strategy: {proposed}")
-        return TechniqueChoice(
-            name=proposed,
-            kind="proposed",
-            reason=reason,
-            selection_excerpt="",
-            generation_excerpt=description,
         )
 
     logger.warning(
