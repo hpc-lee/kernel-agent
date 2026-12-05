@@ -17,6 +17,12 @@ DRIVER = "void launch_gpu_implementation(float* x, int n);\n"
 GPU = "A40 / sm_86"
 NCU = "Kernel: k\nDuration: 1.0 ms"
 EVIDENCE = "- Route: kernel\n- e2e: 2.0 ms"
+LAUNCHER_EVIDENCE = (
+    "- Route: launcher\n"
+    "- e2e: 1.0 ms\n"
+    "- kernel: 0.2 ms\n"
+    "- non-kernel: 0.8 ms (80.0% of e2e)"
+)
 GOLDEN_DIR = Path(__file__).parent / "golden"
 
 
@@ -37,7 +43,6 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
             ncu_summary=NCU,
             evidence=EVIDENCE,
-            history="- tried x",
         )
         names = self.names(prompt)
         for required in (
@@ -49,7 +54,6 @@ class PromptBoundaryTests(unittest.TestCase):
             "HISTORICAL STATISTICS ANCHOR",
             "CURRENT KERNEL CODE",
             "TEST HARNESS CONTRACT",
-            "HISTORY",
             "TARGET GPU",
             "AVAILABLE BOTTLENECK CATEGORIES",
             "RESPONSE FORMAT",
@@ -64,14 +68,52 @@ class PromptBoundaryTests(unittest.TestCase):
             code=CODE,
             driver_code=DRIVER,
             gpu_info=GPU,
-            evidence=EVIDENCE,
-            history="",
+            evidence=LAUNCHER_EVIDENCE,
         )
         names = self.names(prompt)
         self.assertNotIn("NCU PROFILE", names)
+        self.assertNotIn("NCU", prompt.text)
         self.assertIn("MEASURED TIME SPLIT", names)
+        self.assertIn("non-kernel share > 20%", prompt.text)
         self.assertIn("CATEGORY A — TRANSFER_BANDWIDTH_LIMITED", names)
         self.assertIn("CATEGORY B — API_OVERHEAD_DOMINANT", names)
+        self.assertIn("NO LAUNCHER BOTTLENECK", names)
+        self.assertIn("HOST LAUNCH PATH", names)
+        self.assertIn("no_launcher_bottleneck", prompt.text)
+        self.assertIn("driver is fixed", prompt.text)
+
+    def test_launcher_omits_kernel_body_and_other_gpu_sections(self):
+        code = (
+            "__global__ void k() { int kernel_marker = 1; }\n"
+            'extern "C" void launch_gpu_implementation(float* x, int n) {\n'
+            "    k<<<1, 1>>>();\n"
+            "}\n"
+        )
+        gpu_doc = (
+            "# GPU\n\n"
+            "## Overview\n- Architecture: Ampere\n\n"
+            "## Key Specifications\n- PCIe Gen4 x16\n\n"
+            "## Performance\n- TFLOPS table\n\n"
+            "## Architecture Limits\n- smem limits\n\n"
+            "## SM Architecture Details\n- per-SM detail\n\n"
+            "## Hardware Notes\n- NVLink bridge\n"
+        )
+        prompt = build_launcher_prompt(
+            self.kb,
+            code=code,
+            driver_code=DRIVER,
+            gpu_info=gpu_doc,
+            evidence=LAUNCHER_EVIDENCE,
+        )
+        self.assertIn("launch_gpu_implementation", prompt.text)
+        self.assertIn("k<<<1, 1>>>", prompt.text)
+        self.assertNotIn("kernel_marker", prompt.text)
+        self.assertIn("## Overview", prompt.text)
+        self.assertIn("## Key Specifications", prompt.text)
+        self.assertIn("## Hardware Notes", prompt.text)
+        self.assertNotIn("## Performance", prompt.text)
+        self.assertNotIn("## Architecture Limits", prompt.text)
+        self.assertNotIn("## SM Architecture Details", prompt.text)
 
     def test_technique_has_no_pitfalls(self):
         prompt = build_technique_prompt(
@@ -83,7 +125,6 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
             ncu_summary=NCU,
             evidence=EVIDENCE,
-            history="",
         )
         names = self.names(prompt)
         self.assertIn("MEASURED SYNERGY", names)

@@ -238,7 +238,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history=[],
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -262,7 +261,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -278,7 +276,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -299,7 +296,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -321,12 +317,38 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
         )
         self.assertEqual(result.bottleneck, "api_overhead_dominant")
+
+    async def test_launcher_no_bottleneck_falls_back_to_kernel(self):
+        chat = FakeChat(
+            [
+                "BOTTLENECK: no_launcher_bottleneck\n"
+                "OPERATOR: elementwise\n"
+                "REASON: fixed harness overhead",
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "KERNEL_OPTIMAL: false\n"
+                "OPERATOR_TYPE: elementwise\n"
+                "REASON: DRAM bound",
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(Route.LAUNCHER),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(chat.calls, ["diagnose", "diagnose"])
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
 
 
 class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
@@ -353,7 +375,6 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -372,7 +393,6 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -390,7 +410,6 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),
@@ -412,7 +431,6 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             code="code",
             driver_code="driver",
             gpu_info="gpu",
-            history="",
             folder=self.folder,
             step=1,
             logger=DummyLogger(),

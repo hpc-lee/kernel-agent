@@ -1,7 +1,7 @@
 """Artifact persistence for one operator folder.
 
 Keeps the existing on-disk schema: V{n}/init.cu, versions.jsonl,
-optimization_log.jsonl, selection_history.txt, proposals/*.jsonl. Full LLM
+optimization_log.jsonl, proposals/*.jsonl. Full LLM
 request / reasoning / response texts are written by llm.py under
 llm_requests/, llm_reasonings/, llm_responses/, with llm_calls.jsonl as the
 per-call index, token summary, and latency record. check_stats.jsonl records
@@ -24,8 +24,6 @@ __all__ = [
     "log_check",
     "log_error",
     "log_version",
-    "record_selection",
-    "load_selection_history",
     "commit_version",
     "write_current",
     "write_step_input",
@@ -176,20 +174,6 @@ def log_version(
             "message": message,
         },
     )
-
-
-def record_selection(folder: Path, entry: str) -> None:
-    path = Path(folder) / "selection_history.txt"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(entry + "\n")
-
-
-def load_selection_history(folder: Path) -> list[str]:
-    path = Path(folder) / "selection_history.txt"
-    if path.exists():
-        return path.read_text(encoding="utf-8").splitlines()
-    return []
 
 
 def commit_version(

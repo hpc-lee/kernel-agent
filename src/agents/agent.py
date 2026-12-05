@@ -76,10 +76,6 @@ class KernelAgent:
         self.step_count = 0
 
     # ------------------------------------------------------------------
-    def _history(self):
-        return artifacts.load_selection_history(self.folder)
-
-    # ------------------------------------------------------------------
     async def initialize(self):
         """Validate the seed, repair if needed, write it back, commit V0."""
         original = self.init_code
@@ -180,7 +176,6 @@ class KernelAgent:
                     code=current_code,
                     driver_code=self.test_code,
                     gpu_info=self.gpu_info,
-                    history=self._history(),
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
@@ -197,7 +192,6 @@ class KernelAgent:
                     code=current_code,
                     driver_code=self.test_code,
                     gpu_info=self.gpu_info,
-                    history=self._history(),
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
@@ -302,11 +296,6 @@ class KernelAgent:
                         f"({selection.MAX_FIX_ATTEMPTS}): {report}"
                     ),
                 )
-                artifacts.record_selection(
-                    self.folder,
-                    f"bottleneck: {diagnosis.bottleneck}, "
-                    f"technique: {choice.name}, result: failed",
-                )
                 continue
 
             speedup = current_e2e / validation.e2e_ms
@@ -324,12 +313,6 @@ class KernelAgent:
                     message=f"passed, speedup {speedup:.2f}x",
                 )
                 self.version_count += 1
-                artifacts.record_selection(
-                    self.folder,
-                    f"bottleneck: {diagnosis.bottleneck}, "
-                    f"technique: {choice.name}, "
-                    f"result: speedup {speedup:.2f}x (committed)",
-                )
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
                     f"{validation.e2e_ms:.6f} ms e2e "
@@ -352,12 +335,6 @@ class KernelAgent:
                     retry_max=selection.MAX_FIX_ATTEMPTS,
                 )
             else:
-                artifacts.record_selection(
-                    self.folder,
-                    f"bottleneck: {diagnosis.bottleneck}, "
-                    f"technique: {choice.name}, "
-                    f"result: speedup {speedup:.2f}x (not committed)",
-                )
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({validation.e2e_ms:.6f} vs {current_e2e:.6f} ms e2e, "

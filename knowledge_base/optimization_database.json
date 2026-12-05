@@ -516,8 +516,8 @@
     "route": "kernel"
   },
   "api_overhead_dominant": {
-    "bottleneck_definition": "CPU-side overhead dominates: kernel launch latency, API calls, or host-device synchronization - not GPU execution - is the wall. Only applicable to multi-kernel or launch-heavy scenarios; NOT applicable to single-kernel benchmark tasks (one kernel launch per measurement)",
-    "profiler_signals": "GPU idle gaps between kernels (timeline mostly empty or many tiny kernels); total API time comparable to or exceeding GPU busy time; frequent cudaDeviceSynchronize/stream sync; kernels run microseconds each; CUDA Profiler trace shows launch/sync dense.\n\nHistorical anchor (n=407 committed versions, launcher-side): NCU NEVER sees this - it profiles kernel bodies only. The detector is the measured time split (whole call vs event-timed kernel body): launcher >= 50% of the call routes here. WARNING: launcher-side fixes commit at only ~9% (vs ~16-20% kernel-side) - per-call API restructuring fails often; after 2 failed launcher attempts prefer a one-shot structural fix (CUDA Graph capture, static launch config, cached tensor maps) over further small edits. 98% of historical launcher diagnoses are api_overhead (launch churn), 2% transfer_bandwidth (staging copies).",
+    "bottleneck_definition": "CPU-side overhead dominates: kernel launch latency, API calls, or host-device synchronization - not GPU execution - is the wall. Applicable when the host wrapper performs multiple launches, per-call setup/allocation, copies, property queries, or synchronization inside the timed region. A bare single launch with no host-side setup is not this category.",
+    "profiler_signals": "GPU idle gaps between kernels (timeline mostly empty or many tiny kernels); total API time comparable to or exceeding GPU busy time; frequent cudaDeviceSynchronize/stream sync; kernels run microseconds each; CUDA Profiler trace shows launch/sync dense.",
     "optimizations": [
       {
         "technique": "kernel_fusion",
@@ -552,8 +552,8 @@
     "route": "launcher"
   },
   "transfer_bandwidth_limited": {
-    "bottleneck_definition": "Host-device data movement (PCIe/NVLink) is the wall: transfer time dominates or starves compute. Only applicable when the timed region includes cudaMemcpy/memset or H2D/D2H transfers; NOT applicable to single-kernel benchmark tasks with no device transfers",
-    "profiler_signals": "Timeline shows long cudaMemcpy/memset periods; PCIe throughput near link peak during transfers; GPU idle during transfers (no overlap); large per-iteration H2D/D2H volumes relative to compute on that data.\n\nHistorical anchor (n=9 committed versions, launcher-side): staging copies in the launcher (cudaMemcpy2D padding, per-call buffer refills) - NCU-invisible; detector is the time split plus per-call memcpy volume. Rare (2% of launcher diagnoses); the fix is boundary handling INSIDE the kernel so the padded copy never materializes.",
+    "bottleneck_definition": "Host-device data movement (PCIe/NVLink) is the wall: transfer time dominates or starves compute. Applicable only when the timed region includes cudaMemcpy/memset or H2D/D2H transfers. Not applicable when the timed call only launches the kernel with no device transfers.",
+    "profiler_signals": "Timeline shows long cudaMemcpy/memset periods; PCIe throughput near link peak during transfers; GPU idle during transfers (no overlap); large per-iteration H2D/D2H volumes relative to compute on that data.",
     "optimizations": [
       {
         "technique": "transfer_optimization",

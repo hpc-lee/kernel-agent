@@ -105,14 +105,6 @@ class ArtifactTests(unittest.TestCase):
             "__global__ void k() {}\n",
         )
 
-    def test_selection_history(self):
-        artifacts.record_selection(self.folder, "entry one")
-        artifacts.record_selection(self.folder, "entry two")
-        self.assertEqual(
-            artifacts.load_selection_history(self.folder),
-            ["entry one", "entry two"],
-        )
-
     def test_save_proposal(self):
         artifacts.save_proposal(
             self.folder, "strategies", {"name": "idea"}, "model-x"

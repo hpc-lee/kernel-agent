@@ -57,7 +57,6 @@ class Prompt:
 class InjectionPolicy:
     strategy: Literal["none", "selection", "generation"]
     include_ncu: bool
-    include_history: bool
     include_cheating: bool
     include_pitfalls: bool
     include_repair_contract: bool
@@ -65,15 +64,15 @@ class InjectionPolicy:
 
 POLICIES = {
     "bottleneck_kernel": InjectionPolicy(
-        "none", True, True, False, False, False
+        "none", True, False, False, False
     ),
     "bottleneck_launcher": InjectionPolicy(
-        "none", False, True, False, False, False
+        "none", False, False, False, False
     ),
-    "technique": InjectionPolicy("selection", True, True, False, False, False),
-    "generation": InjectionPolicy("generation", True, False, True, False, False),
-    "repair": InjectionPolicy("none", False, False, False, True, True),
-    "reformat": InjectionPolicy("none", False, False, False, False, False),
+    "technique": InjectionPolicy("selection", True, False, False, False),
+    "generation": InjectionPolicy("generation", True, True, False, False),
+    "repair": InjectionPolicy("none", False, False, True, True),
+    "reformat": InjectionPolicy("none", False, False, False, False),
 }
 
 
@@ -91,14 +90,6 @@ def _make_prompt(name: str, sections) -> Prompt:
 def _indent(text: str, spaces: int = 6) -> str:
     prefix = " " * spaces
     return "\n".join(prefix + line if line.strip() else line for line in text.splitlines())
-
-
-def _history_text(history) -> str:
-    if not history:
-        return ""
-    if isinstance(history, str):
-        return history.strip()
-    return "\n".join(f"- {item}" for item in history)
 
 
 # ---------------------------------------------------------------------------
@@ -135,9 +126,7 @@ def render_bottleneck_menu(kb: KnowledgeBase, route: Route | str) -> str:
     route = Route(route)
     bottlenecks = kb.bottlenecks_for_route(route)
     if route == Route.LAUNCHER:
-        lines = [
-            "LAUNCHER-SIDE CATEGORIES (host-side call path; NCU is not used):"
-        ]
+        lines = ["LAUNCHER-SIDE CATEGORIES (host-side call path):"]
         lines.extend(_render_bottleneck_lines(bottlenecks))
         return "\n".join(lines)
 
@@ -333,10 +322,8 @@ def build_bottleneck_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     evidence: str = "",
-    history="",
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU)."""
-    history_text = _history_text(history)
     sections = [
         _section(
             "ROLE",
@@ -373,7 +360,6 @@ def build_bottleneck_prompt(
         _section("HISTORICAL STATISTICS ANCHOR", render_bind_priors(kb)),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
-        _section("HISTORY", history_text),
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
@@ -394,6 +380,132 @@ def build_bottleneck_prompt(
     return _make_prompt("bottleneck_kernel", sections)
 
 
+_LAUNCHER_GPU_SECTIONS = ("Overview", "Key Specifications", "Hardware Notes")
+
+
+def _select_markdown_sections(text: str, names) -> str:
+    """Keep only the requested ``##`` sections, preserving document order."""
+    if not text:
+        return ""
+    wanted = set(names)
+    selected: list[str] = []
+    current = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+        if current in wanted:
+            selected.append(line)
+    result = "\n".join(selected).strip()
+    return result or text
+
+
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _scan_balanced(text: str, start: int, opener: str, closer: str) -> int:
+    """Return the matching closer index, skipping comments and strings."""
+    depth = 0
+    i = start
+    state = "code"
+    while i < len(text):
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if state == "line":
+            if ch == "\n":
+                state = "code"
+            i += 1
+            continue
+        if state == "block":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+            else:
+                i += 1
+            continue
+        if state == "string":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = "code"
+            i += 1
+            continue
+        if state == "char":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                state = "code"
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            state = "line"
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            state = "block"
+            i += 2
+            continue
+        if ch == '"':
+            state = "string"
+            i += 1
+            continue
+        if ch == "'":
+            state = "char"
+            i += 1
+            continue
+        if ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _extract_host_launch_function(code: str) -> str:
+    """Extract the ``launch_gpu_implementation`` definition from init.cu."""
+    if not code:
+        return ""
+    token = "launch_gpu_implementation"
+    search = 0
+    while True:
+        idx = code.find(token, search)
+        if idx < 0:
+            return ""
+        after_idx = idx + len(token)
+        before = code[idx - 1] if idx else ""
+        after = code[after_idx] if after_idx < len(code) else ""
+        if _is_ident_char(before) or _is_ident_char(after):
+            search = after_idx
+            continue
+
+        paren = after_idx
+        while paren < len(code) and code[paren].isspace():
+            paren += 1
+        if paren >= len(code) or code[paren] != "(":
+            search = after_idx
+            continue
+        close_paren = _scan_balanced(code, paren, "(", ")")
+        if close_paren < 0:
+            return ""
+
+        brace = close_paren + 1
+        while brace < len(code) and code[brace].isspace():
+            brace += 1
+        if brace >= len(code) or code[brace] != "{":
+            search = close_paren + 1
+            continue
+        close_brace = _scan_balanced(code, brace, "{", "}")
+        if close_brace < 0:
+            return ""
+
+        start = code.rfind("\n", 0, idx) + 1
+        return code[start : close_brace + 1].strip()
+
+
 def build_launcher_prompt(
     kb: KnowledgeBase,
     *,
@@ -401,25 +513,45 @@ def build_launcher_prompt(
     driver_code: str,
     gpu_info: str,
     evidence: str = "",
-    history="",
 ) -> Prompt:
-    """Launcher-route diagnosis: measured split + host code, no NCU."""
-    history_text = _history_text(history)
+    """Launcher-route diagnosis: measured split + host launch path."""
     launcher = {b.name: b for b in kb.bottlenecks_for_route(Route.LAUNCHER)}
     category_a = launcher.get("transfer_bandwidth_limited")
     category_b = launcher.get("api_overhead_dominant")
+
+    split = evidence or "- (measured split not provided)"
+    split = split.replace("kernel (NCU)", "kernel")
+    split = split.replace(
+        "- Route: launcher",
+        "- Route: launcher (non-kernel share > 20%)",
+    )
+    if "- Route:" not in split:
+        split = "- Route: launcher (non-kernel share > 20%)\n" + split
+
+    host_code = _extract_host_launch_function(code)
+    if host_code:
+        host_text = (
+            "Host-side launch path extracted from init.cu; kernel bodies and "
+            "helper definitions are omitted. Inspect setup, allocations, "
+            "copies, synchronization, and launch calls:\n"
+            f"```cuda\n{host_code}\n```"
+        )
+    else:
+        host_text = (
+            "Could not isolate launch_gpu_implementation; inspect the full "
+            f"file:\n```cuda\n{code}\n```"
+        )
+
+    gpu_text = _select_markdown_sections(gpu_info, _LAUNCHER_GPU_SECTIONS)
     sections = [
         _section(
             "ROLE",
             "You are a GPU performance analyst diagnosing HOST-SIDE overhead. "
             "The kernel accounts for a small share of end-to-end time, so the "
             "optimization target is the launcher / host call path, not the "
-            "kernel. NCU is not used for this route.",
+            "kernel.",
         ),
-        _section(
-            "MEASURED TIME SPLIT",
-            evidence or "- (measured split not provided)",
-        ),
+        _section("MEASURED TIME SPLIT", split),
         _section(
             "CATEGORY A — TRANSFER_BANDWIDTH_LIMITED",
             "\n".join(_render_bottleneck_lines([category_a]))
@@ -435,21 +567,36 @@ def build_launcher_prompt(
             "dominant non-kernel cost.",
         ),
         _section(
-            "LAUNCHER CODE",
-            "The host-side launch path lives in this file; inspect the body "
-            "of launch_gpu_implementation and its setup:\n"
-            f"```cuda\n{code}\n```",
+            "NO LAUNCHER BOTTLENECK",
+            "If neither category fits - for example, the non-kernel time is "
+            "fixed harness/benchmark overhead, or the host wrapper only "
+            "performs one bare kernel launch with no setup, transfers, "
+            "allocations, or synchronization - respond with "
+            "BOTTLENECK: no_launcher_bottleneck. The system will then "
+            "diagnose the kernel instead.",
         ),
-        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
-        _section("HISTORY", history_text),
+        _section(
+            "LAUNCHER-SIDE NOTE",
+            "Launcher-side fixes are riskier than kernel-side fixes. After "
+            "two failed launcher attempts, prefer a one-shot structural fix "
+            "(CUDA Graph capture, static launch config, cached tensor maps) "
+            "over further small edits.",
+        ),
+        _section("HOST LAUNCH PATH", host_text),
+        _section(
+            "TEST HARNESS CONTRACT",
+            _test_harness_text(driver_code)
+            + "\n\nThe driver is fixed; do not modify it.",
+        ),
         _section(
             "TARGET GPU",
-            f"```\n{gpu_info}\n```" if gpu_info else "",
+            f"```\n{gpu_text}\n```" if gpu_text else "",
         ),
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
-            "BOTTLENECK: <transfer_bandwidth_limited|api_overhead_dominant>\n"
+            "BOTTLENECK: <transfer_bandwidth_limited|api_overhead_dominant|"
+            "no_launcher_bottleneck>\n"
             "OPERATOR: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
             "REASON: <2-4 sentences citing the measured split and host code>",
         ),
@@ -467,12 +614,10 @@ def build_technique_prompt(
     gpu_info: str,
     ncu_summary: str = "",
     evidence: str = "",
-    history="",
     include_combinations: bool = True,
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck."""
     info = kb.bottleneck(bottleneck)
-    history_text = _history_text(history)
     combinations = kb.all_combinations() if include_combinations else []
     sections = [
         _section(
@@ -501,7 +646,6 @@ def build_technique_prompt(
         ),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
-        _section("HISTORY", history_text),
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",

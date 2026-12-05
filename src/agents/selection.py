@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -235,7 +235,6 @@ async def diagnose(
     code: str,
     driver_code: str,
     gpu_info: str,
-    history,
     folder: Path,
     step: int,
     logger,
@@ -249,7 +248,6 @@ async def diagnose(
             driver_code=driver_code,
             gpu_info=gpu_info,
             evidence=measurement.evidence,
-            history=history,
         )
     else:
         prompt = build_bottleneck_prompt(
@@ -259,7 +257,6 @@ async def diagnose(
             gpu_info=gpu_info,
             ncu_summary=measurement.ncu_summary,
             evidence=measurement.evidence,
-            history=history,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
@@ -283,9 +280,42 @@ async def diagnose(
     selected = parse_field(text, "SELECTED_BOTTLENECK") or parse_field(
         text, "BOTTLENECK"
     )
-    matched = match_name(names, selected)
     operator_type = parse_operator_type(text)
     reason = parse_field(text, "REASON") or ""
+
+    if (
+        measurement.route == Route.LAUNCHER
+        and selected
+        and _normalize_token(selected)
+        in ("nolauncherbottleneck", "nolauncherfix", "nolauncher")
+    ):
+        logger.info(
+            "No launcher-side bottleneck applies; falling back to kernel "
+            "diagnosis."
+        )
+        kernel_measurement = replace(
+            measurement,
+            route=Route.KERNEL,
+            evidence=measurement.evidence.replace(
+                "- Route: launcher",
+                "- Route: kernel (fallback: no launcher bottleneck)",
+            ),
+            ncu_summary="",
+        )
+        return await diagnose(
+            kb=kb,
+            chat=chat,
+            measurement=kernel_measurement,
+            code=code,
+            driver_code=driver_code,
+            gpu_info=gpu_info,
+            folder=folder,
+            step=step,
+            logger=logger,
+            model=model,
+        )
+
+    matched = match_name(names, selected)
 
     if matched:
         return Diagnosis(
@@ -337,7 +367,6 @@ async def choose_technique(
     code: str,
     driver_code: str,
     gpu_info: str,
-    history,
     folder: Path,
     step: int,
     logger,
@@ -364,7 +393,6 @@ async def choose_technique(
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
         evidence=measurement.evidence,
-        history=history,
         include_combinations=(diagnosis.route == Route.KERNEL),
     )
 
