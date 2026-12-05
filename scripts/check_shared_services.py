@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Shared-service preflight: health, GPU model/form factor, and SM auto-match.
+"""Shared-service preflight: health, GPU model detection, and SM auto-match.
+
+The runner script only needs to provide an optional GPU_MODEL override (for
+disguised names such as an H100 reporting itself as H800).  The preflight reads
+``/gpu/info``, derives the form factor where possible, and maps the model to the
+hardcoded compile target.
 
 stdout is a small set of ``KEY=value`` assignments for the runner script to
 ``eval``; human-readable diagnostics go to stderr.  The script exits non-zero on
@@ -48,8 +53,6 @@ def main() -> int:
     parser.add_argument("--compile-url", required=True)
     parser.add_argument("--gpu-url", required=True)
     parser.add_argument("--gpu-model", default="")
-    parser.add_argument("--gpu-form-factor", default="")
-    parser.add_argument("--gpu-sm", default="")
     parser.add_argument("--timeout", type=float, default=10.0)
     args = parser.parse_args()
 
@@ -75,14 +78,10 @@ def main() -> int:
     product_name = str(gpu_info.get("product_name") or "").strip()
     actual_cap = str(gpu_info.get("compute_cap") or "").strip()
     if not product_name or not actual_cap:
-        return _fail(
-            f"GPU /gpu/info lacks product_name/compute_cap: {gpu_info}"
-        )
+        return _fail(f"GPU /gpu/info lacks product_name/compute_cap: {gpu_info}")
 
     detected_model, detected_form = detect_model_form_factor(product_name)
     explicit_model = (args.gpu_model or "").strip().lower()
-    explicit_form = (args.gpu_form_factor or "").strip().lower()
-    explicit_sm = (args.gpu_sm or "").strip()
 
     if explicit_model:
         if explicit_model not in GPU_CAPABILITIES:
@@ -101,44 +100,23 @@ def main() -> int:
         if not detected_model:
             return _fail(
                 f"cannot match a known GPU model from {product_name!r}; "
-                "set --gpu-model explicitly"
+                "set GPU_MODEL explicitly"
             )
         model = detected_model
 
     spec = GPU_CAPABILITIES[model]
-    form = explicit_form or detected_form
+    form = detected_form
     if not form:
-        if len(spec["form_factors"]) == 1:
-            form = spec["form_factors"][0]
-        else:
-            return _fail(
-                f"cannot determine form factor for {product_name!r}; "
-                "set --gpu-form-factor"
-            )
+        form = spec["form_factors"][0] if len(spec["form_factors"]) == 1 else "sxm"
     if form not in spec["form_factors"]:
         return _fail(
-            f"GPU_FORM_FACTOR={form!r} is not supported for {model}; "
-            f"supported: {', '.join(spec['form_factors'])}"
-        )
-    if explicit_form and detected_form and explicit_form != detected_form:
-        return _fail(
-            f"form-factor conflict: service {product_name!r} -> {detected_form}, "
-            f"script -> {explicit_form}"
+            f"{product_name!r} resolves to form factor {form!r}, which is not "
+            f"supported for {model}; supported: {', '.join(spec['form_factors'])}"
         )
 
-    sm = explicit_sm or spec["target"]
+    sm = spec["target"]
     if not sm:
-        return _fail(
-            f"{model} has no official compute capability/compile target in the "
-            "knowledge base; verify with nvcc and pass --gpu-sm explicitly"
-        )
-    if not sm.startswith("sm_") or expected_compute_cap(sm) is None:
-        return _fail(f"invalid GPU_SM={sm!r}; expected sm_<digits>[a]")
-    if spec["target"] and sm != spec["target"]:
-        return _fail(
-            f"GPU_SM={sm!r} does not match the hardcoded target "
-            f"{spec['target']!r} for {model}"
-        )
+        return _fail(f"{model} has no hardcoded compile target")
 
     expected_cap = spec["compute_cap"]
     if expected_cap:

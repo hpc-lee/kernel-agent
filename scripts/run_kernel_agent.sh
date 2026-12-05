@@ -21,12 +21,11 @@ export NUM_ITERATIONS=200
 # Reasoning effort: low / high / max.
 export REASONING_EFFORT=max
 
-# Target GPU hardware: leave unset to auto-detect from the shared GPU service.
-# GPU_SM is auto-matched from GPU_MODEL in the preflight. For an explicit
-# override, uncomment and set (e.g. when an H100 reports itself as H800):
+# Target GPU hardware: leave unset to auto-detect the model from the shared GPU
+# service. Set GPU_MODEL only when the service-reported name is disguised
+# (e.g. an H100 reporting itself as H800). Form factor and GPU_SM are resolved
+# by the preflight: form factor from the device name, SM from the model table.
 # GPU_MODEL=h100
-# GPU_FORM_FACTOR=sxm
-# GPU_SM=sm_90a
 
 # Shared compile / GPU services (already running; edit these two lines for
 # remote hosts). Start them separately with scripts/start_shared_services.sh.
@@ -46,9 +45,7 @@ echo "Checking shared services and resolving GPU target..."
 RESOLVED="$(python scripts/check_shared_services.py \
   --compile-url "$COMPILE_SERVER_URL" \
   --gpu-url "$GPU_SERVER_URL" \
-  --gpu-model "${GPU_MODEL:-}" \
-  --gpu-form-factor "${GPU_FORM_FACTOR:-}" \
-  --gpu-sm "${GPU_SM:-}")" || exit 1
+  --gpu-model "${GPU_MODEL:-}")" || exit 1
 eval "$RESOLVED"
 export GPU_MODEL GPU_FORM_FACTOR GPU_SM
 

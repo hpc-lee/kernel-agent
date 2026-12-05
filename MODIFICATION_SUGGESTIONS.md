@@ -44,29 +44,33 @@
 - 服务地址直接写在 `run_kernel_agent.sh` 里，跨机器时改脚本中的两行。
 - `config.py` 只保留 `COMPILE_SERVER_URL` / `GPU_SERVER_URL`，删除 host/port 回退。
 
-### 2.2 启动脚本显式给出三要素
+### 2.2 启动脚本只需要给 GPU_MODEL（可选）
 
 ```bash
-export GPU_MODEL=h100          # 基础型号：a100/a800/h100/h200/h800/h20/b100/b200/b300/a40/l40/l40s/rtx_*
-export GPU_SM=sm_90a           # 编译 target（不是硬件 compute capability）
-export GPU_FORM_FACTOR=sxm     # sxm | pcie
+# 可选：仅在设备名被伪装时显式覆盖（例如 H100 报成 H800）
+# GPU_MODEL=h100
 ```
 
-- `GPU_MODEL` 必须是已知型号，且在 `GPU_MODEL_TO_TARGETS` 表里；
-- `GPU_SM` 必须在该型号允许的 compile target 列表里；
-- `GPU_FORM_FACTOR` 必须是该型号支持的形态（见 §4.2）；
-- 三者缺一不可；缺失或冲突直接 `exit 1`。
+- 不写 `GPU_MODEL`：从 `/gpu/info` 的 `product_name` 自动识别型号；
+- `GPU_FORM_FACTOR`：从设备名自动识别（SXM/PCIe/NVL），脚本不再提供；
+- `GPU_SM`：从 `GPU_MODEL` 的硬编码表自动匹配（Hopper `sm_90a`、
+  Blackwell `sm_100a`/`sm_103a`），脚本不再提供；
+- 显式 `GPU_MODEL` 必须在支持列表；设备名型号不一致时只提示（H100/H800），
+  形态仍从设备名解析；
+- 自动识别失败、形态不被型号支持、compute capability 不匹配、nvcc 不支持
+  → `exit 1`。
 
 ### 2.3 预检流程
 
 `run_kernel_agent.sh` 顺序：
 
 ```
-1. 校验 COMPILE_SERVER_URL / GPU_SERVER_URL / GPU_MODEL / GPU_SM / GPU_FORM_FACTOR 非空
+1. 校验 COMPILE_SERVER_URL / GPU_SERVER_URL 非空
 2. 调用 scripts/check_shared_services.py
-   - 编译服务 /health、/info（nvcc 支持 GPU_SM）
-   - GPU 服务 /health、/gpu/info（型号、形态、compute capability）
-   - 校验 GPU_MODEL + GPU_SM + GPU_FORM_FACTOR 组合
+   - 编译服务 /health、/info（nvcc 支持自动匹配出的 SM）
+   - GPU 服务 /health、/gpu/info（product_name、compute capability）
+   - 自动识别 GPU_MODEL + GPU_FORM_FACTOR，查表得到 GPU_SM
+   - 校验实际 compute capability、nvcc target、型号/形态支持
    - 失败打印“期望 vs 实际”并 exit 1
 3. 调用 scripts/test_llm.py
 4. 调用 scripts/run_optimization.py
@@ -77,11 +81,10 @@ export GPU_FORM_FACTOR=sxm     # sxm | pcie
 | 场景 | 行为 |
 |---|---|
 | 共享服务不可达 | `exit 1`，提示先启动 `scripts/start_shared_services.sh` |
-| `GPU_MODEL`/`GPU_SM`/`GPU_FORM_FACTOR` 缺失 | `exit 1` |
-| `GPU_SM` 不在该型号的允许 target 列表 | `exit 1` |
-| 形态与型号支持列表不一致 | `exit 1` |
-| 实际 compute capability 与 `GPU_SM` 不一致 | `exit 1` |
-| 编译服务 nvcc 不支持 `GPU_SM` | `exit 1` |
+| 自动识别失败 / 显式 `GPU_MODEL` 未知 | `exit 1` |
+| 设备名解析出的形态不被型号支持 | `exit 1` |
+| 实际 compute capability 与自动匹配的 `GPU_SM` 不一致 | `exit 1` |
+| 编译服务 nvcc 不支持自动匹配的 `GPU_SM` | `exit 1` |
 | 全部通过 | 打印摘要，继续优化 |
 
 ## 3. 服务端接口
@@ -179,20 +182,22 @@ datasheet 来源，预检只校验 nvcc 支持与实际 `compute_cap`；target �
 - A100/A800 SXM 的名称通常含 `SXM4`；H100/H800/H200 SXM 的名称可能不含 `SXM`，
   所以“双形态且无 PCIe/NVL 字样”时默认 `sxm`；
 - A40/L40/L40S/RTX 名称不含 `PCIe`，但它们只有 PCIe，按型号表判定；
-- 脚本显式给出的 `GPU_FORM_FACTOR` 是权威值；如果设备名能判断且冲突，直接报错。
+- 形态完全由设备名和型号支持表判断；脚本不再提供形态覆盖。
+  `H100 PCIe`/`H100 NVL` 含 `PCIe`/`NVL` → pcie；`H100 80GB HBM3` 无这些
+  字样 → 双形态默认 sxm。
 
 ### 4.4 H100/H800 伪装
 
 公司 H100 报成 H800 时：
 
-- 脚本写 `GPU_MODEL=h100`、`GPU_SM=sm_90a`、`GPU_FORM_FACTOR=sxm`；
+- 脚本只写 `GPU_MODEL=h100`；形态和 SM 自动解析；
+- 设备名是 H800 SXM 时，形态自动为 sxm，SM 自动为 sm_90a；
 - 预检不比较型号名，只校验实际 compute capability = 9.0（与 `sm_90a` 一致）；
 - 日志打印：
   ```
-  GPU service reports NVIDIA H800; using explicit GPU_MODEL=h100 / sxm.
+  GPU service reports NVIDIA H800; using explicit GPU_MODEL=h100.
   ```
-- 如果实际是 PCIe 形态，脚本必须写 `GPU_FORM_FACTOR=pcie`；设备名含 `PCIe`
-  时会和脚本冲突，预检报错。
+- 如果实际是 PCIe 形态，设备名含 `PCIe`，形态自动为 pcie；无需脚本指定。
 
 ## 5. 知识库拆分
 
@@ -252,16 +257,15 @@ COMPILE_SERVER_URL="http://localhost:2011"
 GPU_SERVER_URL="http://localhost:2002"
 export COMPILE_SERVER_URL GPU_SERVER_URL
 
-export GPU_MODEL=h100
-export GPU_SM=sm_90a
-export GPU_FORM_FACTOR=sxm
+# 可选：仅在型号名被伪装时覆盖；形态和 SM 由预检自动解析
+# GPU_MODEL=h100
 
-python scripts/check_shared_services.py \
+RESOLVED="$(python scripts/check_shared_services.py \
   --compile-url "$COMPILE_SERVER_URL" \
   --gpu-url "$GPU_SERVER_URL" \
-  --gpu-model "$GPU_MODEL" \
-  --gpu-sm "$GPU_SM" \
-  --gpu-form-factor "$GPU_FORM_FACTOR" || exit 1
+  --gpu-model "${GPU_MODEL:-}")" || exit 1
+eval "$RESOLVED"
+export GPU_MODEL GPU_FORM_FACTOR GPU_SM
 
 python scripts/test_llm.py || exit 1
 python scripts/run_optimization.py ...
@@ -272,14 +276,16 @@ python scripts/run_optimization.py ...
 - 读取 `GPU_MODEL_TO_TARGETS` 和形态支持表；
 - GET 编译 `/health`、`/info`；
 - GET GPU `/health`、`/gpu/info`；
+- 从 `product_name` 自动识别 GPU 型号和 SXM/PCIe/NVL 形态；
+- 显式 `GPU_MODEL` 只用于覆盖型号名，形态仍从设备名解析；
+- 查表自动得到 `GPU_SM`（支持 `a` 的架构统一用 `a` 版本）；
 - 校验：
   - 型号在表中；
-  - `GPU_SM` 在允许 target 列表里；
-  - `GPU_FORM_FACTOR` 在型号支持列表；
+  - 形态在型号支持列表；
   - 实际 `compute_cap` 与 `GPU_SM` 基准一致；
-  - 设备名能判断时与脚本形态一致；
   - 编译服务支持 `compute_<GPU_SM>`；
-- 成功打印摘要，失败打印期望 vs 实际并返回 1。
+- 成功时 stdout 输出 `GPU_MODEL` / `GPU_FORM_FACTOR` / `GPU_SM` 供 shell
+  `eval`，摘要走 stderr；失败打印期望 vs 实际并返回 1。
 
 ### 6.3 `src/config/config.py`
 
@@ -327,22 +333,22 @@ python scripts/run_optimization.py ...
 ## 7. 验收标准
 
 1. 服务未启动：`run_kernel_agent.sh` 退出码 1，并打印可操作的启动提示。
-2. 只给 `GPU_MODEL`/`GPU_SM`、不给 `GPU_FORM_FACTOR`：退出码 1。
-3. `GPU_SM` 不在该型号的允许 target 列表：退出码 1，打印期望 vs 实际。
-4. `GPU_FORM_FACTOR` 与型号支持列表不一致：退出码 1。
+2. 不写 `GPU_MODEL` 时从 `/gpu/info` 自动识别；识别失败退出码 1。
+3. 自动匹配出的 `GPU_SM` 不被 nvcc 支持：退出码 1。
+4. 设备名解析出的形态不被型号支持：退出码 1。
 5. 实际 `compute_cap` 与 `GPU_SM` 不一致：退出码 1。
 6. 编译服务 nvcc 不支持 `GPU_SM`：退出码 1。
 7. 全部正确：打印服务摘要、型号/SM/形态，继续优化。
 8. 单测覆盖：型号表、形态表、设备名识别、H100/H800 伪装、NVL 归入 PCIe。
 9. 知识库拆分后，`README` 与文件一一对应，`validate_knowledge.py` 通过。
 
-## 8. 待确认
+## 8. 已确认规则
 
-1. H20 已确认：只保留 `h20_sxm.md`（Dell XE9680 官方 96GB/500W）；PCIe 无官方来源，不建文档。
-2. H100 NVL / H200 NVL 归入 `*_pcie.md` 是否可接受？（当前建议：是）
-3. 是否按 §5.1 将全部文件统一改名为 `<model>_<form_factor>.md`？
-   这会同时更新 README、`load_gpu_info` 和测试。
-4. H100/H200/H800/H20 统一使用 `sm_90a`（覆盖 baseline sm_90，并增加
-   wgmma/setmaxnreg/DSMEM）；B100/B200 统一使用 `sm_100a`（覆盖 baseline
-   sm_100，并增加 tcgen05/TMEM）。`sm_90` / `sm_100` 作为 baseline 事实保留在
-   文档说明中，但不作为脚本默认 target。
+1. H20 只保留 `h20_sxm.md`（Dell XE9680 官方 96GB/500W）；PCIe 无官方来源，不建文档。
+2. H100 NVL / H200 NVL 归入 `*_pcie.md`。
+3. 全部文件统一命名为 `<model>_<form_factor>.md`。
+4. 支持 `a` target 的架构统一用 `a` 版本：Hopper `sm_90a`、B100/B200
+   `sm_100a`、B300 `sm_103a`（需 nvcc 验证）。`sm_90`/`sm_100` 仅作为
+   baseline 事实写在文档说明中，不作为脚本 target。
+5. 脚本只提供可选的 `GPU_MODEL` 覆盖；`GPU_FORM_FACTOR` 和 `GPU_SM`
+   由预检自动解析。
