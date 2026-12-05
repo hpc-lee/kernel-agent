@@ -39,7 +39,7 @@ numeric tables; fields without an official or major-OEM source are marked
 | [H200 NVL](h200_pcie.md) | PCIe | sm_90a | 132 | 2024-11 | 141GB HBM3e 4.8TB/s, 600W; NVLink bridge |
 | [H800 SXM5](h800_sxm.md) | SXM5 | sm_90a | 132 | 2023-03 | China variant: 80GB HBM3 3.35TB/s; NVLink 400GB/s; FP64 1TFLOPS |
 | [H800 PCIe](h800_pcie.md) | PCIe | sm_90a | not published | 2023-03 | China variant: 80GB HBM2e 2.0TB/s; NVLink 400GB/s; FP64 0.8TFLOPS |
-| [H20 SXM5](h20_sxm.md) | SXM5 | sm_90a | not published | 2024 (China market; no official launch date) | Dell XE9680: 96GB HBM3, 500W SXM5; no official SM/bandwidth/TFLOPS |
+| [H20 SXM5](h20_sxm.md) | SXM5 | sm_90a | not published | not published | Dell XE9680: 96GB HBM3, 500W SXM5; no official SM/bandwidth/TFLOPS |
 | [B100 SXM](b100_sxm.md) | SXM | sm_100a | not published | 2024-03 announced | 192GB HBM3e 8TB/s, 700W; tcgen05 |
 | [B200 SXM](b200_sxm.md) | SXM | sm_100a | not published | 2024-03 announced; late 2024 | 192GB HBM3e 8TB/s, 1000W; tcgen05 |
 | [B300 SXM](b300_sxm.md) | SXM | not published | not published | 2025-03 announced; H2 2025 | 279GB HBM3E/GPU, 20 PFLOPS FP4 sparse (official datasheet); other fields omitted |
