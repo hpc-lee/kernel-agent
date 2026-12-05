@@ -75,7 +75,7 @@ async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
                     job_logger.info(f"Cleared previous artifacts: {folder}")
 
                 agent = KernelAgent(
-                    agent_name="ncu_optimization",
+                    agent_name="kernel_agent",
                     base_folder=folder,
                     logger=job_logger,
                     model=config.MODEL,
