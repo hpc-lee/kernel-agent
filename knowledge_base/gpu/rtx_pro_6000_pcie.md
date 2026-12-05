@@ -1,10 +1,10 @@
 # NVIDIA RTX PRO 6000 Blackwell GPU (PCIe)
 
 ## Overview
-- Architecture: Blackwell (GB202), compute capability 12.0; compile target
-  sm_120
-- 24,064 CUDA cores, 752 fifth-generation Tensor cores, 188 fourth-generation
-  RT cores
+- Architecture: Blackwell (GB202)
+- Compute capability: 12.0
+- Compile target: sm_120
+- 24,064 CUDA cores, 752 fifth-generation Tensor cores
 - Form factor: PCIe (Workstation Edition, Max-Q, Server Edition)
 
 ## Key Specifications
@@ -14,12 +14,12 @@
 - TDP: 600 W (Workstation Edition); 300 W (Max-Q); 400-600 W configurable
   (Server Edition)
 - Interconnect: PCIe Gen5 x16; no NVLink
-- Display: 4x DisplayPort 2.1b (Workstation Edition)
 
 ## Performance
-- FP32: 125 TFLOPS
-- FP4 Tensor Core: 4,000 AI TOPS (sparse)
-- RT Core: 380 TFLOPS
+| Metric | Value |
+|---|---|
+| FP32 | 125 TFLOPS |
+| FP4 Tensor Core | 4,000 AI TOPS (sparse) |
 
 Other per-precision dense/sparse TFLOPS figures are intentionally omitted.
 
@@ -33,13 +33,12 @@ Other per-precision dense/sparse TFLOPS figures are intentionally omitted.
 
 ## SM Architecture Details
 - Per SM: 128 FP32 cores, 64 INT32 cores, 4 fifth-generation Tensor cores,
-  1 fourth-generation RT core, 16 SFUs, and 4 warp schedulers
+  16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 size: not published; omitted
 
 ## Hardware Notes
-- Professional Blackwell card: ECC GDDR7, MIG, vGPU/workstation drivers, and
-  RTX PRO Sync support; there is no NVLink.
+- ECC GDDR7 and MIG; there is no NVLink.
 - Compute capability 12.0 (`sm_120`); compile with `-arch=sm_120`.
 - The Workstation Edition uses a 600 W TBP; the Max-Q and Server editions trade
   clocks/power for density.

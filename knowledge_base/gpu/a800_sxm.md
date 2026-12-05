@@ -1,8 +1,10 @@
 # NVIDIA A800 GPU (SXM4 80GB)
 
 ## Overview
-- Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80;
-  same die as A100, China-market variant
+- Architecture: Ampere (GA100)
+- Compute capability: 8.0
+- Compile target: sm_80
+- Variant: same die as A100, China-market variant
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: SXM4 (HGX A800)
 - Scope: SXM4 80 GB only. The PCIe and 40 GB variants are out of scope.

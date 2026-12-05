@@ -1,16 +1,17 @@
-# NVIDIA RTX A6000 GPU
+# NVIDIA RTX A6000 GPU (PCIe)
 
 ## Overview
-- Architecture: Ampere (GA102), compute capability 8.6; compile target sm_86
-- 84 SMs, 10,752 CUDA cores, 336 third-generation Tensor cores, 84 RT cores
-- Dual-slot PCIe card
+- Architecture: Ampere (GA102)
+- Compute capability: 8.6
+- Compile target: sm_86
+- 84 SMs, 10,752 CUDA cores, 336 third-generation Tensor cores
+- Form factor: PCIe
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 768 GB/s
 - L2 cache: 6 MB
 - TDP: 300 W
 - Interconnect: PCIe Gen4 x16, 64 GB/s; NVLink 112.5 GB/s (2-way)
-- Display: 4x DisplayPort 1.4a
 
 ## Performance
 | Precision | Dense | With sparsity |
@@ -22,7 +23,6 @@
 | FP16 Tensor Core | 154.8 | 309.7 |
 | INT8 (TOPS) | 309.7 | 619.4 |
 | INT4 (TOPS) | 619.4 | 1,238.8 |
-| RT Core | 75.6 | - |
 
 ## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
@@ -34,14 +34,13 @@
 
 ## SM Architecture Details
 - 84 SMs (full GA102); per SM: 128 FP32 cores, 64 INT32 cores, 4 FP64 cores,
-  4 third-generation Tensor cores, 1 RT core, 16 SFUs, and 4 warp schedulers
+  4 third-generation Tensor cores, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 6 MB
 - Clock: up to 1.8 GHz boost
 
 ## Hardware Notes
-- Professional workstation card: ECC GDDR6, vGPU profiles up to 48 GB, and
-  Quadro Sync II support; no MIG.
+- Professional workstation card: ECC GDDR6; no MIG.
 - Two RTX A6000 cards can be bridged with NVLink (112.5 GB/s) for 96 GB of
   combined memory; there is no SXM multi-GPU fabric.
 - Same GA102 compute class as A10/RTX 3090 but with the full 84-SM die,

@@ -1,16 +1,17 @@
-# NVIDIA L40 GPU
+# NVIDIA L40 GPU (PCIe)
 
 ## Overview
-- Architecture: Ada Lovelace (AD102), compute capability 8.9; compile target sm_89
-- 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
-- Dual-slot PCIe card; 300 W
+- Architecture: Ada Lovelace (AD102)
+- Compute capability: 8.9
+- Compile target: sm_89
+- 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores
+- Form factor: PCIe
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 864 GB/s
 - L2 cache: 96 MB
 - TDP: 300 W
 - Interconnect: PCIe Gen4 x16, 64 GB/s; no NVLink and no MIG
-- Display: 4x DisplayPort 1.4a
 
 ## Performance
 | Precision | Dense | With sparsity |
@@ -22,7 +23,6 @@
 | FP8 Tensor Core | 362 | 724 |
 | INT8 (TOPS) | 362 | 724 |
 | INT4 (TOPS) | 724 | 1,448 |
-| RT Core | 209 | - |
 
 ## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
@@ -34,13 +34,13 @@
 
 ## SM Architecture Details
 - 142 SMs; per SM: 128 FP32 cores, 64 INT32 cores, 4 fourth-generation Tensor
-  cores, 1 RT core, 16 SFUs, and 4 warp schedulers
+  cores, 16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 96 MB
 - FP64 throughput is not published; omitted.
 
 ## Hardware Notes
-- No NVLink and no MIG; vGPU is supported.
+- No NVLink and no MIG.
 - FP8 and 2:4 structured sparsity are available on sm_89.
 - The 48 GB frame buffer and 864 GB/s bandwidth suit memory-bound inference;
   vector/tensor throughput is below Hopper.

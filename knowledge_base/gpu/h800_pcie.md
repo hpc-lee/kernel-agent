@@ -1,8 +1,10 @@
 # NVIDIA H800 GPU (PCIe 80GB)
 
 ## Overview
-- Architecture: Hopper (GH100), compute capability 9.0; compile target sm_90a
-  (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM); China-market variant
+- Architecture: Hopper (GH100)
+- Compute capability: 9.0
+- Compile target: sm_90a
+- Variant: China-market variant
 - H800 PCIe: 80 GB card with reduced clocks and FP64 relative to SXM5
 - Form factor: PCIe
 - Scope: PCIe 80 GB only. The SXM5 variant is out of scope.

@@ -1,14 +1,15 @@
-# NVIDIA B100 GPU
+# NVIDIA B100 GPU (SXM)
 
 ## Overview
-- Architecture: Blackwell (GB100, dual-die), compute capability 10.0; compile
-  target sm_100a (covers baseline sm_100 and adds tcgen05/TMEM)
+- Architecture: Blackwell (GB100, dual-die)
+- Compute capability: 10.0
+- Compile target: sm_100a
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM
 
 ## Key Specifications
 - Memory: 192 GB HBM3e, 8 TB/s bandwidth
-- L2 cache: not officially disclosed
+- L2 cache: not disclosed
 - TDP: up to 700 W
 - Interconnect: NVLink 5, 1.8 TB/s bidirectional; PCIe Gen5
 
@@ -33,7 +34,7 @@ omitted rather than estimated.
 - Per SM: 128 FP32 cores, 64 FP64 cores, 64 INT32 cores, 4 fifth-generation tensor cores (tcgen05), 16 SFUs, 4 warp schedulers
 - Unified L1/shared-memory data cache: 256 KB per SM; smem carveout options: 0/8/16/32/64/100/132/164/196/228 KB
 - Constant cache per SM: 8 KB working set (64 KB total constant memory)
-- SM count: NVIDIA does not publish it for B100; third-party estimates conflict (132-148 per package). Query cudaDeviceProp.multiProcessorCount at runtime instead of assuming.
+- SM count: not published; query cudaDeviceProp.multiProcessorCount at runtime.
 
 ## Hardware Notes
 - First generation with tcgen05.mma (TMEM tensor memory accumulators), FP4 native support, and second-generation Transformer Engine.

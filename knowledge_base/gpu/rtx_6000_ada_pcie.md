@@ -1,16 +1,17 @@
-# NVIDIA RTX 6000 Ada Generation GPU
+# NVIDIA RTX 6000 Ada Generation GPU (PCIe)
 
 ## Overview
-- Architecture: Ada Lovelace (AD102), compute capability 8.9; compile target sm_89
-- 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
-- Dual-slot PCIe card
+- Architecture: Ada Lovelace (AD102)
+- Compute capability: 8.9
+- Compile target: sm_89
+- 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores
+- Form factor: PCIe
 
 ## Key Specifications
 - Memory: 48 GB GDDR6 with ECC, 384-bit, 960 GB/s
 - L2 cache: 96 MB
 - TDP: 300 W
 - Interconnect: PCIe Gen4 x16, 64 GB/s; no NVLink
-- Display: 4x DisplayPort 1.4a
 
 ## Performance
 | Precision | Dense | With sparsity |
@@ -22,7 +23,6 @@
 | FP16 Tensor Core | 364.4 | 728.9 |
 | FP8 Tensor Core | 728.9 | 1,457.8 |
 | INT8/INT4 (TOPS) | 728.9 | 1,457.8 |
-| RT Core | 210.6 | - |
 
 ## Architecture Limits
 - Registers per SM: 64 K (255 per thread)
@@ -35,13 +35,12 @@
 ## SM Architecture Details
 - 142 SMs (full AD102-class die); per SM: 128 FP32 cores, 64 INT32 cores,
   2 FP64 cores (1/64 of the FP32 rate), 4 fourth-generation Tensor cores,
-  1 RT core, 16 SFUs, and 4 warp schedulers
+  16 SFUs, and 4 warp schedulers
 - Unified L1/shared-memory data cache: 128 KB per SM
 - L2 cache: 96 MB
-- Clock: 915 MHz base / ~2.5 GHz boost
 
 ## Hardware Notes
-- ECC GDDR6, vGPU profiles, and Quadro Sync II support; no MIG and no NVLink.
+- ECC GDDR6; no MIG and no NVLink.
 - The 48 GB frame buffer suits memory-bound inference/fine-tuning; tensor
   throughput is in the L40S class.
 - FP8 and 2:4 structured sparsity are available on sm_89.

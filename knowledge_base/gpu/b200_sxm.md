@@ -1,15 +1,16 @@
-# NVIDIA B200 GPU
+# NVIDIA B200 GPU (SXM)
 
 ## Overview
-- Architecture: Blackwell (GB100, dual-die), compute capability 10.0; compile
-  target sm_100a (covers baseline sm_100 and adds tcgen05/TMEM)
+- Architecture: Blackwell (GB100, dual-die)
+- Compute capability: 10.0
+- Compile target: sm_100a
 - 208 billion transistors
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM
 
 ## Key Specifications
 - Memory: up to 192 GB HBM3e (HGX/DGX B200 systems ship 180 GB), 8 TB/s bandwidth
-- L2 cache: not officially disclosed
+- L2 cache: not disclosed
 - TDP: up to 1000 W
 - Interconnect: NVLink 5, 1.8 TB/s bidirectional; PCIe Gen5
 
@@ -40,4 +41,4 @@
 ## Hardware Notes
 - Same GB100 dual-die silicon as B100 with a higher power envelope (1000 W vs 700 W), hence higher clocks and throughput.
 - tcgen05.mma with TMEM accumulators; TMEM is a scarce per-CTA resource (256 KB) that must be managed explicitly.
-- The NVIDIA Blackwell Technical Brief Table 3 lists 7.7 TB/s for the 192 GB config; NVIDIA HGX/DGX B200 documentation quotes 8 TB/s. Both refer to the same HBM3e part.
+- Memory bandwidth: 8 TB/s; some documents list 7.7 TB/s for the same HBM3e part.

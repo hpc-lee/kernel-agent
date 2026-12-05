@@ -1,8 +1,10 @@
 # NVIDIA H800 GPU (SXM5 80GB)
 
 ## Overview
-- Architecture: Hopper (GH100), compute capability 9.0; compile target sm_90a
-  (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM); China-market variant
+- Architecture: Hopper (GH100)
+- Compute capability: 9.0
+- Compile target: sm_90a
+- Variant: China-market variant
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H800)
 - Scope: SXM5 80 GB only. The PCIe variant is out of scope.

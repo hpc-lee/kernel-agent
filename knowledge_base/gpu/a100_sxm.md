@@ -1,7 +1,9 @@
 # NVIDIA A100 GPU (SXM4 80GB)
 
 ## Overview
-- Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80
+- Architecture: Ampere (GA100)
+- Compute capability: 8.0
+- Compile target: sm_80
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: SXM4 (HGX A100)
 - Scope: SXM4 80 GB only. The PCIe and 40 GB variants are out of scope.

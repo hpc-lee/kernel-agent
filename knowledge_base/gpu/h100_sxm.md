@@ -1,8 +1,9 @@
 # NVIDIA H100 GPU (SXM5 80GB)
 
 ## Overview
-- Architecture: Hopper (GH100), compute capability 9.0; compile target sm_90a
-  (covers baseline sm_90 and adds wgmma/setmaxnreg/DSMEM)
+- Architecture: Hopper (GH100)
+- Compute capability: 9.0
+- Compile target: sm_90a
 - 132 SMs, 16,896 FP32 cores, 528 fourth-generation Tensor cores
 - Form factor: SXM5 (HGX H100)
 - Scope: SXM5 80 GB only. The PCIe and NVL variants are out of scope.
