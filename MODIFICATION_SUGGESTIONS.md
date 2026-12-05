@@ -2,6 +2,19 @@
 
 > 状态：方案已讨论，待实施。本文只记录设计，不代表代码已修改。
 
+## 0. 数据来源规则
+
+- **NVIDIA 官方**：datasheet、产品页、CUDA Programming Guide、架构白皮书。
+- **主流服务器厂商官方资料**：Dell、HPE、Lenovo、Supermicro 等销售 NVIDIA
+  服务器的 OEM 官方 spec sheet / product guide / technical guide 也算准确来源。
+- **不作为表格数值**：第三方爆料、媒体转述、聚合数据库（Wccftech、Geekbench
+  泄露、fpsbench、flopper 等）。
+- **不写推导值**：不从 CUDA 核数反推 SM 数，不按 1/64、1/32 推导 FP64，
+  不把 FP4 sparse 的 AI TOPS 拆成 dense/sparse 的 TF32/FP16/FP8 表，不写 `~`
+  估算值。
+- **可以缺失**：没有官方/OEM 官方数据就不写，标注 `not published` 或省略。
+- 每份文档末尾列 `## Source`，写明 NVIDIA 或 OEM 官方来源。
+
 ## 1. 背景
 
 当前项目只支持共享编译服务（默认 :2011）和共享 GPU 服务（默认 :2002）。
@@ -130,7 +143,7 @@ export GPU_FORM_FACTOR=sxm     # sxm | pcie
 | h100 | sxm, pcie | PCIe 文档包含 NVL 94GB |
 | h200 | sxm, pcie | PCIe 文档包含 NVL 141GB |
 | h800 | sxm, pcie | 80GB |
-| h20 | sxm | PCIe 数据待核实；先只保留 SXM |
+| h20 | sxm | Dell PowerEdge XE9680 官方：96GB HBM3、500W SXM5；无官方 SM/带宽/TFLOPS；PCIe 无官方来源 |
 | b100, b200, b300 | sxm | 只有 SXM |
 | a40, l40, l40s | pcie | 只有 PCIe |
 | rtx_a6000, rtx_6000_ada, rtx_pro_6000 | pcie | 只有 PCIe |
@@ -190,7 +203,8 @@ rtx_a6000_pcie.md  rtx_6000_ada_pcie.md  rtx_pro_6000_pcie.md
 - 每份包含：`Form factor`、SM 数、显存/带宽、TDP、性能表、SM 结构、架构限制、Notes；
 - A100/A800 只保留 80GB；40GB 不建文档；
 - H100/H200 的 PCIe 文档把 NVL 作为该形态下的变体列出，并注明 NVL 的显存/功耗差异；
-- H20 暂只建 `h20_sxm.md`；如果确认有 PCIe 版本且有可靠数据，再补 `h20_pcie.md`。
+- H20 只建 `h20_sxm.md`：Dell XE9680 官方规格给出 96GB HBM3、500W SXM5；
+  SM 数/带宽/L2/TFLOPS 没有官方来源，不写。PCIe H20 没有官方来源，不建文档。
 
 ### 5.3 README
 
@@ -309,7 +323,7 @@ python scripts/run_optimization.py ...
 
 ## 8. 待确认
 
-1. H20 是否有可靠的 PCIe 版本数据？没有则只保留 `h20_sxm.md`。
+1. H20 已确认：只保留 `h20_sxm.md`（Dell XE9680 官方 96GB/500W）；PCIe 无官方来源，不建文档。
 2. H100 NVL / H200 NVL 归入 `*_pcie.md` 是否可接受？（当前建议：是）
 3. 是否按 §5.1 将全部文件统一改名为 `<model>_<form_factor>.md`？
    这会同时更新 README、`load_gpu_info` 和测试。
