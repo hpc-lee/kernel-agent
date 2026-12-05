@@ -12,13 +12,19 @@ ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from src.agents.agent import KernelAgent
+from src.agents.knowledge import KnowledgeBase
 from src.config import config
 from src.resources import TCPClient
 
 # Seed validation/repair (initialize) is expensive: keep at most this many
 # operators initializing at once, independently of the operator concurrency.
 # Default is 5; INIT_CONCURRENCY can override it for special runs.
-INIT_CONCURRENCY = int(os.getenv("INIT_CONCURRENCY", "5"))
+try:
+    INIT_CONCURRENCY = int(os.getenv("INIT_CONCURRENCY", "5"))
+except ValueError as exc:
+    raise SystemExit("INIT_CONCURRENCY must be an integer") from exc
+if INIT_CONCURRENCY < 1:
+    raise SystemExit("INIT_CONCURRENCY must be >= 1")
 
 
 def build_entries_from_operator_paths(operator_paths):
@@ -52,61 +58,68 @@ def build_entries_from_operator_paths(operator_paths):
     return entries
 
 
-async def process_problem(entry, folder, semaphore, init_semaphore):
-    """Run the iterative optimization loop for one operator."""
+async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
+    """Run one operator; return True only when initialize and run complete."""
     problem_id = entry["id"]
     job_logger = logger.bind(problem_id=problem_id)
+    job_logger_id = None
+    phase = "initialization"
+
     async with semaphore:
-        # Only INIT_CONCURRENCY operators may clear/build/initialize at once.
-        async with init_semaphore:
-            if folder.exists():
-                # Fresh start: drop all previous artifacts of this operator.
-                shutil.rmtree(folder)
-                job_logger.info(f"Cleared previous artifacts: {folder}")
+        try:
+            # Only INIT_CONCURRENCY operators may clear/build/initialize at once.
+            async with init_semaphore:
+                if folder.exists():
+                    # Fresh start: drop all previous artifacts of this operator.
+                    shutil.rmtree(folder)
+                    job_logger.info(f"Cleared previous artifacts: {folder}")
 
-            agent = KernelAgent(
-                agent_name="ncu_optimization",
-                base_folder=folder,
-                logger=job_logger,
-                model=config.MODEL,
-                gpu_model=config.GPU_MODEL,
-                gpu_sm=config.GPU_SM,
-                gpu_form_factor=config.GPU_FORM_FACTOR,
-                test_code_path=entry["driver_cpp_path"],
-                init_code_path=entry["init_cu_path"],
-            )
+                agent = KernelAgent(
+                    agent_name="ncu_optimization",
+                    base_folder=folder,
+                    logger=job_logger,
+                    model=config.MODEL,
+                    gpu_model=config.GPU_MODEL,
+                    gpu_sm=config.GPU_SM,
+                    gpu_form_factor=config.GPU_FORM_FACTOR,
+                    test_code_path=entry["driver_cpp_path"],
+                    init_code_path=entry["init_cu_path"],
+                    knowledge=knowledge,
+                )
 
-            # Attach run.log AFTER the (possible) directory wipe + recreate:
-            # an earlier add would open the file, rmtree would unlink it, and
-            # the operator would lose its log for the whole run.
-            job_logger_id = job_logger.add(
-                folder / "run.log",
-                level=config.LOG_LEVEL,
-                backtrace=True,
-                diagnose=True,
-                format=config.CUSTOM_LOGGER_FORMAT,
-                filter=lambda record: record["extra"].get("problem_id") == problem_id,
-                mode="w",
-            )
+                # Attach run.log AFTER the (possible) directory wipe + recreate:
+                # an earlier add would open the file, rmtree would unlink it, and
+                # the operator would lose its log for the whole run.
+                job_logger_id = job_logger.add(
+                    folder / "run.log",
+                    level=config.LOG_LEVEL,
+                    backtrace=True,
+                    diagnose=True,
+                    format=config.CUSTOM_LOGGER_FORMAT,
+                    filter=lambda record: record["extra"].get("problem_id")
+                    == problem_id,
+                    mode="w",
+                )
 
-            # Start fresh: compile + validate the seed, repair if needed,
-            # commit V0.
-            try:
+                # Start fresh: compile + validate the seed, repair if needed,
+                # commit V0.
                 await agent.initialize()
-            except Exception as e:
-                job_logger.error(f"❌ Initialization failed for {problem_id}: {e}")
+
+            phase = "optimization"
+            job_logger.info(
+                f"Starting optimization with {config.NUM_ITERATIONS} iterations"
+            )
+            await agent.run()
+            job_logger.info(
+                f"Optimization completed; committed versions are under {folder}"
+            )
+            return True
+        except Exception as e:
+            job_logger.error(f"❌ {phase} failed for {problem_id}: {e}")
+            return False
+        finally:
+            if job_logger_id is not None:
                 job_logger.remove(job_logger_id)
-                return
-
-        job_logger.info(
-            f"Starting optimization with {config.NUM_ITERATIONS} iterations"
-        )
-        await agent.run()
-        job_logger.info(
-            f"Optimization completed; committed versions are under {folder}"
-        )
-
-        job_logger.remove(job_logger_id)
 
 
 async def async_main():
@@ -130,6 +143,9 @@ async def async_main():
         "driver.cpp, and ncu_driver.cpp",
     )
     args = parser.parse_args()
+
+    if args.concurrency < 1:
+        parser.error("--concurrency must be >= 1")
 
     entries = build_entries_from_operator_paths(args.operator_paths)
 
@@ -172,7 +188,10 @@ async def async_main():
             "scripts/check_shared_services.py (normally via "
             "scripts/run_kernel_agent.sh)."
         )
-        return
+        return 1
+
+    # Load and validate the knowledge base once; all agents share it.
+    knowledge = KnowledgeBase.load()
 
     # Operator-level concurrency and a separate initialize concurrency.
     semaphore = asyncio.Semaphore(args.concurrency)
@@ -191,30 +210,50 @@ async def async_main():
 
         # Create a task for this problem
         task = asyncio.create_task(
-            process_problem(entry, folder, semaphore, init_semaphore)
+            process_problem(entry, folder, semaphore, init_semaphore, knowledge)
         )
         logger.debug(f"Created task for {problem_id}")
         tasks.append(task)
 
     logger.info(f"Waiting for {len(tasks)} tasks to complete")
-    # Wait for all tasks to complete
+    # Wait for all tasks; a single task failure must not abort the others.
     if tasks:
-        logger.info(f"Processing {len(tasks)} problems")
-        await asyncio.gather(*tasks)
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            await TCPClient.close_session()
     else:
         logger.info("No problems to process")
+        results = []
+        await TCPClient.close_session()
 
-    await TCPClient.close_session()
+    succeeded = sum(1 for result in results if result is True)
+    failures = [result for result in results if result is not True]
+    if failures:
+        logger.error(
+            f"{len(failures)}/{len(results)} operators failed "
+            "initialization or optimization"
+        )
+        for result in failures:
+            if isinstance(result, BaseException):
+                logger.error(f"operator task exception: {result!r}")
+    if results and succeeded == 0:
+        logger.error("No operator completed initialization or optimization.")
+        return 1
+    return 0
 
 
 def main():
     try:
-        asyncio.run(async_main())
+        exit_code = asyncio.run(async_main())
     except KeyboardInterrupt:
         logger.error("KeyboardInterrupt detected, exiting...")
+        sys.exit(130)
     except Exception as e:
         logger.error(f"Unhandled exception: {e}")
         raise e
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":
