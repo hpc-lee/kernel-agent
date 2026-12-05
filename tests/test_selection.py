@@ -743,6 +743,29 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         for key in ("raw_path", "report_path", "code_path"):
             self.assertTrue((self.folder / errors[0][key]).exists())
 
+    async def test_default_budget_allows_ten_repairs(self):
+        chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
+        evaluator = FakeEvaluator(fail_times=11)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            with self.assertRaises(CompileError):
+                await repair_until_valid(
+                    evaluator=evaluator,
+                    chat=chat,
+                    kb=self.kb,
+                    driver_path=Path("driver.cpp"),
+                    gpu_sm="sm_86",
+                    code="broken",
+                    driver_code="driver",
+                    gpu_info="gpu",
+                    folder=self.folder,
+                    step=1,
+                    bottleneck="b",
+                    technique="t",
+                    logger=DummyLogger(),
+                )
+        self.assertEqual(evaluator.calls, 11)
+        self.assertEqual(len(chat.calls), 10)
+
     async def test_exhausts_budget(self):
         chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])
         evaluator = FakeEvaluator(fail_times=2)

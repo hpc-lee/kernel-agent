@@ -41,6 +41,7 @@ from .protocol import find_kernel_names
 __all__ = [
     "LAUNCHER_ROUTE_SHARE",
     "MAX_FIX_ATTEMPTS",
+    "MAX_REPAIR_CALLS",
     "NO_LAUNCHER_BOTTLENECK",
     "TOP_K_COVERAGE_THRESHOLD",
     "Measurement",
@@ -58,7 +59,9 @@ __all__ = [
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
-MAX_FIX_ATTEMPTS = 10
+# Ten LLM repair calls, plus the final validation that is not repaired.
+MAX_REPAIR_CALLS = 10
+MAX_FIX_ATTEMPTS = MAX_REPAIR_CALLS + 1
 NO_LAUNCHER_BOTTLENECK = "no_launcher_bottleneck"
 TOP_K_COVERAGE_THRESHOLD = 0.80
 
@@ -834,7 +837,7 @@ async def repair_until_valid(
                 ),
                 error_kind=failure_kind.value,
                 pitfalls=pitfalls,
-                max_attempts=max_attempts,
+                max_attempts=max(1, max_attempts - 1),
                 route=route,
                 target_kernel=target_kernel,
             )

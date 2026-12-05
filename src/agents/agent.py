@@ -109,7 +109,7 @@ class KernelAgent:
             )
             raise RuntimeError(
                 "Initial kernel could not be made correct after "
-                f"{selection.MAX_FIX_ATTEMPTS} repair attempts. "
+                f"{selection.MAX_REPAIR_CALLS} repair attempts. "
                 f"Last error: {report}"
             ) from exc
 
@@ -343,7 +343,8 @@ class KernelAgent:
                     )
                 self.agent_logger.error(
                     f"Step {self.step_count} applying '{choice.name}' failed "
-                    f"after {selection.MAX_FIX_ATTEMPTS} retries: {report}"
+                    f"after {selection.MAX_REPAIR_CALLS} repair attempts: "
+                    f"{report}"
                 )
                 artifacts.log_step(
                     self.folder,
@@ -353,8 +354,8 @@ class KernelAgent:
                     success=False,
                     e2e_ms=None,
                     message=(
-                        f"step {self.step_count}, retries exhausted "
-                        f"({selection.MAX_FIX_ATTEMPTS}): {report}"
+                        f"step {self.step_count}, repair attempts exhausted "
+                        f"({selection.MAX_REPAIR_CALLS}): {report}"
                     ),
                 )
                 continue
