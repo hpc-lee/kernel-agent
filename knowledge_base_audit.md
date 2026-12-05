@@ -1,0 +1,426 @@
+# 知识库审计：瓶颈、策略与组合策略
+
+- 审计日期：2026-12-06
+- 审计对象：`knowledge_base/`
+- 对照材料：
+  - 本仓库论文 `kernelgrow.pdf`（Table 2 / §3.2）
+  - NVIDIA Nsight Compute Compute Triage Guide
+  - NVIDIA Nsight Compute Profiling Guide
+  - NVIDIA CUDA C++ Best Practices Guide
+  - NVIDIA CUTLASS 仓库（`include/cute/arch`、`include/cutlass/gemm`）
+- 审计方式：加载知识库、统计挂载关系、静态检查文档、token Jaccard 相似度、与官方 profiling 症状清单交叉对照
+
+---
+
+## 1. 结论摘要
+
+| 维度 | 结论 |
+|---|---|
+| 瓶颈 | 19 类基本正交，与论文 Table 2 完全一致；但覆盖不完备，缺少 atomic、LSU wavefront、instruction/constant cache、memory fence 等独立类别；`dependency_latency_bound` 与 `shared_memory_bandwidth_saturated` 对 `short_scoreboard` 的归属存在歧义 |
+| 策略 | 覆盖面广，但 147 条引用中有 45 条是重复挂载；约 10 条明显错挂；至少 3 对策略文档近似重复；6 篇 Code Example 使用了生成 prompt 禁止的 vendor 库 |
+| 组合 | 30 个组合的架构变体本身合理；但 13/30 在 A100 上架构不兼容，3 个组合包含近似重复成员，1 个组合是另一个的子集，且缺少按目标 GPU / 主瓶颈过滤 |
+| 总体 | 方向和框架正确，不需要重写；需要“收紧策略挂载 + 增加 3 个瓶颈类别 + 增加架构过滤 + 补实测数据” |
+
+---
+
+## 2. 瓶颈分类审计
+
+### 2.1 与论文对齐
+
+- 19 个瓶颈名称与论文 Table 2 完全一致。
+- 17 个 kernel 路由，2 个 launcher 路由（`api_overhead_dominant`、`transfer_bandwidth_limited`）。
+- 诊断方式分布：`code` 3 个、`code+ncu` 3 个、`ncu` 13 个。
+- 102 个唯一 technique、147 条单技术引用，也与论文数字一致。
+
+### 2.2 对照 NVIDIA 官方症状清单
+
+NVIDIA Compute Triage Guide 的症状分类中，以下类别在当前 19 个瓶颈里没有独立位置：
+
+| 官方症状 | 关键信号 | 当前知识库状态 | 判断 |
+|---|---|---|---|
+| L2 atomic throughput（§3.7.1） | `lts__t_sectors_srcunit_tex_op_atom` 高、long_scoreboard 高、lg_throttle/drain | `atomic_optimization` 只挂在 `insufficient_parallelism` | 缺类别，策略错挂 |
+| LSU queue pressure / wavefront-bound（§3.5.2） | `lg_throttle`、L1TEX wavefronts 高、DRAM 未饱和 | 无对应类别，容易被误判为 memory_bandwidth/latency | 缺类别 |
+| Constant / instruction cache 压力（§3.6.6） | `imc_miss`、`no_instructions`、constant/I-cache miss | 无类别、无对应指标；只有 `constant_memory_usage` 策略 | 缺类别 |
+| Memory fence / cache invalidation（§3.7.2） | `membar`、`__threadfence*`、`grid.sync` | `synchronization_bound` 只描述 CTA barrier | 覆盖不全 |
+| Local memory / register spill（§3.7.3） | local load/store sectors、stack frame、`lg_throttle` | `low_occupancy_register_pressure` 定义提到 spill，但信号只看 occupancy | 一个类别混了两个症状 |
+
+### 2.3 信号歧义
+
+`dependency_latency_bound` 当前的 profiler signal 为：
+
+```text
+stalled_wait / short_scoreboard dominant
+```
+
+NVIDIA 的定义：
+
+- `stalled_wait`：固定延迟执行依赖，是真正的 ILP 问题。
+- `short_scoreboard`：MIO 依赖，主要是 shared memory、special math、dynamic branch。
+
+因此 `short_scoreboard` 会让 shared-memory-bound kernel 被误判为 dependency-latency-bound。建议从 `dependency_latency_bound` 中删除 `short_scoreboard`，只保留 `stalled_wait`。
+
+`low_occupancy_register_pressure` 同时覆盖：
+
+- 寄存器限制 occupancy
+- 寄存器 spill 到 local memory
+
+官方 triage 将两者分开处理。建议补 local memory/spill 信号，或新增 `local_memory_spill` 类别。
+
+### 2.4 NCU 指标与分类的耦合
+
+`src/agents/profiling.py:39` 的 30 个 detail 指标只包含 4 个 stall reason：
+
+```text
+long_scoreboard / short_scoreboard / wait / barrier
+```
+
+没有采集：
+
+```text
+mio_throttle, lg_throttle, tex_throttle, math_pipe_throttle,
+no_instructions, imc_miss, dispatch_stall, drain, membar, branch_resolving
+```
+
+因此即使新增 atomic / LSU / I-cache / fence 类别，当前 NCU 证据也无法诊断。
+
+另外 `src/agents/profiling.py:161` 的 `UTILIZATION_METRICS` 已定义并导出，但没有任何调用方；其中包含判断 shared-memory 饱和所需的 `l1tex__data_pipe_lsu_wavefronts_mem_shared`。
+
+**结论：当前 19 类不是完备集，而是“当前 30 个指标能诊断的子集”。补类别前必须先补指标。**
+
+---
+
+## 3. 策略审计
+
+### 3.1 数量与挂载结构
+
+```text
+147 条 bottleneck × technique 引用
+102 个唯一 technique
+ 72 个只挂 1 个瓶颈
+ 30 个挂 2~7 个瓶颈
+ 45 条是重复引用
+```
+
+45 条重复引用本身不是错误：同一个技术可以服务多个瓶颈。但其中部分因果链很弱。
+
+### 3.2 明显错挂
+
+| 技术 | 挂载数 | 文档自述瓶颈类型 | 问题 |
+|---|---:|---|---|
+| `bank_conflict_padding` | 7 | shared memory bank conflicts | 挂到 DRAM bandwidth、instruction mix、hybrid、dependency latency、L2；其中 5 个没有直接因果 |
+| `memory_layout_permutation` | 5 | memory latency / bank conflicts / L2 | 挂到 instruction_mix 和 dependency_latency 依据很弱 |
+| `fast_math_optimization` | 2 | compute throughput | 挂到 `memory_bandwidth_saturated` 没有因果：减少计算不会降低 DRAM 流量 |
+| `integer_arithmetic_optimization` | 2 | compute / integer efficiency | 挂到 `l2_bandwidth_saturated` 没有因果：地址算术不产生 L2 请求 |
+| `shared_memory_optimization` | 2 | occupancy / shared memory | 挂到 `memory_bandwidth_saturated` 没有直接因果 |
+| `spill_elimination` | 2 | register spill / memory | 主因是寄存器压力，挂 L2 只是 spill 流量的次生现象 |
+| `persistent_kernels` | 2 | API launch overhead | 文档说 API overhead，但挂到 `insufficient_parallelism`；JSON 描述用“填满 device”作 justification，文档与挂载不一致 |
+
+`bank_conflict_padding` 的问题最典型：`optimization_database.json` 中有 6 条逐字相同的 description：
+
+```text
+Pad shared-memory row stride ... so lanes hit distinct banks
+```
+
+当它挂在 `memory_bandwidth_saturated`、`instruction_mix_suboptimal`、`hybrid_bound`、`dependency_latency_bound` 下时，描述没有解释为什么这些瓶颈能用 padding 解决。
+
+### 3.3 近似重复策略
+
+按正文 token Jaccard 相似度，最明显的三对：
+
+| 相似度 | 策略 A | 策略 B | 判断 |
+|---:|---|---|---|
+| 0.36 | `fused_operations` | `kernel_fusion` | 同一件事（kernel fusion），分别挂在 hybrid_bound 和 api_overhead_dominant |
+| 0.34 | `async_pipeline_sync_reduction` | `mbarrier_pipeline_synchronization` | 同一件事（mbarrier / cuda::pipeline 替代 `__syncthreads`） |
+| 0.32 | `register_blocking` | `register_tiling_gemm` | 同一件事（register tiling/blocking），通用版 vs GEMM 版 |
+
+其他同族重叠（不一定是错误，但值得人工复核）：
+
+```text
+memory_compute_overlap / multi_stage_software_pipeline / cp_async_pipelining
+cache_blocking_algorithms / shared_memory_tiling
+instruction_level_parallelism / multiple_accumulators
+cluster_geometry_tuning / thread_block_cluster
+register_pressure_reduction / spill_elimination
+tma_async_copy / tma_swizzle_bank_conflicts
+```
+
+### 3.4 Code Example 与库禁令冲突
+
+生成 prompt 禁止 torch/ATen/cuBLAS/cuDNN/CUTLASS/CUB/Thrust，但以下策略的 Code Example 中出现 vendor 库：
+
+| 文档 | Code Example 中的库 |
+|---|---|
+| `tcgen05_blackwell` | CUTLASS / CuTe |
+| `tma_swizzle_bank_conflicts` | CUTLASS / CuTe |
+| `tensor_core_precision_tuning` | cuBLAS |
+| `work_distribution_optimization` | Thrust |
+| `algorithmic_changes` | CUB |
+| `stream_compaction` | CUB |
+
+另有 59 篇文档提到 CUTLASS、17 篇提到 CuTe，多数位于 Principle/References，属于引用，不构成代码冲突；上述 6 篇需要改写或显式标注“仅作参考，禁止调用”。
+
+静态检查还发现 28 篇 Code Example 含 `...`，部分示例是片段而非完整 kernel；这与论文所述“validated kernels”存在差距，但生成 prompt 已声明示例仅作上下文，不要求逐字复制。
+
+### 3.5 架构覆盖
+
+按 Overview 的 Target architecture 行粗略分类：
+
+```text
+81 篇 all/mixed
+10 篇 sm_80+（Ampere 及更新）
+ 9 篇硬性 sm_90+（Hopper 及更新）
+ 2 篇 sm_100a / sm_101a（Blackwell）
+```
+
+知识库没有把 target architecture 解析成结构化字段，菜单也不按目标 GPU 过滤。
+
+按当前菜单统计，A100 上不兼容的条目：
+
+| 瓶颈 | 总候选 | A100 不兼容 |
+|---|---:|---:|
+| `compute_throughput_saturated` | 32 | 16 |
+| `memory_bandwidth_saturated` | 34 | 11 |
+| `memory_latency_bound` | 33 | 10 |
+| `l2_bandwidth_saturated` | 24 | 10 |
+| `shared_memory_bandwidth_saturated` | 21 | 7 |
+
+`compute_throughput_saturated` 的菜单中约一半在 A100 上不可用，这是当前最大的菜单噪声来源。
+
+B300 的 compile target 为 `sm_103a`，但所有 Blackwell 策略只写 `sm_100a / sm_101a`，没有策略显式覆盖 `sm_103a`。
+
+### 3.6 实测数据覆盖
+
+```text
+策略风险画像：85 / 102
+策略 adjx：24 / 85
+组合风险画像：21 / 30
+组合 adjx：4 / 21
+反作弊映射：19 / 132（102 策略 + 30 组合）
+```
+
+5 个 kernel 瓶颈没有任何 synergy 行：
+
+```text
+memory_bandwidth_saturated
+cache_inefficient
+thread_divergence_high
+wave_quantization
+l2_bandwidth_saturated
+```
+
+其中 `memory_bandwidth_saturated` 是最常见的瓶颈之一，但策略选择 prompt 中的 `MEASURED SYNERGY` 为空。
+
+### 3.7 描述重复
+
+```text
+147 条 optimization 条目
+123 条唯一 description
+ 40 条与其它条目共享 description
+ 16 组重复 description
+```
+
+最严重的重复：
+
+- `bank_conflict_padding`：6 条逐字相同
+- `memory_layout_permutation`：4 条逐字相同
+- `cache_access_hints`：3 条逐字相同
+- `tma_swizzle_bank_conflicts`：3 条逐字相同
+
+这说明按瓶颈定制的“为什么这个技术能解决这个瓶颈”说明不足，部分条目只是复制粘贴。
+
+---
+
+## 4. 组合策略审计
+
+### 4.1 清单与规模
+
+```text
+30 个组合
+成员数 2~6
+28 个 kernel 可达，2 个 launcher-only（api_overhead_stack、pcie_transfer_pipeline）
+```
+
+### 4.2 组合内成员重复
+
+| 组合 | 重复成员 | 相似度 |
+|---|---|---:|
+| `sm80_gemm_cpasync_multistage` | `register_tiling_gemm` + `register_blocking` | 0.32 |
+| `async_sync_elimination` | `async_pipeline_sync_reduction` + `mbarrier_pipeline_synchronization` | 0.34 |
+| `gemm_softmax_fusion` | `kernel_fusion` + `fused_operations` | 0.36 |
+
+这三个组合都在“同一件事做两遍”。尤其 `gemm_softmax_fusion` 同时包含 `kernel_fusion` 和 `fused_operations`，两个文档的原理几乎一样。
+
+### 4.3 子集与替代关系
+
+- `wave_quantization_fix` 是 `streamk_load_balanced` 的子集（成员完全被后者覆盖）。
+- `shared_memory_tiled_swizzle` 同时使用 `bank_conflict_padding` 和 `access_pattern_swizzling`，这是两种可替代的 bank-conflict 解法。
+- `cache_blocking_prefetch` 与 `latency_hiding_upgrade_path` 有 2/3 成员重叠。
+
+### 4.4 跨 route 污染
+
+`gemm_softmax_fusion` 是 kernel 可达组合，但成员包含 `kernel_fusion`。
+
+`kernel_fusion` 在单技术菜单中只挂在 `api_overhead_dominant`（launcher）。因此：
+
+- 作为单技术，kernel 瓶颈不能选 `kernel_fusion`；
+- 作为 `gemm_softmax_fusion` 成员，kernel 瓶颈可以选到它。
+
+这是 route 过滤不一致。
+
+### 4.5 架构过滤缺失
+
+30 个组合中，A100 上不兼容的有 13 个：
+
+```text
+async_sync_elimination
+cluster_coordination
+setmaxnreg_ws_reallocation
+sm100_gemm_blockscaled_fp8
+sm100_gemm_mixed_tma_cpasync
+sm100_gemm_tcgen05_mainline
+sm90_gemm_cpasync_warpspecialized
+sm90_gemm_mixed_input
+sm90_gemm_sparse
+sm90_gemm_tma_no_ws
+sm90_gemm_tma_warpspecialized
+sm90_persistent_ws_rasterized
+tma_multicast_swizzle
+```
+
+H100 上不兼容的有 3 个（三个 sm100 组合）。
+
+### 4.6 相关性过滤过宽
+
+`combinations_for()` 当前对 kernel 路由使用“任一成员有交集”：
+
+```text
+shared_memory_tiled_swizzle      可达 7 个瓶颈
+sm90_gemm_tma_warpspecialized    可达 6 个
+sm100_gemm_*                     可达 5~6 个
+gemm_softmax_fusion              可达 thread_divergence_high、insufficient_parallelism 等
+```
+
+组合本身没有错，但缺少“主瓶颈”标签，导致不相关的 recipe 出现在菜单中。
+
+### 4.7 与 CUTLASS 对照
+
+CUTLASS 仓库的架构家族与当前组合可以对应：
+
+```text
+sm80_mma_multistage        -> sm80_gemm_cpasync_multistage
+sm90_gmma / TMA / sparse   -> sm90_gemm_* 五个变体
+sm100_umma / TMEM / TMA    -> sm100_gemm_* 三个变体
+streamk / splitk           -> streamk_load_balanced / splitk_reduction
+```
+
+这些架构变体本身是合理的。CUTLASS 中还有当前知识库未覆盖的变体，例如 `sm100_gemm_cpasync_warpspecialized`、`sm100_blockscaled_sparse_mma`、sm80 sparse 等，但属于长尾，不是必须补齐。
+
+---
+
+## 5. 建议优先级
+
+### P0：架构过滤
+
+给每个策略/组合增加结构化字段：
+
+```text
+min_compute_capability: 80 / 86 / 89 / 90 / 100 / 103
+```
+
+来源可以是 markdown frontmatter，或在加载时从 Overview 的 Target architecture 行解析。菜单渲染时按 `GPU_SM` 过滤。
+
+预期效果：
+
+- A100 上 `compute_throughput_saturated` 从 32 个候选降到约 16 个；
+- `memory_bandwidth_saturated` 从 34 降到约 23；
+- 13/30 组合不再出现在错误架构上。
+
+### P0：收紧策略挂载
+
+优先处理：
+
+```text
+bank_conflict_padding:           7 -> 2~3
+memory_layout_permutation:       5 -> 3
+fast_math_optimization:          从 memory_bandwidth 删除
+integer_arithmetic_optimization: 从 l2_bandwidth 删除
+shared_memory_optimization:      从 memory_bandwidth 删除
+spill_elimination:               重新评估是否挂 l2_bandwidth
+persistent_kernels:              统一文档与挂载
+```
+
+### P1：补瓶颈类别与 NCU 指标
+
+1. `atomic_contention`
+   - 信号：`lts__t_sectors_srcunit_tex_op_atom`、高 long_scoreboard、lg_throttle/drain
+   - 策略：`atomic_optimization`、`block_reduction_pattern`、`warp_reduction_pattern`、histogram privatization
+
+2. `lsu_wavefront_bound` / `memory_pipe_throttle`
+   - 信号：`lg_throttle`、L1TEX wavefronts、sectors/request、DRAM 未饱和
+   - 策略：`vectorized_memory_access`、`memory_coalescing_optimization`、`data_layout_transformation`
+
+3. `instruction_cache_bound` / `constant_cache_bound`
+   - 信号：`no_instructions`、`imc_miss`、constant/I-cache hit rate
+   - 策略：`loop_fusion_optimization`、`loop_unrolling`、`constant_memory_usage`、`read_only_cache_optimization`
+
+4. `memory_fence_bound`
+   - 信号：`membar`、`__threadfence*`、grid.sync
+   - 策略：`reduce_synchronization_frequency`，必要时新增 fence-scope 策略
+
+同时把对应 stall reason 和 atomic/wavefront 指标加入 `PROFILE_METRIC_GROUPS`。
+
+### P1：修正信号
+
+- `dependency_latency_bound` 删除 `short_scoreboard`，只保留 `stalled_wait`。
+- `low_occupancy_register_pressure` 补 local memory/spill 信号，或拆出 `local_memory_spill`。
+
+### P2：去重与数据补齐
+
+- 合并 3 对近似重复策略，或从对应组合中删除重复成员。
+- `wave_quantization_fix` 与 `streamk_load_balanced` 保留一个，或明确“简单版/高级版”。
+- 6 篇含 vendor API 的 Code Example 改写为原生 CUDA。
+- 补 5 个瓶颈的 synergy、17 个策略/9 个组合的 risk 数据。
+- 组合增加 primary bottleneck 标签，按主瓶颈过滤，而不是“任一成员交集”。
+
+---
+
+## 6. 与论文数量对齐
+
+```text
+瓶颈：        19 / 19          ✅
+单技术：      102 / 102        ✅
+单技术引用：  147 / 147        ✅
+组合：        30 / 26          ❌ 多 4 个
+总引用：      177 / 173        ❌ 多 4
+唯一策略：    132 / 128        ❌ 多 4
+```
+
+多出的 4 个组合来自 2026-12-03 的提交 `4087204`：
+
+```text
+cache_blocking_prefetch
+divergence_instruction_balance
+occupancy_codesign
+shared_memory_tiled_swizzle
+```
+
+结论：瓶颈和单技术完全对齐论文；组合比论文多 4 个，属于快照差异，不是分类错误。
+
+---
+
+## 7. 审计局限
+
+- 本次是静态审计，没有逐个编译/运行 102 个策略的 Code Example；vendor API 和片段化示例的结论来自文本检查。
+- 架构分类从 Overview 的自由文本解析，是近似值；具体 GPU 兼容性应以 `nvcc` 和 `cudaDeviceProp` 为准。
+- 近似重复使用 token Jaccard 相似度，是候选列表，不等同于最终合并决定。
+- 论文与当前知识库存在快照差异（4 个新增组合），部分统计数字不对齐属于预期。
+
+---
+
+## Sources
+
+- [NVIDIA Nsight Compute Compute Triage Guide](https://docs.nvidia.com/nsight-compute/ComputeTriage/)
+- [NVIDIA Nsight Compute Profiling Guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/)
+- [NVIDIA CUDA C++ Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/)
+- [NVIDIA CUTLASS repository](https://github.com/NVIDIA/cutlass)
+- [TensorRT-LLM Nsight Compute bottleneck guide](https://github.com/nvidia/tensorrt-llm/blob/530bc969338517c430b3bdb1e69d7ed8d0589129/.claude/skills/perf-nsight-compute-analysis/references/bottleneck-guide.md)
