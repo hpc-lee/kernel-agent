@@ -102,8 +102,6 @@ class TokenStatsTests(unittest.TestCase):
         self.assertEqual(stats["prompt_tokens"], 20)
         self.assertEqual(stats["reasoning_tokens"], 6)
         self.assertEqual(stats["answer_tokens"], 4)
-        self.assertEqual(stats["decode_tokens"], 10)
-        self.assertEqual(stats["token_source"], "api")
 
     def test_fallback_estimate(self):
         stats = _token_stats(
@@ -115,8 +113,6 @@ class TokenStatsTests(unittest.TestCase):
         self.assertEqual(stats["prompt_tokens"], 1)
         self.assertEqual(stats["reasoning_tokens"], 2)
         self.assertEqual(stats["answer_tokens"], 3)
-        self.assertEqual(stats["decode_tokens"], 5)
-        self.assertEqual(stats["token_source"], "estimated")
 
 
 class TraceTests(unittest.IsolatedAsyncioTestCase):
@@ -179,18 +175,31 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             record = json.loads(
                 (root / "llm_calls.jsonl").read_text(encoding="utf-8")
             )
+            self.assertEqual(
+                set(record),
+                {
+                    "time",
+                    "step",
+                    "call",
+                    "attempt",
+                    "model",
+                    "finish_reason",
+                    "truncation",
+                    "prompt_tokens",
+                    "reasoning_tokens",
+                    "answer_tokens",
+                    "elapsed_s",
+                    "error",
+                },
+            )
             self.assertEqual(record["step"], 1)
             self.assertEqual(record["call"], "step1_generate")
-            self.assertEqual(record["status"], "ok")
-            self.assertEqual(record["purpose"], "generate")
             self.assertIsNone(record["attempt"])
-            self.assertEqual(record["usage"], usage)
             self.assertEqual(record["prompt_tokens"], 11)
             self.assertEqual(record["reasoning_tokens"], 2)
             self.assertEqual(record["answer_tokens"], 3)
-            self.assertEqual(record["decode_tokens"], 5)
-            self.assertEqual(record["token_source"], "api")
             self.assertEqual(record["finish_reason"], "stop")
+            self.assertIsNone(record["truncation"])
             self.assertIsNotNone(record["elapsed_s"])
             self.assertGreaterEqual(record["elapsed_s"], 0)
 
@@ -215,24 +224,20 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(record["step"], 2)
             self.assertEqual(record["call"], "step2_repair_3")
-            self.assertEqual(record["purpose"], "repair")
             self.assertEqual(record["attempt"], 3)
-            self.assertEqual(record["status"], "error")
             self.assertEqual(record["error"], "boom")
-            self.assertIsNone(record["response"])
-            self.assertEqual(record["token_source"], "estimated")
             self.assertEqual(record["prompt_tokens"], 2)
             self.assertEqual(record["reasoning_tokens"], 0)
             self.assertEqual(record["answer_tokens"], 0)
             self.assertIsNotNone(record["elapsed_s"])
 
-    async def test_truncated_response_continues_with_reasoning(self):
+    async def test_reasoning_truncation_continues_with_reasoning(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chat = OpenAIChatModel(model="m", trace_dir=root)
             mock = AsyncMock(
                 side_effect=[
-                    self._response("partial", "first thought", "length"),
+                    self._response("", "first thought", "length"),
                     self._response("final answer", "second thought", "stop"),
                 ]
             )
@@ -266,7 +271,39 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 ["step1_generate", "step1_generate_continue1"],
             )
             self.assertEqual(calls[0]["finish_reason"], "length")
+            self.assertEqual(calls[0]["truncation"], "reasoning")
             self.assertEqual(calls[1]["finish_reason"], "stop")
+            self.assertIsNone(calls[1]["truncation"])
+
+    async def test_answer_truncation_continues_with_partial_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            mock = AsyncMock(
+                side_effect=[
+                    self._response(
+                        "partial answer ", "complete thought", "length"
+                    ),
+                    self._response("rest of answer", "", "stop"),
+                ]
+            )
+            with patch("src.agents.llm.llm_request_retry", new=mock):
+                text = await chat.complete(
+                    "prompt", step=1, purpose="generate"
+                )
+
+            self.assertEqual(text, "partial answer rest of answer")
+            second_prompt = mock.await_args_list[1].args[0][0]["content"]
+            self.assertIn("partial answer", second_prompt)
+            self.assertIn("Continue the final answer", second_prompt)
+            calls = [
+                json.loads(line)
+                for line in (root / "llm_calls.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertEqual(calls[0]["truncation"], "answer")
+            self.assertIsNone(calls[1]["truncation"])
 
     async def test_returns_empty_after_max_truncations(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -302,6 +339,9 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(calls), attempts)
             self.assertTrue(
                 all(call["finish_reason"] == "length" for call in calls)
+            )
+            self.assertTrue(
+                all(call["truncation"] == "reasoning" for call in calls)
             )
 
 

@@ -79,13 +79,12 @@ def _token_stats(
     prompt: str,
     reasoning: str,
     response: str,
-    usage_estimated: bool = False,
 ) -> dict:
     """Split usage into prompt / reasoning / answer token counts.
 
     The gateway reports exact ``prompt_tokens``, ``completion_tokens``, and
     ``completion_tokens_details.reasoning_tokens``. Missing fields fall back to
-    a character-based estimate and are marked as such.
+    a character-based estimate.
     """
     usage = usage or {}
     prompt_tokens = usage.get("prompt_tokens")
@@ -95,15 +94,11 @@ def _token_stats(
         details.get("reasoning_tokens") if isinstance(details, dict) else None
     )
 
-    has_prompt = prompt_tokens is not None
-    has_decode = decode_tokens is not None
-    has_reasoning = reasoning_tokens is not None
-
-    if not has_prompt:
+    if prompt_tokens is None:
         prompt_tokens = _estimate_tokens(prompt)
-    if not has_decode:
+    if decode_tokens is None:
         decode_tokens = _estimate_tokens(reasoning) + _estimate_tokens(response)
-    if not has_reasoning:
+    if reasoning_tokens is None:
         reasoning_chars = len(reasoning or "")
         answer_chars = len(response or "")
         total_chars = reasoning_chars + answer_chars
@@ -117,19 +112,10 @@ def _token_stats(
     reasoning_tokens = int(reasoning_tokens)
     answer_tokens = decode_tokens - reasoning_tokens
 
-    if usage_estimated or not (has_prompt or has_decode or has_reasoning):
-        source = "estimated"
-    elif has_prompt and has_decode and has_reasoning:
-        source = "api"
-    else:
-        source = "mixed"
-
     return {
         "prompt_tokens": int(prompt_tokens),
         "reasoning_tokens": reasoning_tokens,
         "answer_tokens": answer_tokens,
-        "decode_tokens": decode_tokens,
-        "token_source": source,
     }
 
 
@@ -140,31 +126,54 @@ def _is_truncated(finish_reason: str | None) -> bool:
     return (finish_reason or "").lower() in _TRUNCATED_FINISH_REASONS
 
 
-def _continuation_prompt(reasoning: str, response: str) -> str:
-    """Prompt suffix carrying the prior truncated output into the retry."""
-    carried = (reasoning or "").strip()
-    label = "Reasoning produced so far:"
-    if not carried:
-        carried = (response or "").strip()
-        label = "Partial answer produced so far:"
+def _truncation_type(
+    finish_reason: str | None, response: str
+) -> str | None:
+    """Distinguish reasoning truncation from answer truncation.
 
-    lines = [
-        "",
-        "",
-        "---",
-        "Your previous response was cut off because it reached the maximum "
-        "output length.",
-    ]
+    ``reasoning``: the output limit was hit before any answer text appeared.
+    ``answer``: reasoning finished and the answer was cut off mid-output.
+    """
+    if not _is_truncated(finish_reason):
+        return None
+    return "answer" if (response or "").strip() else "reasoning"
+
+
+def _continuation_prompt(
+    reasoning: str, response: str, truncation: str
+) -> str:
+    """Prompt suffix carrying the right prior content into the retry."""
+    if truncation == "answer":
+        carried = (response or "").strip()
+        header = (
+            "Your previous response was cut off while producing the final "
+            "answer."
+        )
+        label = "Partial answer produced so far:"
+        instruction = (
+            "Continue the final answer from exactly where it stopped. "
+            "Do not repeat the completed reasoning or the text already "
+            "produced."
+        )
+    else:
+        carried = (reasoning or "").strip()
+        header = (
+            "Your previous response was cut off while reasoning, before the "
+            "final answer was produced."
+        )
+        label = "Reasoning produced so far:"
+        if not carried:
+            carried = (response or "").strip()
+            label = "Partial answer produced so far:"
+        instruction = (
+            "Continue from where it stopped and provide the final answer in "
+            "the required format. Do not repeat the full reasoning."
+        )
+
+    lines = ["", "", "---", header]
     if carried:
         lines.extend(["", label, "", carried])
-    lines.extend(
-        [
-            "",
-            "Continue from where it stopped and provide the final answer in "
-            "the required format. Do not repeat the full reasoning.",
-            "",
-        ]
-    )
+    lines.extend(["", instruction, ""])
     return "\n".join(lines)
 
 
@@ -175,8 +184,9 @@ class OpenAIChatModel:
     operator folder as request / reasoning / response text files plus a
     ``llm_calls.jsonl`` index. Files are named ``step{step}_{purpose}``;
     repair retries add ``_{attempt}`` (e.g. ``step2_repair_1``). A response
-    truncated by the output limit is retried with the prior reasoning
-    appended; those requests add ``_continue{n}``.
+    truncated by the output limit is retried with its prior reasoning (when
+    the thinking was cut off) or partial answer (when the answer was cut
+    off); those requests add ``_continue{n}``.
     """
 
     def __init__(
@@ -205,12 +215,14 @@ class OpenAIChatModel:
 
         max_attempts = max(1, config.LLM_MAX_LENGTH_ATTEMPTS)
         continuation = ""
+        answer_parts: list[str] = []
         for round_index in range(1, max_attempts + 1):
             call_id = base_call_id
             if round_index > 1:
                 call_id = f"{base_call_id}_continue{round_index - 1}"
-            # Carry only the latest truncated output so the request does not
-            # grow with every round; the original prompt stays fixed.
+            # Reasoning truncation carries the latest thinking; answer
+            # truncation carries the accumulated partial answer so it can be
+            # continued. The original prompt stays fixed.
             request_prompt = prompt + continuation
 
             if self.trace_dir:
@@ -233,7 +245,6 @@ class OpenAIChatModel:
                 self._record_call(
                     call_id,
                     step,
-                    purpose,
                     attempt,
                     request_prompt,
                     error=exc,
@@ -247,7 +258,6 @@ class OpenAIChatModel:
             self._record_call(
                 call_id,
                 step,
-                purpose,
                 attempt,
                 request_prompt,
                 reasoning=reasoning,
@@ -259,8 +269,9 @@ class OpenAIChatModel:
             finish_reason = (
                 response.finish_reasons[0] if response.finish_reasons else None
             )
-            if not _is_truncated(finish_reason):
-                return text
+            truncation = _truncation_type(finish_reason, text)
+            if truncation is None:
+                return "".join(answer_parts) + text
 
             if round_index >= max_attempts:
                 self._warn(
@@ -269,10 +280,17 @@ class OpenAIChatModel:
                 )
                 return ""
 
-            continuation = _continuation_prompt(reasoning, text)
+            if truncation == "answer":
+                answer_parts.append(text)
+                carried = "".join(answer_parts)
+            else:
+                carried = reasoning
+            continuation = _continuation_prompt(
+                reasoning, carried, truncation
+            )
             self._warn(
-                f"LLM call {call_id} hit the output limit ({finish_reason}); "
-                f"retrying with its reasoning "
+                f"LLM call {call_id} was truncated during {truncation} "
+                f"({finish_reason}); retrying "
                 f"({round_index}/{max_attempts})"
             )
 
@@ -300,7 +318,6 @@ class OpenAIChatModel:
         self,
         call_id: str,
         step: int,
-        purpose: str,
         attempt: int | None,
         prompt: str,
         *,
@@ -313,55 +330,37 @@ class OpenAIChatModel:
         if not self.trace_dir:
             return
 
-        reasoning_written = (
+        if reasoning is not None:
             self._write_text(
                 self.trace_dir / "llm_reasonings" / f"{call_id}.txt", reasoning
             )
-            if reasoning is not None
-            else False
-        )
-        response_written = (
+        if response is not None:
             self._write_text(
                 self.trace_dir / "llm_responses" / f"{call_id}.txt", response
             )
-            if response is not None
-            else False
-        )
 
         stats = _token_stats(
             usage=response_obj.usage if response_obj else None,
             prompt=prompt,
             reasoning=reasoning or "",
             response=response or "",
-            usage_estimated=(
-                response_obj.usage_estimated if response_obj else False
-            ),
+        )
+        finish_reason = (
+            response_obj.finish_reasons[0]
+            if response_obj and response_obj.finish_reasons
+            else None
         )
         record = {
             "time": artifacts.now_str(),
             "step": step,
             "call": call_id,
-            "purpose": purpose,
             "attempt": attempt,
             "model": self.model,
-            "status": "error" if error is not None else "ok",
-            "request": f"llm_requests/{call_id}.txt",
-            "reasoning": (
-                f"llm_reasonings/{call_id}.txt" if reasoning_written else None
-            ),
-            "response": (
-                f"llm_responses/{call_id}.txt" if response_written else None
-            ),
-            "request_chars": len(prompt or ""),
-            "reasoning_chars": len(reasoning or ""),
-            "response_chars": len(response or ""),
-            "finish_reason": (
-                response_obj.finish_reasons[0]
-                if response_obj and response_obj.finish_reasons
-                else None
-            ),
-            **stats,
-            "usage": response_obj.usage if response_obj else None,
+            "finish_reason": finish_reason,
+            "truncation": _truncation_type(finish_reason, response or ""),
+            "prompt_tokens": stats["prompt_tokens"],
+            "reasoning_tokens": stats["reasoning_tokens"],
+            "answer_tokens": stats["answer_tokens"],
             "elapsed_s": (
                 round(elapsed_s, 3) if elapsed_s is not None else None
             ),
@@ -436,7 +435,6 @@ class LLMResponse:
     num_tasks: int
     reasonings: list[str] = field(default_factory=list)
     finish_reasons: list[str | None] = field(default_factory=list)
-    usage_estimated: bool = False
 
     def __str__(self):
         return str(asdict(self))
@@ -545,8 +543,6 @@ async def llm_request_openai(
                             outputs[i] = content
                         reasonings[i] += _reasoning_text(message)
 
-        usage_estimated = not usage_info
-
         if not usage_info:
             usage_info = {
                 "completion_tokens": sum(
@@ -569,7 +565,6 @@ async def llm_request_openai(
             n_tasks,
             reasonings=reasonings,
             finish_reasons=finish_reasons,
-            usage_estimated=usage_estimated,
         )
     except Exception as e:
         logger.error(f"Error during streaming response: {e}")
