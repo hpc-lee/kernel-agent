@@ -12,6 +12,7 @@ from src.agents.prompts import (
     build_launcher_prompt,
     build_repair_prompt,
     build_technique_prompt,
+    extract_harness_contract,
 )
 
 CODE = 'extern "C" void launch_gpu_implementation(float* x, int n) {}\n'
@@ -26,6 +27,38 @@ LAUNCHER_EVIDENCE = (
     "- non-kernel: 0.8 ms (80.0% of e2e)"
 )
 GOLDEN_DIR = Path(__file__).parent / "golden"
+
+DRIVER_RICH = """
+#include <torch/torch.h>
+void launch_gpu_implementation(void* output, void* A, void* B, int64_t N);
+int main() {
+    torch::Dtype dtype = torch::kFloat16;
+    int64_t N = 2048;
+    auto A = torch::randn({N, N}, torch::TensorOptions().dtype(dtype));
+    auto B = torch::randn({N, N}, torch::TensorOptions().dtype(dtype));
+    auto ref = torch::matmul(A, B);
+    auto out = torch::zeros_like(ref);
+    launch_gpu_implementation(out.data_ptr(), A.data_ptr(), B.data_ptr(), N);
+    bool passed = torch::allclose(out, ref, 1e-1, 1e-1);
+    std::cout << "passed" << std::endl;
+    return 0;
+}
+"""
+
+
+class HarnessContractTests(unittest.TestCase):
+    def test_extracts_only_contract_fields(self):
+        contract = extract_harness_contract(DRIVER_RICH)
+        self.assertIn("Entry:", contract)
+        self.assertIn("kFloat16", contract)
+        self.assertIn("N = 2048", contract)
+        self.assertIn("torch::matmul", contract)
+        self.assertIn("allclose", contract)
+        self.assertIn("Kernel launches per timed call: 1", contract)
+        self.assertNotIn("#include", contract)
+        self.assertNotIn("int main", contract)
+        self.assertNotIn("std::cout", contract)
+        self.assertNotIn("randn", contract)
 
 
 class PromptBoundaryTests(unittest.TestCase):

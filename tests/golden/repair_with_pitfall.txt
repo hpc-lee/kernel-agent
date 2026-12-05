@@ -14,10 +14,9 @@ error: expression must have a constant value
 
 EXECUTION HARNESS / CONTRACT:
 This is the fixed test side; DO NOT modify it. It defines the input precision, the real dimensions, the launch_gpu_implementation entry signature (argument count/types/order) and the numerical verification:
-```cpp
-void launch_gpu_implementation(float* x, int n);
-
-```
+HARNESS CONTRACT (extracted from driver.cpp; the driver is fixed):
+- Entry: void launch_gpu_implementation(float* x, int n);
+- Kernel launches per timed call: 0
 
 CURRENT KERNEL IMPLEMENTATION:
 ```cuda

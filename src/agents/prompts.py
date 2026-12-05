@@ -7,6 +7,7 @@ constraints. Menus are rendered here, not in the knowledge layer.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -36,6 +37,7 @@ __all__ = [
     "render_synergy",
     "render_position_guidance",
     "render_strong_signatures",
+    "extract_harness_contract",
 ]
 
 
@@ -315,12 +317,143 @@ def render_strong_signatures(kb: KnowledgeBase) -> str:
     return "\n".join(lines)
 
 
-def _test_harness_text(driver_code: str) -> str:
-    return (
-        "TEST HARNESS (driver.cpp — the exact calling convention, input "
-        "shapes and data types your kernel must satisfy):\n"
-        f"```cpp\n{driver_code}\n```"
+_LAUNCH_DECL_RE = re.compile(
+    r"void\s+launch_gpu_implementation\s*\([^;]*?\)\s*;", re.S
+)
+_DTYPE_RE = re.compile(r"\b(?:torch|at)::(k[A-Za-z0-9_]+)")
+_SHAPE_RE = re.compile(r"\{([^{}]+)\}")
+_CONST_LINE_RE = re.compile(
+    r"^\s*(?:const\s+)?(?:constexpr\s+)?"
+    r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+\w+\s*="
+)
+_REFERENCE_RE = re.compile(
+    r"\b(?:torch|at)::(?:matmul|mm|bmm|add|sub|mul|div|softmax|"
+    r"log_softmax|relu|sigmoid|tanh|norm|sum|mean|transpose|permute|"
+    r"conv1d|conv2d|conv3d|max_pool\w*|avg_pool\w*|layer_norm)\b"
+)
+_TOLERANCE_RE = re.compile(r"\b(?:allclose|rtol|atol|maxdiff|tolerance)\b", re.I)
+_TIMING_RE = re.compile(
+    r"\b(?:cudaEvent\w*|BENCH_LINE|chrono|bench\w*|warmup|iterations|"
+    r"repeat\w*|cudaDeviceSynchronize|cudaStreamSynchronize)\b",
+    re.I,
+)
+_OUTPUT_ALLOC_RE = re.compile(r"\b(?:zeros_like|empty_like|torch::zeros|torch::empty)\b")
+_LAUNCH_CALL_RE = re.compile(r"\blaunch_gpu_implementation\s*\(")
+
+
+def _contract_lines(lines, limit: int = 8) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        line = line.strip()
+        if not line or line in seen:
+            continue
+        if line.startswith(("#include", "using namespace", "//")):
+            continue
+        seen.add(line)
+        out.append(line[:300])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _bullet_block(lines: list[str]) -> str:
+    return "\n".join(f"  - {line}" for line in lines)
+
+
+def extract_harness_contract(driver_code: str) -> str:
+    """Extract the kernel-relevant contract from driver.cpp.
+
+    The full driver is deliberately not embedded in prompts: it contains
+    random input generation, reference scaffolding, validation printing, and
+    benchmark code that are not part of the kernel contract.
+    """
+    text = driver_code or ""
+    lines = [line.strip() for line in text.splitlines()]
+
+    entry_match = _LAUNCH_DECL_RE.search(text)
+    entry = (
+        re.sub(r"\s+", " ", entry_match.group(0)).strip()
+        if entry_match
+        else "not found"
     )
+
+    dtypes = []
+    for name in _DTYPE_RE.findall(text):
+        if (
+            name.startswith(("kFloat", "kBFloat", "kHalf", "kDouble"))
+            or name in ("kInt", "kLong", "kInt8", "kUInt8", "kBool")
+        ) and name not in dtypes:
+            dtypes.append(name)
+
+    shapes: list[str] = []
+    for line in lines:
+        if any(
+            token in line
+            for token in ("torch::randn", "torch::rand", "torch::zeros", "torch::empty")
+        ):
+            for shape in _SHAPE_RE.findall(line):
+                if shape not in shapes:
+                    shapes.append(shape)
+
+    constants = [line for line in lines if _CONST_LINE_RE.search(line)]
+    output_alloc = [line for line in lines if _OUTPUT_ALLOC_RE.search(line)]
+    reference = [line for line in lines if _REFERENCE_RE.search(line)]
+    tolerance = [line for line in lines if _TOLERANCE_RE.search(line)]
+    timing = [line for line in lines if _TIMING_RE.search(line)]
+
+    declaration_lines = (
+        {re.sub(r"\s+", " ", entry_match.group(0)).strip()}
+        if entry_match
+        else set()
+    )
+    launch_lines = [
+        line
+        for line in lines
+        if "launch_gpu_implementation" in line.replace(" ", "")
+        and "void " not in line
+        and line not in declaration_lines
+        and not line.startswith("//")
+    ]
+    launch_count = max(
+        0,
+        len(_LAUNCH_CALL_RE.findall(text)) - (1 if entry_match else 0),
+    )
+
+    parts = [
+        "HARNESS CONTRACT (extracted from driver.cpp; the driver is fixed):",
+        f"- Entry: {entry}",
+    ]
+    if dtypes:
+        parts.append("- Dtypes: " + ", ".join(dtypes))
+    if shapes:
+        parts.append("- Tensor shapes: " + "; ".join(shapes))
+    constants = _contract_lines(constants)
+    if constants:
+        parts.append("- Shape/constant setup:\n" + _bullet_block(constants))
+    output_alloc = _contract_lines(output_alloc)
+    if output_alloc:
+        parts.append("- Output allocation:\n" + _bullet_block(output_alloc))
+    reference = _contract_lines(reference, limit=5)
+    if reference:
+        parts.append("- Reference semantics:\n" + _bullet_block(reference))
+    tolerance = _contract_lines(tolerance, limit=5)
+    if tolerance:
+        parts.append(
+            "- Tolerance / validation:\n" + _bullet_block(tolerance)
+        )
+    parts.append(f"- Kernel launches per timed call: {launch_count}")
+    launch_lines = _contract_lines(launch_lines, limit=3)
+    if launch_lines:
+        parts.append("- Launch calls:\n" + _bullet_block(launch_lines))
+    timing = _contract_lines(timing, limit=5)
+    if timing:
+        parts.append("- Timing/benchmark hooks:\n" + _bullet_block(timing))
+    return "\n".join(parts)
+
+
+def _harness_contract_text(driver_code: str) -> str:
+    return extract_harness_contract(driver_code)
 
 
 def _kernel_text(code: str, title: str = "CURRENT KERNEL (complete file)") -> str:
@@ -392,7 +525,7 @@ def build_bottleneck_prompt(
             "category.",
         ),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
-        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
+        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
@@ -629,8 +762,7 @@ def build_launcher_prompt(
         _section("HOST LAUNCH PATH", host_text),
         _section(
             "TEST HARNESS CONTRACT",
-            _test_harness_text(driver_code)
-            + "\n\nThe driver is fixed; do not modify it.",
+            _harness_contract_text(driver_code),
         ),
         _section(
             "TARGET GPU",
@@ -688,7 +820,7 @@ def build_technique_prompt(
             f"```\n{ncu_summary}\n```" if ncu_summary else "",
         ),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
-        _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
+        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
@@ -825,7 +957,7 @@ def build_generation_prompt(
             f"```\n{ncu_summary}\n```" if ncu_summary else "",
         ),
         _section("CURRENT KERNEL", _kernel_text(code)),
-        _section("TEST HARNESS", _test_harness_text(driver_code)),
+        _section("TEST HARNESS", _harness_contract_text(driver_code)),
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
@@ -936,7 +1068,7 @@ def build_repair_prompt(
                 "input precision, the real dimensions, the "
                 "launch_gpu_implementation entry signature (argument "
                 "count/types/order) and the numerical verification:\n"
-                f"```cpp\n{driver_code}\n```",
+                f"{_harness_contract_text(driver_code)}",
             ),
             _section(
                 "CURRENT KERNEL IMPLEMENTATION",

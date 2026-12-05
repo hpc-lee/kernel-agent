@@ -38,11 +38,9 @@ extern "C" void launch_gpu_implementation(float* x, int n) {}
 ```
 
 TEST HARNESS:
-TEST HARNESS (driver.cpp — the exact calling convention, input shapes and data types your kernel must satisfy):
-```cpp
-void launch_gpu_implementation(float* x, int n);
-
-```
+HARNESS CONTRACT (extracted from driver.cpp; the driver is fixed):
+- Entry: void launch_gpu_implementation(float* x, int n);
+- Kernel launches per timed call: 0
 
 TARGET GPU:
 ```
