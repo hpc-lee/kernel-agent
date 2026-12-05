@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -268,6 +269,22 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
         self.assertFalse(result.optimal)
+
+    async def test_kernel_diagnosis_requires_ncu_profile(self):
+        chat = FakeChat([])
+        with self.assertRaises(NcuError):
+            await diagnose(
+                kb=self.kb,
+                chat=chat,
+                measurement=replace(measurement(), ncu_summary=""),
+                code="code",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(chat.calls, [])
 
     async def test_optimal(self):
         chat = FakeChat(

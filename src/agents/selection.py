@@ -244,6 +244,12 @@ async def diagnose(
     model: str = "",
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback."""
+    if measurement.route == Route.KERNEL and not (
+        measurement.ncu_summary or ""
+    ).strip():
+        raise NcuError(
+            "detailed NCU profile is required for kernel bottleneck diagnosis"
+        )
     if measurement.route == Route.LAUNCHER:
         prompt = build_launcher_prompt(
             kb,

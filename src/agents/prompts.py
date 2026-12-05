@@ -329,7 +329,7 @@ def build_bottleneck_prompt(
             "ROLE",
             "You are a GPU performance analyst diagnosing a KERNEL bottleneck. "
             "The kernel dominates end-to-end time; a detailed NCU profile of "
-            "the most time-consuming kernel is provided when available.",
+            "the most time-consuming kernel is always provided.",
         ),
         _section(
             "STEP 1 — READ THE CODE FIRST",
@@ -343,8 +343,8 @@ def build_bottleneck_prompt(
             "STEP 2 — IF THE CODE IS CLEAN, DIAGNOSE WITH NCU",
             "If the source is clean, use the NCU metrics below. Identify the "
             "dominant stall or saturation signal that explains the measured "
-            "kernel time. Do not choose an NCU-required category when the "
-            "profile is empty or does not show its metrics.",
+            "kernel time. Do not choose an NCU-required category if its "
+            "requested metrics were not collected.",
         ),
         _section(
             "OPERATOR TYPE",
@@ -353,10 +353,7 @@ def build_bottleneck_prompt(
             "historical priors; state it in OPERATOR_TYPE.",
         ),
         _section("MEASURED EVIDENCE", evidence),
-        _section(
-            "NCU PROFILE",
-            f"```\n{ncu_summary}\n```" if ncu_summary else "",
-        ),
+        _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("HISTORICAL STATISTICS ANCHOR", render_bind_priors(kb)),
         _section("CURRENT KERNEL CODE", _kernel_text(code)),
         _section("TEST HARNESS CONTRACT", _test_harness_text(driver_code)),
