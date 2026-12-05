@@ -652,7 +652,7 @@ class KnowledgeBase:
         error_text: str,
         kind: FailureKind | None = None,
     ) -> str:
-        """Return the single best pitfall matching the error text.
+        """Return up to the two best pitfalls matching the error text.
 
         Text matching is primary. When ``kind`` is given, pitfalls tagged for
         that failure kind are preferred; if none match, the result falls back
@@ -695,7 +695,7 @@ class KnowledgeBase:
         pool = compatible or scored
         pool.sort(key=lambda item: item[:5], reverse=True)
         lines: list[str] = []
-        for _, _, _, _, _, pitfall in pool[:1]:
+        for _, _, _, _, _, pitfall in pool[:2]:
             applies = ", ".join(pitfall.get("kinds", []))
             lines.append(
                 f"Pitfall {pitfall['id']} - {pitfall['title']}\n"

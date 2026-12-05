@@ -115,9 +115,15 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("Pitfall 10 -", runtime)
         self.assertNotIn("Pitfall 1 -", runtime)
 
-    def test_pitfall_returns_single_best_match(self):
+    def test_pitfall_returns_up_to_two_matches(self):
         result = self.kb.match_pitfall(
             "CUDA error: misaligned address\n"
+            "error: expression must have a constant value"
+        )
+        self.assertEqual(result.count("Pitfall "), 2)
+
+    def test_pitfall_returns_one_when_only_one_matches(self):
+        result = self.kb.match_pitfall(
             "error: expression must have a constant value"
         )
         self.assertEqual(result.count("Pitfall "), 1)
