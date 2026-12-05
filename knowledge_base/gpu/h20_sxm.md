@@ -1,7 +1,8 @@
 # NVIDIA H20 GPU (SXM5)
 
 ## Overview
-- Architecture: Hopper (GH100), sm_90a
+- Architecture: Hopper (GH100), compute capability 9.0; compile targets sm_90 /
+  sm_90a (sm_90a for wgmma/setmaxnreg/DSMEM)
 - Form factor: SXM5 (8-GPU HGX board)
 - Release: not published (NVIDIA has no public H20 launch date)
 - China-market variant; NVIDIA has not published a public H20 datasheet

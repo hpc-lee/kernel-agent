@@ -1,13 +1,14 @@
 # GPU Hardware Information Index
 
-Each file contains the hardware specification for one GPU model and one form
-factor. The optimizer agent selects the matching file by the target GPU and
+Each file contains the hardware specification for one GPU model and one physical
+form factor. The optimizer agent selects the matching file by the target GPU and
 injects it into prompts.
 
 The file stem is `<GPU_MODEL>_<GPU_FORM_FACTOR>` (for example `a100_sxm` and
-`a100_pcie`). The **Compute Capability** column is the corresponding `GPU_SM`.
-The shared-service preflight resolves the form factor from the runner script and
-the service-reported device name, then uses this table.
+`a100_pcie`). **Compute Capability** is the hardware capability reported by the
+device (for example `9.0`). **Compile targets** are the `nvcc -arch` values that
+are valid for that hardware; `GPU_SM` in the runner script is the chosen compile
+target, not the hardware capability.
 
 Scope: only GPUs with at least **48 GB of per-GPU memory**, used for training or
 LLM inference. Both SXM and PCIe variants are retained for cards that have them;
@@ -22,30 +23,42 @@ Third-party leaks, media summaries, and derived values are not used in the
 numeric tables; fields without an official or major-OEM source are marked
 `not published` or omitted.
 
-| GPU | Form factor | Compute Capability | SMs | Release | Key notes |
-|---|---|---|---|---|---|
-| [A100 SXM4 80GB](a100_sxm.md) | SXM4 | sm_80 | 108 | 2020-11 (80GB); 2020-05 (40GB) | 80GB HBM2e 2,039GB/s; NVLink 600GB/s |
-| [A100 PCIe 80GB](a100_pcie.md) | PCIe | sm_80 | 108 | 2020-11 announced; H1 2021 systems | 80GB HBM2e 1,935GB/s; 2-way NVLink 600GB/s |
-| [A800 SXM4 80GB](a800_sxm.md) | SXM4 | sm_80 | 108 | 2022-11 | China variant: 80GB HBM2e 2,039GB/s; NVLink 400GB/s |
-| [A800 PCIe 80GB](a800_pcie.md) | PCIe | sm_80 | 108 | 2022-11 | China variant: 80GB HBM2e 1,935GB/s; 2-way NVLink 400GB/s |
-| [A40](a40_pcie.md) | PCIe | sm_86 | 84 | 2020-10 announced; 2021 Q1 | 48GB GDDR6 696GB/s; NVLink 112.5GB/s; no FP8 |
-| [RTX A6000](rtx_a6000_pcie.md) | PCIe | sm_86 | 84 | 2020-10 announced; 2020-12 | 48GB GDDR6 ECC 768GB/s; NVLink 112.5GB/s |
-| [L40](l40_pcie.md) | PCIe | sm_89 | 142 | 2022-09 announced; 2022-12 | 48GB GDDR6 864GB/s, 300W; FP8 |
-| [L40S](l40s_pcie.md) | PCIe | sm_89 | 142 | 2023-08 announced | 48GB GDDR6 864GB/s, 350W; FP8 |
-| [RTX 6000 Ada](rtx_6000_ada_pcie.md) | PCIe | sm_89 | 142 | 2022-09 announced; 2022-12 | 48GB GDDR6 ECC 960GB/s, 300W; FP8 |
-| [H100 SXM5](h100_sxm.md) | SXM5 | sm_90a | 132 | 2022-03 announced; 2022 Q3 | 80GB HBM3 3.35TB/s; NVLink 900GB/s |
-| [H100 PCIe / NVL](h100_pcie.md) | PCIe | sm_90a | 114 (PCIe) | 2023 (PCIe); 2023-03 (NVL) | PCIe 80GB HBM2e 2.0TB/s; NVL 94GB HBM3 3.9TB/s |
-| [H200 SXM5](h200_sxm.md) | SXM5 | sm_90a | 132 | 2023-11 announced; 2024 Q2 | 141GB HBM3e 4.8TB/s; NVLink 900GB/s |
-| [H200 NVL](h200_pcie.md) | PCIe | sm_90a | 132 | 2024-11 | 141GB HBM3e 4.8TB/s, 600W; NVLink bridge |
-| [H800 SXM5](h800_sxm.md) | SXM5 | sm_90a | 132 | 2023-03 | China variant: 80GB HBM3 3.35TB/s; NVLink 400GB/s; FP64 1TFLOPS |
-| [H800 PCIe](h800_pcie.md) | PCIe | sm_90a | not published | 2023-03 | China variant: 80GB HBM2e 2.0TB/s; NVLink 400GB/s; FP64 0.8TFLOPS |
-| [H20 SXM5](h20_sxm.md) | SXM5 | sm_90a | not published | not published | Dell XE9680: 96GB HBM3, 500W SXM5; no official SM/bandwidth/TFLOPS |
-| [B100 SXM](b100_sxm.md) | SXM | sm_100a | not published | 2024-03 announced | 192GB HBM3e 8TB/s, 700W; tcgen05 |
-| [B200 SXM](b200_sxm.md) | SXM | sm_100a | not published | 2024-03 announced; late 2024 | 192GB HBM3e 8TB/s, 1000W; tcgen05 |
-| [B300 SXM](b300_sxm.md) | SXM | not published | not published | 2025-03 announced; H2 2025 | 279GB HBM3E/GPU, 20 PFLOPS FP4 sparse (official datasheet); other fields omitted |
-| [RTX PRO 6000](rtx_pro_6000_pcie.md) | PCIe | sm_120 | not published | 2025-03 announced | 96GB GDDR7 ECC 1,792GB/s, 600W; 4,000 AI TOPS; no NVLink |
+| GPU | Form factor | Compute Capability | Compile targets | SMs | Release | Key notes |
+|---|---|---|---|---|---|---|
+| [A100 SXM4 80GB](a100_sxm.md) | SXM4 | 8.0 | sm_80 | 108 | 2020-11 (80GB); 2020-05 (40GB) | 80GB HBM2e 2,039GB/s; NVLink 600GB/s |
+| [A100 PCIe 80GB](a100_pcie.md) | PCIe | 8.0 | sm_80 | 108 | 2020-11 announced; H1 2021 systems | 80GB HBM2e 1,935GB/s; 2-way NVLink 600GB/s |
+| [A800 SXM4 80GB](a800_sxm.md) | SXM4 | 8.0 | sm_80 | 108 | 2022-11 | China variant: 80GB HBM2e 2,039GB/s; NVLink 400GB/s |
+| [A800 PCIe 80GB](a800_pcie.md) | PCIe | 8.0 | sm_80 | 108 | 2022-11 | China variant: 80GB HBM2e 1,935GB/s; 2-way NVLink 400GB/s |
+| [A40](a40_pcie.md) | PCIe | 8.6 | sm_86 | 84 | 2020-10 announced; 2021 Q1 | 48GB GDDR6 696GB/s; NVLink 112.5GB/s; no FP8 |
+| [RTX A6000](rtx_a6000_pcie.md) | PCIe | 8.6 | sm_86 | 84 | 2020-10 announced; 2020-12 | 48GB GDDR6 ECC 768GB/s; NVLink 112.5GB/s |
+| [L40](l40_pcie.md) | PCIe | 8.9 | sm_89 | 142 | 2022-09 announced; 2022-12 | 48GB GDDR6 864GB/s, 300W; FP8 |
+| [L40S](l40s_pcie.md) | PCIe | 8.9 | sm_89 | 142 | 2023-08 announced | 48GB GDDR6 864GB/s, 350W; FP8 |
+| [RTX 6000 Ada](rtx_6000_ada_pcie.md) | PCIe | 8.9 | sm_89 | 142 | 2022-09 announced; 2022-12 | 48GB GDDR6 ECC 960GB/s, 300W; FP8 |
+| [H100 SXM5](h100_sxm.md) | SXM5 | 9.0 | sm_90, sm_90a | 132 | 2022-03 announced; 2022 Q3 | 80GB HBM3 3.35TB/s; NVLink 900GB/s |
+| [H100 PCIe / NVL](h100_pcie.md) | PCIe | 9.0 | sm_90, sm_90a | 114 (PCIe) | 2023 (PCIe); 2023-03 (NVL) | PCIe 80GB HBM2e 2.0TB/s; NVL 94GB HBM3 3.9TB/s |
+| [H200 SXM5](h200_sxm.md) | SXM5 | 9.0 | sm_90, sm_90a | 132 | 2023-11 announced; 2024 Q2 | 141GB HBM3e 4.8TB/s; NVLink 900GB/s |
+| [H200 NVL](h200_pcie.md) | PCIe | 9.0 | sm_90, sm_90a | 132 | 2024-11 | 141GB HBM3e 4.8TB/s, 600W; NVLink bridge |
+| [H800 SXM5](h800_sxm.md) | SXM5 | 9.0 | sm_90, sm_90a | 132 | 2023-03 | China variant: 80GB HBM3 3.35TB/s; NVLink 400GB/s; FP64 1TFLOPS |
+| [H800 PCIe](h800_pcie.md) | PCIe | 9.0 | sm_90, sm_90a | not published | 2023-03 | China variant: 80GB HBM2e 2.0TB/s; NVLink 400GB/s; FP64 0.8TFLOPS |
+| [H20 SXM5](h20_sxm.md) | SXM5 | 9.0 | sm_90, sm_90a | not published | not published | Dell XE9680: 96GB HBM3, 500W SXM5; no official SM/bandwidth/TFLOPS |
+| [B100 SXM](b100_sxm.md) | SXM | 10.0 | sm_100, sm_100a | not published | 2024-03 announced | 192GB HBM3e 8TB/s, 700W; tcgen05 |
+| [B200 SXM](b200_sxm.md) | SXM | 10.0 | sm_100, sm_100a | not published | 2024-03 announced; late 2024 | 192GB HBM3e 8TB/s, 1000W; tcgen05 |
+| [B300 SXM](b300_sxm.md) | SXM | not published | verify with toolchain | not published | 2025-03 announced; H2 2025 | 279GB HBM3E/GPU, 20 PFLOPS FP4 sparse (official datasheet); other fields omitted |
+| [RTX PRO 6000](rtx_pro_6000_pcie.md) | PCIe | 12.0 | sm_120 | not published | 2025-03 announced | 96GB GDDR7 ECC 1,792GB/s, 600W; 4,000 AI TOPS; no NVLink |
 
 Notes:
+- **Compute capability vs compile target**: H100/H200/H800/H20 are compute
+  capability 9.0. `sm_90` is the baseline target; `sm_90a` is the
+  architecture-specific target that exposes wgmma, setmaxnreg, and DSMEM. They
+  are compile-time choices on the same 9.0 hardware. `sm_90a` is not
+  forward-compatible to later architectures (for example sm_100/sm_103).
+  B100/B200 are compute capability 10.0 with `sm_100` (baseline) and `sm_100a`
+  (tcgen05/TMEM) targets. B300 compute capability is not stated in the official
+  datasheet; verify with the installed CUDA toolchain.
+- `GPU_SM` in the runner script is the chosen compile target. The preflight
+  compares the device-reported `compute_cap` (for example `9.0`) with the numeric
+  base of `GPU_SM` (for example `sm_90a` -> 9.0) and checks that nvcc supports
+  the exact target.
 - The 48 GB rule is **per-GPU memory**. A16 is excluded despite 64 GB total
   because each of its four devices has only 16 GB. V100 (max 32 GB), T4 (16 GB),
   A30/A10 (24 GB), A2 (16 GB), and L4 (24 GB) were removed.
@@ -61,12 +74,6 @@ Notes:
 - B300's official Blackwell Ultra datasheet gives 279GB HBM3E/GPU, 20 PFLOPS FP4
   sparse, and the 72-GPU GB300 NVL72 configuration. Other B300 fields are
   omitted until an official source is available.
-- B100/B200 SM counts are not published by NVIDIA; query
-  `cudaDeviceProp.multiProcessorCount` at runtime.
-- H800 PCIe SM count is not published in the Lenovo product guide; omit rather
-  than infer.
 - H100 PCIe has 114 SMs; H100 NVL is a PCIe form-factor variant with 94GB HBM3.
-- B300 compute capability is not stated in the official datasheet; verify with
-  the installed CUDA toolchain before setting `GPU_SM`.
 - Official sources archived in /data/lihl/cuda_docs/whitepapers/ (A100/A40/H100/H200
   datasheets, Ampere/Hopper/Blackwell whitepapers, Blackwell Ultra datasheet).

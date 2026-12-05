@@ -1,7 +1,8 @@
 # NVIDIA H100 GPU (PCIe 80GB / NVL 94GB)
 
 ## Overview
-- Architecture: Hopper (GH100), sm_90a
+- Architecture: Hopper (GH100), compute capability 9.0; compile targets sm_90 /
+  sm_90a (sm_90a for wgmma/setmaxnreg/DSMEM)
 - H100 PCIe: 114 SMs, 14,592 FP32 cores, 456 fourth-generation Tensor cores
 - H100 NVL: 94 GB HBM3 per GPU, dual-GPU PCIe card with NVLink bridge
 - Form factor: PCIe

@@ -1,7 +1,7 @@
 # NVIDIA A40 GPU
 
 ## Overview
-- Architecture: Ampere (GA102), sm_86
+- Architecture: Ampere (GA102), compute capability 8.6; compile target sm_86
 - 84 SMs, 10,752 FP32 cores, 336 third-generation Tensor cores, 84 RT cores
 - Form factor: PCIe dual-slot
 - Release: announced 2020-10-05 at GTC; A40 availability Q1 2021

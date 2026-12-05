@@ -1,7 +1,8 @@
 # NVIDIA RTX PRO 6000 Blackwell GPU (PCIe)
 
 ## Overview
-- Architecture: Blackwell (GB202), sm_120
+- Architecture: Blackwell (GB202), compute capability 12.0; compile target
+  sm_120
 - 24,064 CUDA cores, 752 fifth-generation Tensor cores, 188 fourth-generation
   RT cores
 - Form factor: PCIe (Workstation Edition, Max-Q, Server Edition)

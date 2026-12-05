@@ -1,7 +1,8 @@
 # NVIDIA B200 GPU
 
 ## Overview
-- Architecture: Blackwell (GB100, dual-die), sm_100a (architecture-specific target)
+- Architecture: Blackwell (GB100, dual-die), compute capability 10.0; compile
+  targets sm_100 / sm_100a (sm_100a for tcgen05/TMEM)
 - 208 billion transistors
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM

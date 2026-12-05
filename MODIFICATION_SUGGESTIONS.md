@@ -47,12 +47,12 @@
 
 ```bash
 export GPU_MODEL=h100          # 基础型号：a100/a800/h100/h200/h800/h20/b100/b200/b300/a40/l40/l40s/rtx_*
-export GPU_SM=sm_90a           # 编译架构
+export GPU_SM=sm_90a           # 编译 target（不是硬件 compute capability）
 export GPU_FORM_FACTOR=sxm     # sxm | pcie
 ```
 
-- `GPU_MODEL` 必须是已知型号，且在 `GPU_MODEL_TO_SM` 表里；
-- `GPU_SM` 必须等于表中该型号的值；
+- `GPU_MODEL` 必须是已知型号，且在 `GPU_MODEL_TO_TARGETS` 表里；
+- `GPU_SM` 必须在该型号允许的 compile target 列表里；
 - `GPU_FORM_FACTOR` 必须是该型号支持的形态（见 §4.2）；
 - 三者缺一不可；缺失或冲突直接 `exit 1`。
 
@@ -77,7 +77,7 @@ export GPU_FORM_FACTOR=sxm     # sxm | pcie
 |---|---|
 | 共享服务不可达 | `exit 1`，提示先启动 `scripts/start_shared_services.sh` |
 | `GPU_MODEL`/`GPU_SM`/`GPU_FORM_FACTOR` 缺失 | `exit 1` |
-| `GPU_SM` 与型号表不一致 | `exit 1` |
+| `GPU_SM` 不在该型号的允许 target 列表 | `exit 1` |
 | 形态与型号支持列表不一致 | `exit 1` |
 | 实际 compute capability 与 `GPU_SM` 不一致 | `exit 1` |
 | 编译服务 nvcc 不支持 `GPU_SM` | `exit 1` |
@@ -121,21 +121,28 @@ export GPU_FORM_FACTOR=sxm     # sxm | pcie
 
 ## 4. GPU 型号、SM、形态的判定
 
-### 4.1 硬编码 `GPU_MODEL_TO_SM`
+### 4.1 硬编码 `GPU_MODEL_TO_TARGETS`
 
-| GPU_MODEL | GPU_SM |
-|---|---|
-| a100, a800 | sm_80 |
-| h100, h200, h800, h20 | sm_90a |
-| b100, b200 | sm_100a |
-| b300 | verify with installed CUDA toolchain (official datasheet does not state) |
-| a40, rtx_a6000 | sm_86 |
-| l40, l40s, rtx_6000_ada | sm_89 |
-| rtx_pro_6000 | sm_120 |
+**硬件的 Compute Capability 和编译 target 是两件事。** H100 的硬件是 9.0；
+`sm_90` 是 baseline target，`sm_90a` 是架构特定 target（wgmma/setmaxnreg/
+DSMEM），不是不同的 GPU。脚本里的 `GPU_SM` 是编译 target，不是硬件
+capability。
 
-脚本里的 `GPU_SM` 必须等于表中值；表格写死在 `scripts/check_shared_services.py`。
-B300 的 `sm_103a` 没有官方 datasheet 来源，因此预检只校验 nvcc 支持与实际
-`compute_cap`，并要求脚本显式给出 `GPU_SM`；不要把 `sm_103a` 当作官方事实。
+| GPU_MODEL | 硬件 Compute Capability | 允许的 GPU_SM（compile target） |
+|---|---|---|
+| a100, a800 | 8.0 | sm_80 |
+| h100, h200, h800, h20 | 9.0 | sm_90, sm_90a（性能优先用 sm_90a） |
+| b100, b200 | 10.0 | sm_100, sm_100a（tcgen05/TMEM 用 sm_100a） |
+| b300 | not published | verify with installed CUDA toolchain |
+| a40, rtx_a6000 | 8.6 | sm_86 |
+| l40, l40s, rtx_6000_ada | 8.9 | sm_89 |
+| rtx_pro_6000 | 12.0 | sm_120 |
+
+脚本里的 `GPU_SM` 必须在允许列表里；预检比较实际 `compute_cap`（例如 9.0）
+与 `GPU_SM` 的数值基准（`sm_90a` → 9.0），并检查 nvcc 支持该 target。
+`sm_90a` / `sm_100a` 是架构特定 target，不向前兼容（例如 `sm_90a` 不能用于
+sm_100/sm_103）。B300 的 compute capability 没有官方 datasheet 来源，预检
+只校验 nvcc 支持与实际 `compute_cap`，并要求脚本显式给出 `GPU_SM`。
 
 ### 4.2 型号支持的形态
 
@@ -256,12 +263,12 @@ python scripts/run_optimization.py ...
 
 ### 6.2 新增 `scripts/check_shared_services.py`
 
-- 读取 `GPU_MODEL_TO_SM` 和形态支持表；
+- 读取 `GPU_MODEL_TO_TARGETS` 和形态支持表；
 - GET 编译 `/health`、`/info`；
 - GET GPU `/health`、`/gpu/info`；
 - 校验：
   - 型号在表中；
-  - `GPU_SM` 等于表中值；
+  - `GPU_SM` 在允许 target 列表里；
   - `GPU_FORM_FACTOR` 在型号支持列表；
   - 实际 `compute_cap` 与 `GPU_SM` 基准一致；
   - 设备名能判断时与脚本形态一致；
@@ -315,7 +322,7 @@ python scripts/run_optimization.py ...
 
 1. 服务未启动：`run_kernel_agent.sh` 退出码 1，并打印可操作的启动提示。
 2. 只给 `GPU_MODEL`/`GPU_SM`、不给 `GPU_FORM_FACTOR`：退出码 1。
-3. `GPU_SM` 与型号表不一致：退出码 1，打印期望 vs 实际。
+3. `GPU_SM` 不在该型号的允许 target 列表：退出码 1，打印期望 vs 实际。
 4. `GPU_FORM_FACTOR` 与型号支持列表不一致：退出码 1。
 5. 实际 `compute_cap` 与 `GPU_SM` 不一致：退出码 1。
 6. 编译服务 nvcc 不支持 `GPU_SM`：退出码 1。
@@ -329,5 +336,6 @@ python scripts/run_optimization.py ...
 2. H100 NVL / H200 NVL 归入 `*_pcie.md` 是否可接受？（当前建议：是）
 3. 是否按 §5.1 将全部文件统一改名为 `<model>_<form_factor>.md`？
    这会同时更新 README、`load_gpu_info` 和测试。
-4. `GPU_SM` 是否允许 `sm_90` 这类非 `sm_90a` 的显式值？
-   当前设计：脚本值必须等于硬编码表；如果要允许，需要增加“基准算力一致”例外。
+4. `GPU_SM` 是否允许 `sm_90`（baseline）与 `sm_90a`（architecture-specific）
+   并存？当前设计：两者都允许；默认推荐 `sm_90a`（wgmma/setmaxnreg/DSMEM），
+   `sm_90` 用于 baseline。B100/B200 同理：`sm_100` 与 `sm_100a` 都允许。

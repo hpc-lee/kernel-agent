@@ -1,7 +1,7 @@
 # NVIDIA A100 GPU (PCIe 80GB)
 
 ## Overview
-- Architecture: Ampere (GA100), sm_80
+- Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: PCIe
 - Release: 80 GB announced 2020-11-16; partner systems from H1 2021

@@ -1,7 +1,7 @@
 # NVIDIA RTX A6000 GPU
 
 ## Overview
-- Architecture: Ampere (GA102), sm_86
+- Architecture: Ampere (GA102), compute capability 8.6; compile target sm_86
 - 84 SMs, 10,752 CUDA cores, 336 third-generation Tensor cores, 84 RT cores
 - Dual-slot PCIe card
 - Release: announced 2020-10-05 at GTC; availability December 2020

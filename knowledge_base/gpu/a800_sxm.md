@@ -1,7 +1,8 @@
 # NVIDIA A800 GPU (SXM4 80GB)
 
 ## Overview
-- Architecture: Ampere (GA100), sm_80 (same die as A100, China-market variant)
+- Architecture: Ampere (GA100), compute capability 8.0; compile target sm_80;
+  same die as A100, China-market variant
 - 108 SMs, 6,912 FP32 cores, 432 third-generation Tensor cores
 - Form factor: SXM4 (HGX A800)
 - Release: 2022-11 (NVIDIA confirmed; production in Q3 2022)

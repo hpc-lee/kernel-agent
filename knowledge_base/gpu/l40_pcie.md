@@ -1,7 +1,7 @@
 # NVIDIA L40 GPU
 
 ## Overview
-- Architecture: Ada Lovelace (AD102), sm_89
+- Architecture: Ada Lovelace (AD102), compute capability 8.9; compile target sm_89
 - 142 SMs, 18,176 CUDA cores, 568 fourth-generation Tensor cores, 142 RT cores
 - Dual-slot PCIe card; 300 W
 - Release: announced 2022-09-20 at GTC; availability December 2022

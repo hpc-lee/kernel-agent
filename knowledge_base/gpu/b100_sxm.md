@@ -1,7 +1,8 @@
 # NVIDIA B100 GPU
 
 ## Overview
-- Architecture: Blackwell (GB100, dual-die), sm_100a (architecture-specific target)
+- Architecture: Blackwell (GB100, dual-die), compute capability 10.0; compile
+  targets sm_100 / sm_100a (sm_100a for tcgen05/TMEM)
 - Fifth-generation Tensor cores (tcgen05)
 - Form factor: SXM
 - Release: announced 2024-03-18 at GTC; Blackwell products expected later in 2024

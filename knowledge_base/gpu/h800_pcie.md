@@ -1,7 +1,8 @@
 # NVIDIA H800 GPU (PCIe 80GB)
 
 ## Overview
-- Architecture: Hopper (GH100), sm_90a (same die as H100, China-market variant)
+- Architecture: Hopper (GH100), compute capability 9.0; compile targets sm_90 /
+  sm_90a (sm_90a for wgmma/setmaxnreg/DSMEM); China-market variant
 - H800 PCIe: 80 GB card with reduced clocks and FP64 relative to SXM5
 - Form factor: PCIe
 - Release: 2023-03 (NVIDIA confirmed at GTC 2023)
