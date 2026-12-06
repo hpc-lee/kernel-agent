@@ -78,6 +78,7 @@ def _source_form(
     cuda_filepath: Optional[Path],
     sm_version: str,
     job_name: str,
+    inject_stress: bool = True,
 ) -> aiohttp.FormData:
     main_text = Path(main_filepath).read_text()
     cuda_text = Path(cuda_filepath).read_text() if cuda_filepath else ""
@@ -97,6 +98,7 @@ def _source_form(
     )
     data.add_field("sm_version", sm_version)
     data.add_field("job_name", job_name)
+    data.add_field("inject_stress", "true" if inject_stress else "false")
     return data
 
 
@@ -108,9 +110,16 @@ async def _post_sources(
     timeout: float,
     job_name: str,
     error_cls,
+    inject_stress: bool = True,
 ) -> bytes:
     url = f"{config.COMPILE_SERVER_URL}{endpoint}"
-    data = _source_form(main_filepath, cuda_filepath, sm_version, job_name)
+    data = _source_form(
+        main_filepath,
+        cuda_filepath,
+        sm_version,
+        job_name,
+        inject_stress=inject_stress,
+    )
     logger.info(f"POST {url} (job_name={job_name})")
 
     try:
@@ -133,8 +142,15 @@ async def compile_cu(
     sm_version: str,
     timeout: float = 600,
     job_name: str = "",
+    *,
+    inject_stress: bool = True,
 ) -> str:
-    """Upload sources, receive a binary, and return a local temp binary path."""
+    """Upload sources, receive a binary, and return a local temp binary path.
+
+    ``inject_stress`` is explicit because the server must not infer it from
+    the uploaded filename: the validation driver wants the 16x stress block,
+    the NCU driver must keep exactly one launch per kernel.
+    """
     binary = await _post_sources(
         "/compile",
         main_filepath,
@@ -143,6 +159,7 @@ async def compile_cu(
         timeout,
         job_name,
         error_cls=CompileError,
+        inject_stress=inject_stress,
     )
     fd, output_path = tempfile.mkstemp(prefix="kernel_agent_", suffix=".bin")
     with os.fdopen(fd, "wb") as f:

@@ -59,6 +59,19 @@ class SystemConfig:
     COMMIT_SPEEDUP_THRESHOLD = float(
         os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.05")
     )
+    # Before committing a candidate above the gate, alternate this many
+    # re-runs of the incumbent and of the candidate and compare the medians.
+    # A single 10-trial timing is noisy enough to pass the gate by chance.
+    # Zero disables the confirmation and keeps the single measurement.
+    COMMIT_CONFIRM_RUNS = max(
+        0, int(os.getenv("COMMIT_CONFIRM_RUNS", "3"))
+    )
+    # A medium-confidence early-stop verdict is deferred once per version by
+    # this many steps, so the model sees the outcome of one more experiment
+    # before ending the run. Zero disables the grace period.
+    EARLY_STOP_MEDIUM_GRACE_STEPS = max(
+        0, int(os.getenv("EARLY_STOP_MEDIUM_GRACE_STEPS", "2"))
+    )
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):
         attempt_id = record["extra"].get("attempt_id")

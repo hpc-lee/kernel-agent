@@ -1067,11 +1067,16 @@ def _modification_scope(route: str, target_kernel: str) -> str:
     )
 
 
-def commit_rule_text() -> str:
-    """The measured gate the candidate must clear (from config)."""
-    from ..config import config
+def commit_rule_text(threshold: float | None = None) -> str:
+    """The measured gate the candidate must clear.
 
-    threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
+    The agent passes its calibration-aware gate when one is available; the
+    config default keeps direct callers working.
+    """
+    if threshold is None:
+        from ..config import config
+
+        threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
     return (
         f"The harness benchmarks the whole launch_gpu_implementation() call "
         f"and commits this candidate only if it is more than {threshold:g}x "
@@ -1201,10 +1206,6 @@ def build_generation_prompt(
             "verify tolerance.\n"
             "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
-            "- Do NOT include torch/ATen headers or call torch::/at:: APIs, "
-            "and do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, "
-            "Thrust, NCCL, or any vendor library. Use only the CUDA runtime, "
-            "the C++ standard library, compiler intrinsics, and inline PTX.\n"
             "- Put kernel, __device__ and template definitions at file scope, "
             "outside launch_gpu_implementation.",
         ),

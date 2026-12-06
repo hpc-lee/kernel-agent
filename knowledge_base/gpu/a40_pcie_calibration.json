@@ -1,0 +1,59 @@
+{
+  "gpu_model": "a40",
+  "gpu_form_factor": "pcie",
+  "gpu_sm": "sm_86",
+  "generated": "2026-12-07 07:59:20",
+  "runs_per_operator": 6,
+  "operators": [
+    {
+      "operator": "021_Sigmoid",
+      "driver_sha256": "a91f5aa327b9ff644e81f7bf63d6dd2ceae70e4b82c30d31ce83c3200392ebf4",
+      "init_sha256": "6071ba86a1f8aab1e2d8e6ab3db5b69593ee1be31725aae8c7aa51dc63321006",
+      "timings_ms": [
+        1.852896,
+        1.853936,
+        1.853952,
+        1.857024,
+        1.854464,
+        1.850688
+      ],
+      "median_ms": 1.853944,
+      "paired_ratio": 1.0002847994752786
+    },
+    {
+      "operator": "003_Batched_matrix_multiplication",
+      "driver_sha256": "d11c645e0966e1a5775d1d04a79c6ec682f63aae13700498076ac259263fb3dd",
+      "init_sha256": "10c27f4f50096a5b16fb7b54ca3b887ef9fe81224df70dbfbe8b4a03699a777a",
+      "timings_ms": [
+        11.898847999999997,
+        11.901040000000002,
+        11.906848000000002,
+        12.009472000000002,
+        12.010496,
+        11.983360000000001
+      ],
+      "median_ms": 11.945104,
+      "paired_ratio": 1.009111136505717
+    },
+    {
+      "operator": "050_conv_standard_2D__square_input__square_kernel",
+      "driver_sha256": "e2e25bc87a2ae39186917d808143ece5bab8b7bd4309231d3294325f543dc35b",
+      "init_sha256": "44b36bfc371305cad425c9b7c73c536eebbea90770a1f991b3436c9ae395fbac",
+      "timings_ms": [
+        1.036288,
+        1.045376,
+        1.036288,
+        1.043456,
+        1.036272,
+        1.036128
+      ],
+      "median_ms": 1.036288,
+      "paired_ratio": 1.000015439961709
+    }
+  ],
+  "samples": 3,
+  "noise_p95": 1.009111136505717,
+  "noise_max": 1.009111136505717,
+  "suggested_gate": 1.05,
+  "source": "seed kernels; same-code paired medians of BENCH_LINE e2e, mirroring commit confirmation"
+}

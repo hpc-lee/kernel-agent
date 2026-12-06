@@ -392,11 +392,13 @@ async def process_compilation_request(
     cuda_file: UploadFile = File(..., description="kernel source file"),
     job_name: str = Form(""),
     sm_version: str = Form(...),
+    inject_stress: bool = Form(True),
 ):
     logger.info(
         f"/compile request received: job_name={job_name}, "
         f"main_file={main_file.filename}, cuda_file={cuda_file.filename}, "
-        f"sm_version={sm_version}, backlog: {QUEUE.qsize()}"
+        f"sm_version={sm_version}, inject_stress={inject_stress}, "
+        f"backlog: {QUEUE.qsize()}"
     )
 
     try:
@@ -408,9 +410,10 @@ async def process_compilation_request(
             content={"message": f"Source files must be UTF-8 text: {e}"},
         )
 
-    # Stability stress is injected into the validation driver only; the NCU
-    # driver must keep exactly one launch per kernel for profiling.
-    if "ncu_driver" not in (main_file.filename or ""):
+    # The client decides whether this compile is the validation driver
+    # (stress wanted) or the NCU driver (one launch per kernel). Do not infer
+    # it from the uploaded filename: a renamed file must not change semantics.
+    if inject_stress:
         main_file_text, _ = inject_stability_stress(main_file_text)
 
     completion_future = asyncio.get_running_loop().create_future()

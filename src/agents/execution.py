@@ -981,6 +981,21 @@ class KernelEvaluator:
             raise
         return binary
 
+    async def measure_binary(
+        self, binary_path: Path, *, job_name: str = ""
+    ) -> float:
+        """Re-run an already-validated binary and return its e2e geomean.
+
+        Used only for commit confirmation: the binary passed numerics during
+        validation, so this measures timing without repeating the checks.
+        """
+        stdout, _ = await run_gpu_executable(
+            Path(binary_path),
+            600,
+            job_name=job_name or f"{binary_path} (confirm)",
+        )
+        return e2e_geomean(parse_bench_lines(stdout))
+
     async def _run_stability_stress(self, binary_path: Path, filepath: Path):
         """Run 1 + 16 repeated launches; judge execution faults only."""
         try:
@@ -1046,6 +1061,7 @@ class KernelEvaluator:
                 self.sm_version,
                 timeout=600,
                 job_name=f"{probe} (vacuity probe)",
+                inject_stress=False,
             )
             stdout, _ = await run_gpu_executable(
                 Path(binary_path), 3600, job_name=f"{probe} (vacuity probe)"

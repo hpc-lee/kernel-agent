@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from pathlib import Path
 import uvicorn
 import json
+import shlex
 import tempfile
 import stat
 from typing import Optional
@@ -173,12 +174,12 @@ async def check_gpu_processes():
 
 
 async def exec_command(
-    cmd: str,
+    cmd: str | list[str],
     timeout=3600,
     env_vars: Optional[dict] = None,
     n_runs: Optional[int] = 1,
 ) -> tuple[list[str], list[str]] | tuple[str, str]:
-    """Execute a shell command"""
+    """Execute a shell command (str) or an argv list without a shell."""
     # Prepare environment
     process_env = env.copy() if env else os.environ.copy()
     if env_vars:
@@ -191,14 +192,24 @@ async def exec_command(
     stderr_list = []
 
     for _ in range(n_runs):
-        proc = await asyncio.create_subprocess_shell(
-            cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=process_env,
-            start_new_session=True,
-            cwd=working_dir,
-        )
+        if isinstance(cmd, (list, tuple)):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=process_env,
+                start_new_session=True,
+                cwd=working_dir,
+            )
+        else:
+            proc = await asyncio.create_subprocess_shell(
+                cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=process_env,
+                start_new_session=True,
+                cwd=working_dir,
+            )
         try:
             # Wait for the process with timeout
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -270,20 +281,36 @@ async def load_gpu_inventory():
     logger.info(f"GPU inventory: {GPU_INFO}")
 
 
+def binary_argv(
+    binary_path: str,
+    args: list[str] | str = (),
+    prefix_command: Optional[str] = None,
+) -> list[str] | str:
+    """Build an argv list (no prefix) or a quoted shell command (prefix).
+
+    ``prefix_command`` carries shell constructs such as the
+    ``NVIDIA_TF32_OVERRIDE=0 ncu ...`` wrapper, so that path stays a string;
+    plain binary executions no longer pass through a shell.
+    """
+    arg_list = shlex.split(args) if isinstance(args, str) else list(args)
+    if prefix_command:
+        return " ".join(
+            [prefix_command, shlex.quote(binary_path)]
+            + [shlex.quote(arg) for arg in arg_list]
+        )
+    return [binary_path, *arg_list]
+
+
 async def exec_binary(
     binary_path: str,
-    args: str = "",
+    args: list[str] | str = (),
     timeout=3600,
     env_vars: Optional[dict] = None,
     prefix_command: Optional[str] = None,
     n_runs: Optional[int] = 1,
 ) -> tuple[list[str], list[str]] | tuple[str, str]:
     """Execute a binary file with optional arguments, environment variables, and prefix command"""
-    if prefix_command:
-        cmd = f"{prefix_command} {binary_path} {args}".strip()
-    else:
-        cmd = f"{binary_path} {args}".strip()
-
+    cmd = binary_argv(binary_path, args, prefix_command)
     return await exec_command(cmd, timeout, env_vars, n_runs)
 
 
@@ -435,7 +462,10 @@ async def gpu_info():
 @APP.post("/gpu/binary", response_model=GpuCommandResult)
 async def execute_gpu_binary(
     binary: UploadFile = File(..., description="Binary executable to run on GPU"),
-    args: Optional[str] = Form("", description="Command line arguments for the binary"),
+    args: Optional[str] = Form(
+        "",
+        description='JSON array of arguments, e.g. ["--flag", "value"]',
+    ),
     env_vars: Optional[str] = Form(
         None, description="Environment variables in JSON format"
     ),
@@ -464,6 +494,21 @@ async def execute_gpu_binary(
         if not binary_data:
             raise HTTPException(status_code=400, detail="Empty binary file provided")
 
+        parsed_args: list[str] = []
+        if args:
+            try:
+                value = json.loads(args)
+                if not isinstance(value, list) or not all(
+                    isinstance(item, str) for item in value
+                ):
+                    raise ValueError
+                parsed_args = value
+            except (json.JSONDecodeError, ValueError):
+                raise HTTPException(
+                    status_code=400,
+                    detail="args must be a JSON array of strings",
+                )
+
         # Parse environment variables if provided
         parsed_env_vars = None
         if env_vars:
@@ -489,7 +534,7 @@ async def execute_gpu_binary(
         await QUEUE.put(
             (
                 binary_path,
-                args,
+                parsed_args,
                 parsed_env_vars,
                 prefix_command,
                 n_runs,

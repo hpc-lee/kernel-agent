@@ -5,6 +5,7 @@ from src.servers.compile import (
     extract_arch_version,
     split_files_for_compilation,
 )
+from src.servers.gpu import binary_argv
 
 
 class ExtractArchVersionTests(unittest.TestCase):
@@ -62,6 +63,24 @@ class SplitFilesTests(unittest.TestCase):
             self.DRIVER_TORCH_DECL, "__global__ void k() {}\n"
         )
         self.assertIn("#include <torch/torch.h>", header_text)
+
+
+class BinaryArgvTests(unittest.TestCase):
+    def test_plain_binary_uses_an_argv_list(self):
+        self.assertEqual(binary_argv("/tmp/x", []), ["/tmp/x"])
+        self.assertEqual(
+            binary_argv("/tmp/x", ["--flag", "a b"]),
+            ["/tmp/x", "--flag", "a b"],
+        )
+
+    def test_prefix_command_stays_a_quoted_shell_string(self):
+        command = binary_argv(
+            "/tmp/x", ["--flag", "a b"], "NVIDIA_TF32_OVERRIDE=0 ncu"
+        )
+        self.assertIsInstance(command, str)
+        self.assertIn("ncu", command)
+        self.assertIn("/tmp/x", command)
+        self.assertIn("'a b'", command)
 
 
 if __name__ == "__main__":

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
+import statistics
 import time
 from pathlib import Path
 
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
+from .calibration import load_calibration
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -21,6 +25,14 @@ from .profiling import KernelProfiler
 __all__ = ["KernelAgent", "COMMIT_SPEEDUP_THRESHOLD"]
 
 COMMIT_SPEEDUP_THRESHOLD = config.COMMIT_SPEEDUP_THRESHOLD
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class _StepLLMClock:
@@ -75,9 +87,10 @@ class KernelAgent:
         self.gpu_form_factor = gpu_form_factor
 
         self.test_code_path = Path(test_code_path)
-        self.test_code = self.test_code_path.read_text()
         candidate = self.test_code_path.parent / "ncu_driver.cpp"
         self.ncu_driver_path = candidate if candidate.exists() else None
+        self._freeze_harness()
+        self.test_code = self.test_code_path.read_text()
         self.init_code_path = Path(init_code_path)
         self.init_code = self.init_code_path.read_text()
 
@@ -118,11 +131,178 @@ class KernelAgent:
         # None means "the configured EARLY_STOP_DROUGHT" (no ask declined yet
         # on this version).
         self.next_drought_ask = None
+        # One medium-confidence stop per version is deferred by the grace
+        # period; high-confidence stops still take effect immediately.
+        self._medium_grace_used_on_version = False
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
         # False until the vacuity probe succeeds. A failed probe means the
         # verification strength is unknown, not that the driver is sound.
         self.verification_known = False
+        # Set from a per-GPU calibration file when one exists; otherwise the
+        # config value is refreshed from env at each run start (tests and
+        # wrappers change it after construction).
+        calibration = load_calibration(gpu_model, gpu_form_factor)
+        self._calibrated_gate = (
+            float(calibration["suggested_gate"]) if calibration else None
+        )
+        self.commit_gate = (
+            self._calibrated_gate
+            if self._calibrated_gate is not None
+            else float(config.COMMIT_SPEEDUP_THRESHOLD)
+        )
+        self.noise_p95 = (
+            float(calibration["noise_p95"]) if calibration else None
+        )
+        if calibration:
+            self.agent_logger.info(
+                f"Loaded GPU calibration {calibration.get('source')}: "
+                f"noise_p95={self.noise_p95:.4f}, gate={self.commit_gate:g}x"
+            )
+        else:
+            self.agent_logger.info(
+                "No per-GPU calibration for "
+                f"{gpu_model}_{gpu_form_factor or 'unknown'}; using the "
+                f"uncalibrated gate {self.commit_gate:g}x"
+            )
+        self._harness_changed_warned = False
+
+    def _freeze_harness(self) -> None:
+        """Copy the driver into the run folder and use only that copy.
+
+        The source directory can be edited while a run is in progress (it was
+        during the 2026-12-06 regression); compiling from disk would then mix
+        two harness versions inside one run.
+        """
+        harness_dir = self.folder / "harness"
+        harness_dir.mkdir(parents=True, exist_ok=True)
+        source_driver = self.test_code_path
+        frozen_driver = harness_dir / source_driver.name
+        if source_driver.resolve() != frozen_driver.resolve():
+            shutil.copyfile(source_driver, frozen_driver)
+        source_ncu = self.ncu_driver_path
+        frozen_ncu = None
+        if source_ncu is not None:
+            frozen_ncu = harness_dir / source_ncu.name
+            if source_ncu.resolve() != frozen_ncu.resolve():
+                shutil.copyfile(source_ncu, frozen_ncu)
+        self.driver_source_path = source_driver
+        self.ncu_driver_source_path = source_ncu
+        self.test_code_path = frozen_driver
+        self.ncu_driver_path = frozen_ncu
+        self.driver_sha = _sha256_file(frozen_driver)
+        self.ncu_driver_sha = (
+            _sha256_file(frozen_ncu) if frozen_ncu is not None else None
+        )
+        (self.folder / "harness.json").write_text(
+            json.dumps(
+                {
+                    "frozen_at": artifacts.now_str(),
+                    "driver_source": str(source_driver),
+                    "driver_sha256": self.driver_sha,
+                    "ncu_driver_source": (
+                        str(source_ncu) if source_ncu is not None else None
+                    ),
+                    "ncu_driver_sha256": self.ncu_driver_sha,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def _refresh_commit_gate(self) -> None:
+        """Use the calibrated gate, or the current config value if not."""
+        if self._calibrated_gate is None:
+            self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
+
+    def _warn_if_harness_changed(self) -> None:
+        """Warn once when the source harness changes during the run."""
+        if self._harness_changed_warned:
+            return
+        changed = []
+        sources = (
+            ("driver.cpp", self.driver_source_path, self.driver_sha),
+            ("ncu_driver.cpp", self.ncu_driver_source_path, self.ncu_driver_sha),
+        )
+        for label, source, frozen_sha in sources:
+            if source is None:
+                continue
+            try:
+                current_sha = _sha256_file(source)
+            except OSError:
+                changed.append(f"{label} is unreadable")
+                continue
+            if current_sha != frozen_sha:
+                changed.append(label)
+        if changed:
+            self._harness_changed_warned = True
+            self.agent_logger.warning(
+                f"{', '.join(changed)} changed after the run started; the "
+                "frozen copy under harness/ is still used for every compile."
+            )
+
+    def _evidence(self) -> dict:
+        """Fields every measured artifact row carries (C9)."""
+        return {
+            "gate": self.commit_gate,
+            "driver_sha": self.driver_sha,
+            "ncu_driver_sha": self.ncu_driver_sha,
+            "noise_p95": self.noise_p95,
+        }
+
+    async def _confirm_speedup(
+        self,
+        candidate_binary: Path,
+        incumbent_e2e: float,
+        candidate_e2e: float,
+    ) -> tuple[float, float, bool, str]:
+        """Alternate incumbent/candidate re-runs and compare medians.
+
+        Returns (incumbent, candidate, confirmed, note). On any problem the
+        single measurements are returned with ``confirmed=False``: a valid
+        candidate must not be lost because a confirmation re-run failed.
+        """
+        runs = config.COMMIT_CONFIRM_RUNS
+        if runs <= 0:
+            return incumbent_e2e, candidate_e2e, False, "confirmation disabled"
+        incumbent_binary = getattr(self, "current_binary", None)
+        if incumbent_binary is None or not Path(incumbent_binary).exists():
+            return (
+                incumbent_e2e,
+                candidate_e2e,
+                False,
+                "no incumbent binary to re-run",
+            )
+        if not Path(candidate_binary).exists():
+            return incumbent_e2e, candidate_e2e, False, "no candidate binary"
+        incumbent_runs: list[float] = []
+        candidate_runs: list[float] = []
+        try:
+            for _ in range(runs):
+                incumbent_runs.append(
+                    await self.evaluator.measure_binary(
+                        Path(incumbent_binary),
+                        job_name=f"step {self.step_count} confirm incumbent",
+                    )
+                )
+                candidate_runs.append(
+                    await self.evaluator.measure_binary(
+                        Path(candidate_binary),
+                        job_name=f"step {self.step_count} confirm candidate",
+                    )
+                )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: commit confirmation failed ({exc}); "
+                "using the single validation measurement."
+            )
+            return incumbent_e2e, candidate_e2e, False, "confirmation failed"
+        return (
+            statistics.median(incumbent_runs),
+            statistics.median(candidate_runs),
+            True,
+            f"{runs} paired runs",
+        )
 
     # ------------------------------------------------------------------
     async def initialize(self):
@@ -168,7 +348,10 @@ class KernelAgent:
                 f"Last error: {report}"
             ) from exc
 
-        Path(validation.binary_path).unlink(missing_ok=True)
+        # Keep the seed binary: commit confirmation re-runs the incumbent and
+        # the candidate alternately, and the incumbent is this binary until
+        # the first commit.
+        self.current_binary = Path(validation.binary_path)
         self.init_code = validation.code
         if validation.code != original:
             # The erroneous seed is fixed for future runs too: replace the
@@ -191,6 +374,8 @@ class KernelAgent:
             code=validation.code,
             e2e_ms=validation.e2e_ms,
             verified=self._verified(),
+            shapes=validation.shape_bench,
+            **self._evidence(),
             message="initialization succeeded (seed)",
         )
         self.version_count = 1
@@ -202,6 +387,8 @@ class KernelAgent:
             success=True,
             e2e_ms=validation.e2e_ms,
             verified=self._verified(),
+            shapes=validation.shape_bench,
+            **self._evidence(),
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
@@ -259,7 +446,13 @@ class KernelAgent:
 
     # ------------------------------------------------------------------
     def _technique_history(self) -> dict:
-        """name -> (attempts, commits, consecutive failures)."""
+        """name -> (attempts, commits, consecutive failures).
+
+        Keys are names, not (bottleneck, name): a technique name is the
+        implementation idea, so the same code change failed regardless of
+        which diagnosis proposed it. A name shared by several bottlenecks
+        therefore shares one history and one blacklist entry on purpose.
+        """
         names = (
             set(self.technique_attempts)
             | set(self.technique_commits)
@@ -327,7 +520,7 @@ class KernelAgent:
         current_e2e: float,
         measurement=None,
         deadline: float | None = None,
-    ) -> bool:
+    ) -> selection.EarlyStopDecision:
         """Ask whether the current kernel is at its practical ceiling.
 
         The caller passes the measurement: after a commit it comes from the
@@ -346,7 +539,7 @@ class KernelAgent:
                     profiler=self.profiler,
                     logger=self.agent_logger,
                 )
-            return await selection.should_stop_early(
+            result = await selection.should_stop_early(
                 chat=self.chat,
                 measurement=measurement,
                 code=current_code,
@@ -359,7 +552,7 @@ class KernelAgent:
                 steps_since_commit=self.step_count - self.last_commit_step,
                 # The ceiling judgement needs the gate and what the recent
                 # uncommitted candidates measured, not only the drought length.
-                commit_gate=COMMIT_SPEEDUP_THRESHOLD,
+                commit_gate=self.commit_gate,
                 recent_results="\n".join(
                     f"- {lesson}" for lesson in self.lessons[-6:]
                 ),
@@ -371,7 +564,15 @@ class KernelAgent:
             self.agent_logger.warning(
                 f"Early-stop check failed: {exc}; continuing optimization."
             )
-            return False
+            return selection.EarlyStopDecision(
+                stop=False, confidence="error", skipped=str(exc)
+            )
+        if isinstance(result, selection.EarlyStopDecision):
+            return result
+        # Tests and older callers may hand back a plain bool.
+        return selection.EarlyStopDecision(
+            stop=bool(result), confidence="unknown"
+        )
 
     # ------------------------------------------------------------------
     async def run(self) -> None:
@@ -385,6 +586,8 @@ class KernelAgent:
 
         for iteration in range(self.num_iterations):
             self.step_count = iteration + 1
+            self._refresh_commit_gate()
+            self._warn_if_harness_changed()
             self.agent_logger.info(
                 f"=== Step {self.step_count}/{self.num_iterations} "
                 f"(current e2e: {current_e2e} ms) ==="
@@ -611,9 +814,6 @@ class KernelAgent:
             self.diagnosed_on_version[diagnosis.bottleneck] = (
                 self.diagnosed_on_version.get(diagnosis.bottleneck, 0) + 1
             )
-            self.technique_attempts[choice.name] = (
-                self.technique_attempts.get(choice.name, 0) + 1
-            )
             self.bottleneck_attempts[diagnosis.bottleneck] = (
                 self.bottleneck_attempts.get(diagnosis.bottleneck, 0) + 1
             )
@@ -636,14 +836,17 @@ class KernelAgent:
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
-                    commit_rule=selection.commit_rule_text(),
+                    commit_rule=selection.commit_rule_text(self.commit_gate),
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                 )
                 # Only a produced candidate counts as a try. A generation or
                 # LLM fault says nothing about the technique, so it must not
-                # consume this version's single slot for it. A candidate that
-                # then fails validation stays tried.
+                # consume this version's single slot for it, nor inflate the
+                # attempt history that the technique prompt reads.
+                self.technique_attempts[choice.name] = (
+                    self.technique_attempts.get(choice.name, 0) + 1
+                )
                 self.tried_on_version.add(choice.name)
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -724,17 +927,42 @@ class KernelAgent:
                 )
                 continue
 
-            Path(validation.binary_path).unlink(missing_ok=True)
+            candidate_binary = Path(validation.binary_path)
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
             committed = False
             speedup = current_e2e / validation.e2e_ms
             seed_speedup = self.initial_e2e / validation.e2e_ms
-            if speedup > COMMIT_SPEEDUP_THRESHOLD:
+            candidate_e2e = validation.e2e_ms
+            confirmation_note = ""
+            confirmed = False
+            if speedup > self.commit_gate:
+                (
+                    incumbent_e2e,
+                    candidate_e2e,
+                    confirmed,
+                    confirm_runs,
+                ) = await self._confirm_speedup(
+                    candidate_binary, current_e2e, validation.e2e_ms
+                )
+                if confirmed:
+                    speedup = incumbent_e2e / candidate_e2e
+                    seed_speedup = self.initial_e2e / candidate_e2e
+                    if speedup <= self.commit_gate:
+                        confirmation_note = (
+                            f"; confirmation over {confirm_runs} measured "
+                            f"{speedup:.3f}x, below the "
+                            f"{self.commit_gate:g}x gate"
+                        )
+                    else:
+                        confirmation_note = (
+                            f"; confirmed over {confirm_runs}"
+                        )
+            if speedup > self.commit_gate:
                 committed = True
                 current_code = validation.code
-                current_e2e = validation.e2e_ms
+                current_e2e = candidate_e2e
                 self.technique_commits[choice.name] = (
                     self.technique_commits.get(choice.name, 0) + 1
                 )
@@ -758,19 +986,30 @@ class KernelAgent:
                     step=self.step_count,
                     version=self.version_count,
                     code=validation.code,
-                    e2e_ms=validation.e2e_ms,
+                    e2e_ms=candidate_e2e,
                     verified=self._verified(),
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
+                    shapes=validation.shape_bench,
+                    **self._evidence(),
                     message=(
                         f"passed, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed)"
+                        f"{confirmation_note}"
                     ),
                 )
                 self.version_count += 1
+                # The committed binary becomes the incumbent for the next
+                # confirmation; the previous one is no longer needed.
+                previous_binary = getattr(self, "current_binary", None)
+                if previous_binary is not None and Path(previous_binary) != (
+                    candidate_binary
+                ):
+                    Path(previous_binary).unlink(missing_ok=True)
+                self.current_binary = candidate_binary
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
-                    f"{validation.e2e_ms:.6f} ms e2e "
+                    f"{candidate_e2e:.6f} ms e2e "
                     f"({speedup:.2f}x vs previous) via {choice.name}"
                 )
                 artifacts.log_step(
@@ -779,18 +1018,22 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    e2e_ms=validation.e2e_ms,
+                    e2e_ms=candidate_e2e,
                     verified=self._verified(),
+                    base_kernel_ms=measurement.kernel_ms,
+                    shapes=validation.shape_bench,
+                    **self._evidence(),
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{vacuity_note}"
+                        f"{vacuity_note}{confirmation_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
             else:
+                candidate_binary.unlink(missing_ok=True)
                 if speedup > 1.0:
                     # Correct and measured faster, but under the gate. That
                     # is not a failed direction - though a single timing this
@@ -799,7 +1042,7 @@ class KernelAgent:
                     lesson = (
                         f"step {self.step_count} {choice.name}: correct, "
                         f"measured {speedup:.2f}x faster, below the "
-                        f"{COMMIT_SPEEDUP_THRESHOLD:g}x commit gate so not "
+                        f"{self.commit_gate:g}x commit gate so not "
                         "committed - a small gain or timing noise; this "
                         "direction is not ruled out"
                     )
@@ -809,6 +1052,8 @@ class KernelAgent:
                         f"slower ({speedup:.2f}x), not committed - do not "
                         "repeat"
                     )
+                if confirmation_note:
+                    lesson += confirmation_note
                 if validation.first_error:
                     lesson += (
                         "; its first attempt failed with "
@@ -817,8 +1062,8 @@ class KernelAgent:
                 self.lessons.append(lesson)
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
-                    f"({validation.e2e_ms:.6f} vs {current_e2e:.6f} ms e2e, "
-                    f"{speedup:.3f}x < {COMMIT_SPEEDUP_THRESHOLD:g}x); "
+                    f"({candidate_e2e:.6f} vs {current_e2e:.6f} ms e2e, "
+                    f"{speedup:.3f}x < {self.commit_gate:g}x); "
                     "keeping current code."
                 )
                 artifacts.log_step(
@@ -827,13 +1072,17 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    e2e_ms=validation.e2e_ms,
+                    e2e_ms=candidate_e2e,
                     verified=self._verified(),
+                    base_kernel_ms=measurement.kernel_ms,
+                    shapes=validation.shape_bench,
+                    **self._evidence(),
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "
-                        f"< {COMMIT_SPEEDUP_THRESHOLD:g}x gate "
+                        f"< {self.commit_gate:g}x gate "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
+                        f"{confirmation_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -843,6 +1092,7 @@ class KernelAgent:
             if committed:
                 # A new version is a new question.
                 self.next_drought_ask = None
+                self._medium_grace_used_on_version = False
             threshold = (
                 self.next_drought_ask
                 if self.next_drought_ask is not None
@@ -860,12 +1110,42 @@ class KernelAgent:
                 # commit the step's own measurement already describes the
                 # current code.
                 probe = await measure() if committed else measurement
-                if await self._check_early_stop(
+                decision = await self._check_early_stop(
                     current_code,
                     current_e2e,
                     measurement=probe,
                     deadline=llm_clock(),
+                )
+                deferred = False
+                grace = config.EARLY_STOP_MEDIUM_GRACE_STEPS
+                if (
+                    decision.stop
+                    and decision.confidence == "medium"
+                    and grace > 0
+                    and not self._medium_grace_used_on_version
                 ):
+                    # A medium-confidence "stop" is deferred once per version:
+                    # this is the bounded version of "observe two more steps"
+                    # and costs at most `grace` extra steps.
+                    self._medium_grace_used_on_version = True
+                    self.next_drought_ask = drought + grace
+                    deferred = True
+                    self.agent_logger.info(
+                        f"Early stop at step {self.step_count} has medium "
+                        f"confidence; deferring for {grace} more step(s)."
+                    )
+                artifacts.log_early_stop(
+                    self.folder,
+                    step=self.step_count,
+                    stop=decision.stop and not deferred,
+                    model_stop=decision.model_stop,
+                    confidence=decision.confidence,
+                    resource=decision.resource,
+                    reason=decision.reason,
+                    skipped=decision.skipped,
+                    deferred=deferred,
+                )
+                if decision.stop and not deferred:
                     break
 
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
@@ -878,3 +1158,8 @@ class KernelAgent:
                 else ""
             )
         )
+        # The committed source lives under V*/init.cu; the temporary binary
+        # exists only for commit confirmation.
+        current_binary = getattr(self, "current_binary", None)
+        if current_binary is not None:
+            Path(current_binary).unlink(missing_ok=True)

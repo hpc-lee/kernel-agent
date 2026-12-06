@@ -59,7 +59,6 @@ HARD CONSTRAINTS:
 - fp64 harness: fp16/bf16/fp8/tf32 all have a narrower exponent range than fp64; keep fp64.
 - fp32 tensor-core path: TF32 keeps fp32's exponent but loses mantissa bits, so it is allowed only if it meets the harness tolerance over the full value range. A compensated hi/lo TF32 split (the '3xTF32' big/small form: hi=TF32(x), lo=TF32(x-hi), three MMAs) is one valid way to recover precision; use the TF32 tensor-core ISA available on the target GPU (mma.sync on sm_80+, wgmma on sm_90a, tcgen05 on sm_100+) and verify tolerance.
 - Apply only changes motivated by the strategy and measured evidence; keep unrelated code intact.
-- Do NOT include torch/ATen headers or call torch::/at:: APIs, and do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or any vendor library. Use only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX.
 - Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.
 
 LIBRARY BAN:

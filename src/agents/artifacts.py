@@ -23,6 +23,7 @@ __all__ = [
     "log_step",
     "log_check",
     "log_error",
+    "log_early_stop",
     "log_version",
     "commit_version",
     "write_current",
@@ -53,6 +54,12 @@ def log_step(
     retry=None,
     retry_max=None,
     verified: bool | None = True,
+    gate=None,
+    driver_sha=None,
+    ncu_driver_sha=None,
+    noise_p95=None,
+    base_kernel_ms=None,
+    shapes=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -68,6 +75,16 @@ def log_step(
             # Only a measured row has a verification verdict; null there
             # means the vacuity probe did not run or failed (unknown).
             "verified": verified if e2e_ms is not None else None,
+            # C9: the evidence behind a row, so a later analysis does not have
+            # to reconstruct the gate or the harness from logs and git.
+            "gate": gate,
+            "driver_sha": driver_sha,
+            "ncu_driver_sha": ncu_driver_sha,
+            "noise_p95": noise_p95,
+            # kernel-only duration of the pre-step code (NCU); the candidate
+            # itself is not re-profiled just to fill this column.
+            "base_kernel_ms": base_kernel_ms,
+            "shapes": shapes,
             "message": message,
         },
     )
@@ -155,6 +172,42 @@ def log_error(
         logger.warning(f"failed to write error event under {folder}: {exc}")
 
 
+def log_early_stop(
+    folder: Path,
+    *,
+    step: int,
+    stop: bool,
+    confidence: str,
+    resource: str,
+    reason: str,
+    skipped: str = "",
+    model_stop: bool = False,
+    deferred: bool = False,
+) -> None:
+    """Record every early-stop decision, including skipped checks.
+
+    The decision used to live only in run.log, which made it impossible to
+    audit after the fact whether a stop was premature.
+    """
+    append_jsonl(
+        Path(folder) / "optimization_log.jsonl",
+        {
+            "time": now_str(),
+            "step": step,
+            "event": "early_stop",
+            "stop": stop,
+            "model_stop": model_stop,
+            "confidence": confidence,
+            "resource": resource,
+            "reason": reason,
+            "skipped": skipped,
+            "deferred": deferred,
+            # Kept for readers that filter measured rows on this key.
+            "e2e_ms": None,
+        },
+    )
+
+
 def log_version(
     folder: Path,
     *,
@@ -165,6 +218,11 @@ def log_version(
     e2e_ms,
     message: str,
     verified: bool | None = True,
+    gate=None,
+    driver_sha=None,
+    ncu_driver_sha=None,
+    noise_p95=None,
+    shapes=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -177,6 +235,11 @@ def log_version(
             "success": True,
             "e2e_ms": e2e_ms,
             "verified": verified,
+            "gate": gate,
+            "driver_sha": driver_sha,
+            "ncu_driver_sha": ncu_driver_sha,
+            "noise_p95": noise_p95,
+            "shapes": shapes,
             "message": message,
         },
     )
@@ -193,6 +256,11 @@ def commit_version(
     technique=None,
     message: str = "",
     verified: bool | None = True,
+    gate=None,
+    driver_sha=None,
+    ncu_driver_sha=None,
+    noise_p95=None,
+    shapes=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -207,6 +275,11 @@ def commit_version(
         e2e_ms=e2e_ms,
         message=message,
         verified=verified,
+        gate=gate,
+        driver_sha=driver_sha,
+        ncu_driver_sha=ncu_driver_sha,
+        noise_p95=noise_p95,
+        shapes=shapes,
     )
     return target
 

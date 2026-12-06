@@ -724,6 +724,8 @@ class PromptGoldenTests(unittest.TestCase):
             ncu_summary=NCU,
         )
         self._assert_golden("generation_with_cheating.txt", prompt)
+        # C7: the vendor ban lives in LIBRARY BAN only, not twice.
+        self.assertEqual(prompt.text.count("Do NOT call cuBLAS"), 1)
 
     def test_generation_contract_bans_shortcut_computations(self):
         prompt = build_generation_prompt(

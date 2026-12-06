@@ -51,6 +51,7 @@ __all__ = [
     "TOP_K_COVERAGE_THRESHOLD",
     "Measurement",
     "Diagnosis",
+    "EarlyStopDecision",
     "TechniqueChoice",
     "Validation",
     "match_name",
@@ -128,6 +129,27 @@ def _log_unparsed(
         raw_error=(text or "")[:500],
         report="the reply did not contain a usable selection field",
     )
+
+
+@dataclass
+class EarlyStopDecision:
+    """The early-stop verdict plus the evidence behind it.
+
+    ``stop`` is the action the caller may take; ``model_stop`` is what the
+    model said. They differ when a low-confidence STOP is overridden or when
+    the agent defers a medium-confidence stop for a grace period.
+    """
+
+    stop: bool
+    confidence: str = "unknown"
+    resource: str = "unknown"
+    reason: str = ""
+    model_stop: bool = False
+    skipped: str = ""
+    deferred: bool = False
+
+    def __bool__(self) -> bool:
+        return self.stop
 
 
 @dataclass
@@ -439,6 +461,7 @@ async def measure_and_route(
         gpu_sm,
         timeout=600,
         job_name=f"{step_input} (step-start)",
+        inject_stress=False,
     )
 
     if ncu_driver_path is None:
@@ -1012,14 +1035,22 @@ async def should_stop_early(
     recent_results: str = "",
     verification_warning: str = "",
     deadline: float | None = None,
-) -> bool:
+) -> EarlyStopDecision:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
         logger.info("Early-stop check skipped: non-kernel route.")
-        return False
+        return EarlyStopDecision(
+            stop=False,
+            confidence="skipped",
+            skipped="non-kernel route",
+        )
     if not (measurement.ncu_summary or "").strip():
         logger.warning("Early-stop check skipped: empty NCU profile.")
-        return False
+        return EarlyStopDecision(
+            stop=False,
+            confidence="skipped",
+            skipped="empty NCU profile",
+        )
 
     prompt = build_early_stop_prompt(
         code=code,
@@ -1046,7 +1077,11 @@ async def should_stop_early(
         logger.warning(
             f"Early-stop request failed: {exc}; continuing optimization."
         )
-        return False
+        return EarlyStopDecision(
+            stop=False,
+            confidence="error",
+            skipped=f"request failed: {exc}",
+        )
 
     stop_value = (parse_field(text, "STOP") or "").strip().lower()
     stop = stop_value in ("true", "yes", "1")
@@ -1059,7 +1094,14 @@ async def should_stop_early(
             "Early-stop model returned STOP=true with low confidence; "
             "continuing optimization."
         )
-        return False
+        return EarlyStopDecision(
+            stop=False,
+            confidence=confidence,
+            resource=resource,
+            reason=reason,
+            model_stop=True,
+            skipped="low confidence",
+        )
     if stop:
         logger.info(
             f"Early stop at step {step} "
@@ -1070,7 +1112,13 @@ async def should_stop_early(
             f"Early stop declined at step {step} "
             f"(confidence={confidence}, resource={resource}): {reason}"
         )
-    return stop
+    return EarlyStopDecision(
+        stop=stop,
+        confidence=confidence,
+        resource=resource,
+        reason=reason,
+        model_stop=stop,
+    )
 
 
 async def repair_until_valid(

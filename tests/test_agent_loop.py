@@ -16,6 +16,7 @@ from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
     Diagnosis,
+    EarlyStopDecision,
     Measurement,
     NO_LAUNCHER_BOTTLENECK,
     TechniqueChoice,
@@ -25,17 +26,23 @@ from src.config import config
 
 
 class DummyLogger:
+    def __init__(self):
+        self.messages = []
+
     def bind(self, **kwargs):
         return self
 
-    def info(self, *args, **kwargs):
-        pass
+    def _record(self, level, message):
+        self.messages.append((level, str(message)))
 
-    def warning(self, *args, **kwargs):
-        pass
+    def info(self, message, *args, **kwargs):
+        self._record("info", message)
 
-    def error(self, *args, **kwargs):
-        pass
+    def warning(self, message, *args, **kwargs):
+        self._record("warning", message)
+
+    def error(self, message, *args, **kwargs):
+        self._record("error", message)
 
 
 def measurement(route=Route.KERNEL):
@@ -73,10 +80,10 @@ def choice():
     )
 
 
-def validation(code, e2e, attempt=1):
+def validation(code, e2e, attempt=1, binary=None):
     return Validation(
         code=code,
-        binary_path=Path("/tmp/fake.bin"),
+        binary_path=binary or Path("/tmp/fake.bin"),
         e2e_ms=e2e,
         shape_bench={"s": e2e},
         attempt=attempt,
@@ -95,6 +102,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "void launch_gpu_implementation(float*, int);\n"
         )
         (self.folder / "init.cu").write_text("__global__ void k(){}\n")
+        (self.folder / "ncu_driver.cpp").write_text(
+            "// ncu driver\nvoid launch_gpu_implementation(float*, int);\n"
+        )
         self.agent = KernelAgent(
             agent_name="test",
             base_folder=self.folder,
@@ -204,6 +214,225 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
 
         # An eager clock would start at `started` and expire 50 ms sooner.
         self.assertGreaterEqual(observed["deadline"], started + 60.0 + 0.04)
+
+    def test_harness_is_frozen_and_hashed(self):
+        frozen_driver = self.folder / "harness" / "driver.cpp"
+        frozen_ncu = self.folder / "harness" / "ncu_driver.cpp"
+        self.assertEqual(self.agent.test_code_path, frozen_driver)
+        self.assertEqual(self.agent.ncu_driver_path, frozen_ncu)
+        self.assertEqual(
+            frozen_driver.read_text(encoding="utf-8"),
+            "void launch_gpu_implementation(float*, int);\n",
+        )
+        meta = json.loads(
+            (self.folder / "harness.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(meta["driver_sha256"], self.agent.driver_sha)
+        self.assertEqual(meta["ncu_driver_sha256"], self.agent.ncu_driver_sha)
+
+        # Editing the source changes neither the frozen copy nor what the
+        # agent compiles; the change is reported exactly once.
+        (self.folder / "driver.cpp").write_text("changed\n")
+        self.assertEqual(self.agent.test_code_path, frozen_driver)
+        self.assertIn("launch_gpu_implementation", self.agent.test_code)
+        self.agent._warn_if_harness_changed()
+        self.agent._warn_if_harness_changed()
+        warnings = [
+            message
+            for level, message in self.agent.agent_logger.messages
+            if level == "warning"
+        ]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("driver.cpp changed", warnings[0])
+
+    async def test_commit_confirmation_rejects_a_noisy_candidate(self):
+        await self._initialize()
+        incumbent = self.folder / "incumbent.bin"
+        incumbent.write_bytes(b"i")
+        candidate = self.folder / "candidate.bin"
+        candidate.write_bytes(b"c")
+        self.agent.current_binary = incumbent
+        self.agent.evaluator.measure_binary = AsyncMock(
+            side_effect=[1.00, 0.99, 1.00, 0.99, 1.00, 0.99]
+        )
+        self.agent.num_iterations = 1
+        with patch("src.agents.agent.config.COMMIT_CONFIRM_RUNS", 3), patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(
+                return_value=validation("candidate", 0.5, binary=candidate)
+            ),
+        ):
+            await self.agent.run()
+
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertFalse(candidate.exists())
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        measured = [
+            row
+            for row in rows
+            if row.get("step") == 1 and row.get("e2e_ms") is not None
+        ]
+        self.assertEqual(len(measured), 1)
+        self.assertAlmostEqual(measured[0]["e2e_ms"], 0.99)
+        self.assertIn("below the 1.05x gate", measured[0]["message"])
+        self.assertEqual(measured[0]["driver_sha"], self.agent.driver_sha)
+
+    async def test_commit_confirmation_accepts_a_real_gain(self):
+        await self._initialize()
+        incumbent = self.folder / "incumbent.bin"
+        incumbent.write_bytes(b"i")
+        candidate = self.folder / "candidate.bin"
+        candidate.write_bytes(b"c")
+        self.agent.current_binary = incumbent
+        self.agent.evaluator.measure_binary = AsyncMock(
+            side_effect=[1.0, 0.8] * 3
+        )
+        self.agent.num_iterations = 1
+        with patch("src.agents.agent.config.COMMIT_CONFIRM_RUNS", 3), patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(
+                return_value=validation("candidate", 0.81, binary=candidate)
+            ),
+        ):
+            await self.agent.run()
+
+        self.assertEqual(self.agent.version_count, 2)
+        self.assertEqual(self.agent.current_binary, candidate)
+        self.assertEqual(
+            [
+                call.args[0]
+                for call in self.agent.evaluator.measure_binary.await_args_list
+            ],
+            [incumbent, candidate] * 3,
+        )
+        version_row = json.loads(
+            (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertEqual(version_row["version"], 1)
+        self.assertAlmostEqual(version_row["e2e_ms"], 0.8)
+        self.assertEqual(version_row["gate"], self.agent.commit_gate)
+        self.assertEqual(version_row["driver_sha"], self.agent.driver_sha)
+        self.assertIn("confirmed over 3 paired runs", version_row["message"])
+
+    async def test_early_stop_decision_is_written_to_the_log(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        stop = AsyncMock(
+            return_value=EarlyStopDecision(
+                stop=False,
+                confidence="high",
+                resource="DRAM",
+                reason="saturated",
+            )
+        )
+        patches = self._loop_patches(
+            choose, [validation("c1", 0.5)], stop=stop
+        )
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 1
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        decisions = [row for row in rows if row.get("event") == "early_stop"]
+        self.assertEqual(len(decisions), 1)
+        self.assertFalse(decisions[0]["stop"])
+        self.assertEqual(decisions[0]["confidence"], "high")
+        self.assertEqual(decisions[0]["resource"], "DRAM")
+        self.assertEqual(decisions[0]["reason"], "saturated")
+        self.assertFalse(decisions[0]["deferred"])
+
+    async def test_medium_confidence_stop_is_deferred_once_per_version(self):
+        await self._initialize()
+        self.agent.num_iterations = 5
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        stop = AsyncMock(
+            return_value=EarlyStopDecision(
+                stop=True,
+                model_stop=True,
+                confidence="medium",
+                resource="compute",
+                reason="near ceiling",
+            )
+        )
+        patches = self._loop_patches(
+            choose,
+            [
+                validation("c1", 0.5),  # commit -> ask at step 1
+                validation("c2", 0.9),  # no commit
+                validation("c3", 0.9),  # no commit, ask again at step 3
+            ],
+            stop=stop,
+        )
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 1
+        ), patch(
+            "src.agents.agent.config.EARLY_STOP_DROUGHT", 1
+        ), patch(
+            "src.agents.agent.config.EARLY_STOP_MEDIUM_GRACE_STEPS", 2
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+
+        # Step 1's medium stop is deferred by 2 steps; step 3's is accepted.
+        self.assertEqual(self.agent.step_count, 3)
+        self.assertEqual(stop.await_count, 2)
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        decisions = [row for row in rows if row.get("event") == "early_stop"]
+        self.assertEqual(len(decisions), 2)
+        self.assertTrue(decisions[0]["deferred"])
+        self.assertFalse(decisions[0]["stop"])
+        self.assertTrue(decisions[0]["model_stop"])
+        self.assertFalse(decisions[1]["deferred"])
+        self.assertTrue(decisions[1]["stop"])
 
     async def test_vacuous_verification_is_flagged_not_hidden(self):
         """A driver that accepts an empty kernel must be reported loudly."""
@@ -493,6 +722,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("repair attempts", row["message"])
         self.assertEqual(self.agent.lessons[-1].count("generation failed"), 1)
         self.assertNotIn("never passed validation", self.agent.lessons[-1])
+        # C5: a failed generation is not a technique attempt and must not
+        # consume this version's slot for the strategy.
+        self.assertEqual(self.agent.technique_attempts, {})
+        self.assertEqual(self.agent.tried_on_version, set())
 
     async def test_diagnosis_fallback_is_marked_on_the_step_row(self):
         await self._initialize()

@@ -21,7 +21,7 @@
 > `mbarrier_pipeline_synchronization`→`async_pipeline_sync_reduction`、
 > `register_tiling_gemm`→`register_blocking`）；组合成员去重；修复
 > `gemm_softmax_fusion` 的跨 route 成员。当前为 24 个瓶颈（22 kernel + 2 launcher）、
-> 99 个唯一技术、155 条单技术引用、41 条组合引用。`sm_103a` / `sm_120` 的
+> 99 个唯一技术、155 条单技术引用、45 条组合引用。`sm_103a` / `sm_120` 的
 > 架构过滤已用静态单测验证（无对应硬件，未做真机运行）。本文第 6 节的
 > 102/147/30 是审计时的历史数字。
 

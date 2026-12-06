@@ -188,6 +188,23 @@ def _parse_sections(text: str) -> dict[str, str]:
     return sections
 
 
+def _validate_cheat_ids(
+    by_strategy: dict[str, list[str]], constraints: dict
+) -> None:
+    unknown = sorted(
+        {
+            constraint
+            for ids in by_strategy.values()
+            for constraint in ids
+            if constraint not in constraints
+        }
+    )
+    if unknown:
+        raise KnowledgeError(
+            f"cheat mappings reference unknown constraints: {unknown}"
+        )
+
+
 def _cheat_ids(value) -> list[str]:
     """Normalize ``"C2, C4, C9"`` or ``["C2", "C4"]`` to a list of ids."""
     parts = value.split(",") if isinstance(value, str) else value
@@ -198,6 +215,18 @@ def _target_arch(overview: str) -> str:
     """The Overview's ``Target architecture:`` line, or ""."""
     match = re.search(r"Target architecture:\s*(.+)", overview or "", re.I)
     return match.group(1).strip() if match else ""
+
+
+def _require_target_arch(source: str, sections: dict[str, str]) -> str:
+    """Every document must state its target; blank arch silently disables
+    the architecture filter, which would offer sm_90-only strategies to an
+    sm_86 card."""
+    target_arch = _target_arch(sections.get("Overview", ""))
+    if not target_arch:
+        raise KnowledgeError(
+            f"{source}: Overview is missing a 'Target architecture:' line"
+        )
+    return target_arch
 
 
 def _parse_sm(value: str) -> tuple[Optional[int], bool]:
@@ -451,7 +480,7 @@ class KnowledgeBase:
                     f"got {tuple(sections)}"
                 )
             _validate_code_example(path.name, sections)
-            target_arch = _target_arch(sections.get("Overview", ""))
+            target_arch = _require_target_arch(path.name, sections)
             name = path.stem
             include_code = _needs_code_example(name, sections, target_arch)
             generation = _generation_excerpt(sections, include_code)
@@ -478,6 +507,7 @@ class KnowledgeBase:
                     f"got {tuple(sections)}"
                 )
             _validate_code_example(path.name, sections)
+            target_arch = _require_target_arch(path.name, sections)
             match = re.search(
                 r"Members \(in application order\):\s*(.+)", text, re.I
             )
@@ -488,7 +518,6 @@ class KnowledgeBase:
             )
             if not members:
                 raise KnowledgeError(f"{path.name}: empty members list")
-            target_arch = _target_arch(sections.get("Overview", ""))
             name = path.stem
             include_code = _needs_code_example(name, sections, target_arch)
             generation = _generation_excerpt(sections, include_code)
@@ -543,6 +572,7 @@ class KnowledgeBase:
                 f"expected 19 strategy cheat mappings, got "
                 f"{len(self._cheat_by_strategy)}"
             )
+        _validate_cheat_ids(self._cheat_by_strategy, self._constraints)
 
     def _load_pitfalls(self):
         path = self.root / "code_pitfalls.json"
