@@ -677,3 +677,26 @@ compute/memory 双饱和；没有证据表明再走 1–2 步能找到过门槛�
   建议（同样加 poison + 尖峰用例，跑 level1 100 seeds + 两个作弊内核）记录在这里。
 - 风险：若 level1 后续被用于真实评测，未加固的 driver 仍可能接受抽样/欠写作弊；
   这是已知缺口，不是本轮可静默修改的范围。
+
+### 5.10 执行结果（2026-12-06）
+
+| 条目 | 提交 | 实现与验收证据 | 全量测试 |
+|---|---|---|---|
+| R2-1 | `67404a1` | 探针失败时 `verification_known=False`，V0 与提交行的 `verified` 为 `null`，不写 `UNVERIFIED.txt`；新增探针失败与提交传播两个用例 | 260 OK |
+| R2-2 | `45a2853` | `parse_field` 容忍 `-`/`*`/`1.`/`**`/反引号；名字无法匹配时 `fallback="unparsed answer"` 并写 `error_events.jsonl`（raw 截 500 字符） | 262 OK |
+| R2-3 | `380ec24` | 方向阶段 LLM 故障记 `LLM DIRECTION REQUEST ...`，step 行为 “no direction chosen”，不再出现 COMPILATION/repair；`NcuError` 等同样走方向文案 | 264 OK |
+| R2-4 | `a4dba1c` | 真空提交只保留一条 `e2e_ms` 行，`verified=false`，WARNING 并入该行 message；测试断言该 step 恰好一行 | 264 OK |
+| R2-5 | `b48f836` | `_StepLLMClock` 在首次 LLM 调用时起算，本 step 六处调用共享；`initialize()` 传 `now + 2×budget`；新增惰性时钟与初始化 deadline 用例 | 267 OK |
+| R2-6 | `d91d0ae` | 24 篇 upstream-reference 文档改为 “The current deployment targets sm_86”；加载期校验闭合 ` ```cuda ` 或以 `Upstream reference:` 开头；新增全量注入区无 http 用例；`scripts/validate_knowledge.py` 计数不变（99 策略 / 35 组合） | 269 OK |
+| R2-7 | 无代码 | 数据见 5.7；不加 `EARLY_STOP_MIN_SINCE_COMMIT` | — |
+| R2-8 | `43e3ee1` | `docs/open_issues.md` 增加“统计来源与硬件口径”；不按 10+ 篇的前提改策略文档 | — |
+| R2-9 | 无代码 | 事实与缺口记录在 5.9；`kernel-cuda-init` 未改动，等待用户批准 | — |
+
+偏差与说明：
+
+- R2-2 的 fallback 文本用固定标记 `unparsed answer`，而不复制模型原文；原文在
+  `error_events.jsonl` 的 `raw_error` 中保留（≤500 字符），避免把未解析内容再带进流程。
+- R2-5 的 `initialize()` deadline 从初始化开始时按墙钟计算（含修复前的编译/评测），
+  与 5.5 的“传 `2×budget`”一致；步内时钟才是惰性的。
+- R2-6 复核意见写“25 个文档”，实际是 24 个；未为凑数改动其他文档；`knowledge_base/gpu/`
+  下 H800/H100 硬件文档保持原样。
