@@ -944,6 +944,51 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # early-stop question and step 2)
         self.assertEqual(measure.await_count, 2)
 
+    async def test_generation_failure_does_not_consume_the_tried_slot(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        patches = self._loop_patches(
+            choose, [validation("c2", 0.99)]
+        )
+        generate = AsyncMock(
+            side_effect=[FeedbackError("no ```cuda block"), "candidate"]
+        )
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patches[5]:
+            await self.agent.run()
+        excluded = [
+            set(call.kwargs["exclude"]) for call in choose.await_args_list
+        ]
+        self.assertEqual(excluded[0], set())
+        self.assertNotIn("algorithmic_changes", excluded[1])
+
+    async def test_candidate_that_fails_validation_stays_tried(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        patches = self._loop_patches(
+            choose,
+            [RuntimeError("repair exhausted"), validation("c2", 0.99)],
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        excluded = [
+            set(call.kwargs["exclude"]) for call in choose.await_args_list
+        ]
+        self.assertIn("algorithmic_changes", excluded[1])
+
     async def test_stops_when_every_category_is_closed(self):
         """A saturated kernel ends the run instead of idling to the last step."""
         await self._initialize()

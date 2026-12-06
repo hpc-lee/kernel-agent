@@ -563,7 +563,6 @@ class KernelAgent:
 
             self.last_technique = choice.name
             self.last_bottleneck = diagnosis.bottleneck
-            self.tried_on_version.add(choice.name)
             self.diagnosed_on_version[diagnosis.bottleneck] = (
                 self.diagnosed_on_version.get(diagnosis.bottleneck, 0) + 1
             )
@@ -596,6 +595,11 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     deadline=deadline,
                 )
+                # Only a produced candidate counts as a try. A generation or
+                # LLM fault says nothing about the technique, so it must not
+                # consume this version's single slot for it. A candidate that
+                # then fails validation stays tried.
+                self.tried_on_version.add(choice.name)
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
                     evaluator=self.evaluator,
