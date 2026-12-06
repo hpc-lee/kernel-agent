@@ -1,10 +1,15 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.agent import COMMIT_SPEEDUP_THRESHOLD, KernelAgent
+from src.agents.agent import (
+    COMMIT_SPEEDUP_THRESHOLD,
+    KernelAgent,
+    _StepLLMClock,
+)
 from src.agents.errors import FeedbackError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
@@ -15,6 +20,7 @@ from src.agents.selection import (
     TechniqueChoice,
     Validation,
 )
+from src.config import config
 
 
 class DummyLogger:
@@ -129,6 +135,33 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(self.agent.initial_e2e, 1.5)
+
+    def test_step_llm_clock_starts_at_the_first_call(self):
+        with patch(
+            "src.agents.agent.time.monotonic",
+            side_effect=[100.0, 999.0],
+        ) as now:
+            clock = _StepLLMClock(30.0)
+            self.assertEqual(clock(), 130.0)
+            self.assertEqual(clock(), 130.0)
+        self.assertEqual(now.call_count, 1)
+
+    def test_step_llm_clock_without_a_budget_never_expires(self):
+        clock = _StepLLMClock(0)
+        self.assertIsNone(clock())
+        self.assertIsNone(clock())
+
+    async def test_initialize_gives_the_repair_loop_a_double_budget(self):
+        with patch.object(config, "STEP_LLM_BUDGET_S", 30.0), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 1.0)),
+        ) as repair:
+            before = time.monotonic()
+            await self.agent.initialize()
+            after = time.monotonic()
+        deadline = repair.await_args.kwargs["deadline"]
+        self.assertGreaterEqual(deadline, before + 60.0)
+        self.assertLessEqual(deadline, after + 60.0)
 
     async def test_vacuous_verification_is_flagged_not_hidden(self):
         """A driver that accepts an empty kernel must be reported loudly."""
