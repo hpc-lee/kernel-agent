@@ -729,10 +729,21 @@ async def llm_request_retry(
 # Structured response parsing
 # ---------------------------------------------------------------------------
 def parse_field(text: str, field: str) -> str | None:
-    """Parse a single-line ``<FIELD>: value`` field."""
+    """Parse a single-line ``<FIELD>: value`` field.
+
+    Models often decorate fields with a list bullet or markdown emphasis
+    (``- FIELD:``, ``**FIELD**:``, ``1. FIELD:``, backticks). Strip that
+    decoration at the parsing layer so a valid answer is not silently
+    treated as missing.
+    """
+    pattern = re.compile(
+        rf"^\s*(?:[-*+]\s+|\d+[.)]\s+)?\**\s*`?"
+        rf"{re.escape(field)}\**\s*`?\s*:\s*(?:\*\*\s*)?(.*)$"
+    )
     for line in (text or "").splitlines():
-        if line.strip().startswith(field + ":"):
-            return line.split(":", 1)[1].strip()
+        match = pattern.match(line)
+        if match:
+            return match.group(1).strip()
     return None
 
 

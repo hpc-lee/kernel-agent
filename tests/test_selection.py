@@ -433,8 +433,30 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(event["stage"], "diagnose_llm")
 
+    async def test_markdown_decorated_diagnosis_is_parsed(self):
+        chat = FakeChat(
+            [
+                "- **SELECTED_BOTTLENECK**: memory_bandwidth_saturated\n"
+                "**REASON**: DRAM bound"
+            ]
+        )
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
+        self.assertEqual(result.fallback, "")
+
     async def test_unknown_falls_back_to_first(self):
-        chat = FakeChat(["SELECTED_BOTTLENECK: not_a_category\nREASON: x"])
+        reply = "SELECTED_BOTTLENECK: not_a_category\nREASON: x"
+        chat = FakeChat([reply])
         result = await diagnose(
             kb=self.kb,
             chat=chat,
@@ -447,6 +469,13 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
         )
         self.assertEqual(result.bottleneck, "high_level_inefficiency")
+        self.assertEqual(result.fallback, "unparsed answer")
+        event = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(event["stage"], "diagnose_llm")
+        raw = (self.folder / event["raw_path"]).read_text(encoding="utf-8")
+        self.assertEqual(raw, reply)
 
     async def test_unknown_proposal_is_saved_then_falls_back(self):
         chat = FakeChat(
@@ -658,7 +687,8 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choice.kind, "combination")
 
     async def test_unknown_falls_back_to_first(self):
-        chat = FakeChat(["SELECTED_OPTIMIZATION: nope\nREASON: x"])
+        reply = "SELECTED_OPTIMIZATION: nope\nREASON: x"
+        chat = FakeChat([reply])
         choice = await choose_technique(
             kb=self.kb,
             chat=chat,
@@ -672,6 +702,13 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
         )
         self.assertEqual(choice.name, "algorithmic_changes")
+        self.assertEqual(choice.fallback, "unparsed answer")
+        event = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(event["stage"], "technique_llm")
+        raw = (self.folder / event["raw_path"]).read_text(encoding="utf-8")
+        self.assertEqual(raw, reply)
 
     async def test_excluded_entry_is_not_offered_or_accepted(self):
         """An entry tried on this code version is removed, not discouraged."""

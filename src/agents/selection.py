@@ -86,6 +86,7 @@ BOTTLENECK_SWITCH_LIMIT = 3
 # Identical consecutive error reports tolerated inside one repair loop.
 REPEAT_ERROR_LIMIT = 2
 EMPTY_RESPONSE_FALLBACK = "no LLM answer"
+UNPARSED_FALLBACK = "unparsed answer"
 VERIFICATION_WARNING = (
     "VERIFICATION WARNING: this driver reports 'passed' for a kernel that "
     "writes no output. Numerics cannot reject a wrong kernel on this "
@@ -111,6 +112,22 @@ def _require_answer(text: str, purpose: str) -> str:
         exc.kb_stop = "empty-response"
         raise exc
     return text
+
+
+def _log_unparsed(
+    folder: Path, *, step: int, stage: str, purpose: str, text: str
+) -> None:
+    """Record a non-empty LLM reply that carried no usable selection field."""
+    artifacts.log_error(
+        folder,
+        step=step,
+        attempt=None,
+        stage=stage,
+        error_kind="llm",
+        error_type=f"LLM {purpose} answer could not be parsed",
+        raw_error=(text or "")[:500],
+        report="the reply did not contain a usable selection field",
+    )
 
 
 @dataclass
@@ -686,8 +703,15 @@ async def diagnose(
             target_kernel=target_kernel,
         )
 
+    _log_unparsed(
+        folder,
+        step=step,
+        stage="diagnose_llm",
+        purpose="diagnosis",
+        text=text,
+    )
     logger.warning(
-        f"LLM bottleneck {selected!r} is not in the routed menu; "
+        f"LLM bottleneck {selected!r} is missing or not in the routed menu; "
         f"using {names[0]}"
     )
     return Diagnosis(
@@ -698,6 +722,7 @@ async def diagnose(
         evidence=measurement.evidence,
         ncu_summary=measurement.ncu_summary,
         target_kernel=target_kernel,
+        fallback=UNPARSED_FALLBACK,
     )
 
 
@@ -839,6 +864,15 @@ async def choose_technique(
             fallback=fallback,
         )
 
+    if not fallback:
+        _log_unparsed(
+            folder,
+            step=step,
+            stage="technique_llm",
+            purpose="technique",
+            text=text,
+        )
+        fallback = UNPARSED_FALLBACK
     logger.warning(
         f"LLM selected unknown or repeated technique {selected!r}; "
         "using deterministic fallback"

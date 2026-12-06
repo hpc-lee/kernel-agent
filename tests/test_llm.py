@@ -31,6 +31,22 @@ class ParseTests(unittest.TestCase):
         )
         self.assertIsNone(parse_field(text, "MISSING"))
 
+    def test_parse_field_tolerates_markdown_decoration(self):
+        expected = "memory_bandwidth_saturated"
+        for line in (
+            "- SELECTED_BOTTLENECK: memory_bandwidth_saturated",
+            "* SELECTED_BOTTLENECK: memory_bandwidth_saturated",
+            "1. SELECTED_BOTTLENECK: memory_bandwidth_saturated",
+            "**SELECTED_BOTTLENECK**: memory_bandwidth_saturated",
+            "**SELECTED_BOTTLENECK:** memory_bandwidth_saturated",
+            "`SELECTED_BOTTLENECK`: memory_bandwidth_saturated",
+            "  - **SELECTED_BOTTLENECK**: memory_bandwidth_saturated",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    parse_field(line, "SELECTED_BOTTLENECK"), expected
+                )
+
     def test_parse_block(self):
         text = (
             "REASON: first line\n"
