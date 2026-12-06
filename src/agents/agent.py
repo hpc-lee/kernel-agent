@@ -137,12 +137,12 @@ class KernelAgent:
         Path(validation.binary_path).unlink(missing_ok=True)
         self.init_code = validation.code
         if validation.code != original:
-            # Keep the repaired seed in this run's V0/current copy; never
-            # modify the benchmark's seed directory.  A later run starts from
-            # the original seed again.
+            # The erroneous seed is fixed for future runs too: replace the
+            # operator task's init.cu with the validated implementation.
+            self.init_code_path.write_text(validation.code, encoding="utf-8")
             self.agent_logger.info(
-                "Seed repaired; using the corrected version in this run "
-                f"(the source seed {self.init_code_path} is left untouched)"
+                f"Seed repaired; replaced {self.init_code_path} with the "
+                "corrected implementation"
             )
         artifacts.write_current(self.folder, validation.code)
         self.initial_e2e = validation.e2e_ms

@@ -290,10 +290,9 @@ GPU 服务每张卡一个 worker，各自固定 `CUDA_VISIBLE_DEVICES`，从同�
 
 ## 另记：初始化会回写种子目录
 
-**2026-12-06 已修**：`KernelAgent.initialize()` 不再把修复后的代码写回算子目录的
-`init.cu`，只在本轮输出目录的 `current` / `V0` 中使用修复版本。`kernel-cuda-init`
-中的初始实现保持不变；代价是后续运行若种子仍需修复，会重新执行一次修复流程。
+**2026-12-06 最终决策：回写**。`KernelAgent.initialize()` 在种子需要修复时，把修复后
+且通过验证的代码写回算子任务的 `init.cu`，替换原来的错误实现；本轮输出目录的
+`current` / `V0` 也使用同一份代码。这样后续运行不再从错误种子开始。
 
-原问题记录：`KernelAgent.initialize()` 在种子需要修复时，会把修复后的代码写回算子目录
-的 `init.cu`（`src/agents/agent.py`，提交 `a8ed8da` 中已存在）。一旦触发会改动
-`kernel-cuda-init` 中的初始实现。
+原问题记录：该回写行为在提交 `a8ed8da` 中已存在，曾担心会改动 `kernel-cuda-init`
+中的初始实现。当前确认这是期望行为：错误 seed 应被修复版本替换。

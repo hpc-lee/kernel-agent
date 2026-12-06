@@ -122,7 +122,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             (self.folder / "init.cu").read_text(encoding="utf-8"),
-            "__global__ void k(){}\n",
+            "repaired",
         )
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(self.agent.initial_e2e, 1.5)
