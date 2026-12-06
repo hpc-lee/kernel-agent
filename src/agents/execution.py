@@ -773,11 +773,35 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
     return prefix + text, True
 
 
+# Tokens that can only mean half precision.
 _NARROW_FLOAT = re.compile(
-    r"\b(__half2?|half2?|__nv_bfloat162?|bfloat162?"
+    r"\b(__half2?|__nv_bfloat162?"
     r"|__float2half\w*|__floats2half2\w*|__halves2half2"
     r"|__float2bfloat16\w*|__floats2bfloat162\w*)\b"
     r"|\.f16\.f16\.|\.bf16\.bf16\."
+)
+# ``half`` / ``half2`` are also ordinary identifiers (``for (int half = 0; ...``),
+# so the bare words count only in a type position: declaring a name or pointer
+# (``half h``, ``half* p``, ``half sA[..]``), a template argument
+# (``fragment<..., half, ...>``), or a cast (``static_cast<half>``, ``(half2*)``).
+_BARE_HALF_TYPE = re.compile(
+    r"(?<![\w.])(?:half2?|bfloat162?)(?:"
+    r"\s*\*+\s*(?:[A-Za-z_]\w*|[>)])"   # half* p   const half*>   (half2*)
+    r"|\s+(?:const\s+)?[A-Za-z_]\w*\s*(?:[=;,\[\)(]|$)"   # half h =   half sA[
+    r"|\s*(?=>)"                          # <half>   ..., half>
+    r"|\s*,\s*(?:wmma|nvcuda)\b"          # fragment<..., half, wmma::row_major>
+    r")"
+)
+_AFTER_VALUE_OR_OPERATOR = re.compile(r"(?:[=+\-*/%&|^!~?:\]\w]|return)\s*$")
+_TYPE_PREFIX = re.compile(
+    r"\b(?:const|static|volatile|__shared__|extern|typedef|unsigned)\s+$"
+    r"|__align__\s*\(\s*\d+\s*\)\s*$"
+)
+# A preceding type keyword means the word is being DECLARED as a variable
+# (``int half``, ``const float half = 0.5f``, ``int half2 = ...``), not used as a type.
+_DECLARED_AS_NAME = re.compile(
+    r"\b(?:int|unsigned|long|short|char|bool|float|double|auto|size_t"
+    r"|u?int\d+_t)\s+(?:const\s+)?$"
 )
 _HARNESS_DTYPE = re.compile(r"\b(?:torch|at)::(k(?:Float|Half|BFloat|Double)\w*)")
 
@@ -803,9 +827,24 @@ def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
     dtypes = set(_HARNESS_DTYPE.findall(driver_code or ""))
     if not dtypes or not dtypes <= {"kFloat32", "kFloat"}:
         return []
+    text = _strip_comments(code)
     found = []
-    for match in _NARROW_FLOAT.finditer(_strip_comments(code)):
+    for match in _NARROW_FLOAT.finditer(text):
         token = match.group(0).strip(".")
+        if token not in found:
+            found.append(token)
+    for match in _BARE_HALF_TYPE.finditer(text):
+        before = text[: match.start()]
+        if _DECLARED_AS_NAME.search(before):
+            continue
+        # ``x = half * half`` is a product, not ``half* half``: a type starts a
+        # statement or follows a qualifier, bracket or comma - never an operator
+        # or a value.
+        if _AFTER_VALUE_OR_OPERATOR.search(before) and not _TYPE_PREFIX.search(
+            before
+        ):
+            continue
+        token = re.match(r"\w+", match.group(0)).group(0)
         if token not in found:
             found.append(token)
     return found

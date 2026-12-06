@@ -364,6 +364,46 @@ class NarrowFloatTests(unittest.TestCase):
         code = "const int half_n = n / 2;\nfloat halfway = 0.5f * x;\n"
         self.assertEqual(narrow_float_tokens(code, self.FP32), [])
 
+    def test_variable_named_half_is_not_a_half_precision_type(self):
+        """Regression: 050 step 7 of run l1-30step-1206-v3 was rejected for this.
+
+        The candidate was a pure fp32 kernel whose K loop was split in two.
+        """
+        code = (
+            "for (int half = 0; half < 2; ++half) {\n"
+            "    const int kk = half * 8 + stage_k_sub;\n"
+            "}\n"
+        )
+        self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_other_uses_of_half_as_a_plain_identifier(self):
+        for code in (
+            "const int half = n >> 1;",
+            "int half, quarter;",
+            "x = a[half] + b[half + 1];",
+            "return half;",
+            "foo(half, n);",
+            "const float half = 0.5f;",
+            "int half2 = half * half;",
+            "if (half == 0) { }",
+            "sum += w[half];",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(narrow_float_tokens(code, self.FP32), [])
+
+    def test_half_used_as_a_type_is_still_flagged(self):
+        for code in (
+            "half h = __float2half(x);",
+            "__shared__ half sA[16][16];",
+            "half2 v = __floats2half2_rn(a, b);",
+            "const half* p = reinterpret_cast<const half*>(A);",
+            "wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a;",
+            "static_cast<half>(x)",
+            "half2* q = (half2*)buf;",
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(narrow_float_tokens(code, self.FP32))
+
     def test_contract_guidance_points_at_tf32_not_rescaling(self):
         from src.agents.errors import ContractError
         text = repair_guidance(classify_error(ContractError("x")), 1, "", "")
