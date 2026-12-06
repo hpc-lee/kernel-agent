@@ -31,8 +31,6 @@ __all__ = [
     "render_bottleneck_menu",
     "render_strategy_menu",
     "render_combination_menu",
-    "render_synergy",
-    "render_position_guidance",
     "render_strong_signatures",
     "extract_harness_contract",
     "build_early_stop_prompt",
@@ -263,86 +261,17 @@ def render_combination_menu(combinations, history=None) -> str:
     return "\n".join(lines)
 
 
-def _raw_value(raw: str) -> float:
-    try:
-        return float(str(raw).rstrip("x"))
-    except ValueError:
-        return 0.0
-
-
-def render_synergy(kb: KnowledgeBase, bottleneck: str) -> str:
-    rows = kb.synergy_for(bottleneck)
-    if not rows:
-        return ""
-    lines = [
-        "MEASURED (bottleneck x technique) PRIORS - advisory tie-breaker; "
-        "current code/NCU applicability takes precedence "
-        "(adjx > 1.00 beats the same-position baseline; EV = expected "
-        "excess gain per selection):"
-    ]
-    for row in rows:
-        tag = ""
-        if row.adjx_value >= 1.02:
-            tag = " [TRUE LEVER]"
-        elif row.adjx_value < 1.0 and _raw_value(row.raw) > 1.05:
-            tag = " [POSITION TRAP: raw gain looks better than adjusted]"
-        lines.append(
-            f"- {row.technique}: n={row.n}, commit={row.commit}, "
-            f"adjx={row.adjx}, log-share={row.log_share}, EV={row.ev}{tag}"
-        )
-    return "\n".join(lines)
-
-
-def render_position_guidance(kb: KnowledgeBase) -> str:
-    rows = kb.position_rows()
-    if not rows:
-        return ""
-    levers = sorted(
-        (row for row in rows if row.adjx_value >= 1.02),
-        key=lambda row: row.adjx_value,
-        reverse=True,
-    )[:8]
-    traps = sorted(
-        (
-            row
-            for row in rows
-            if row.adjx_value < 1.0 and _raw_value(row.raw) > 1.05
-        ),
-        key=lambda row: row.adjx_value,
-    )[:6]
-    lines = [
-        "POSITION GUIDANCE (advisory tie-breaker): the same technique can "
-        "gain or lose depending on when it is applied. Current code/NCU "
-        "applicability takes precedence; then prefer true levers "
-        "(adjx >= 1.02) and treat raw-gain/negative-adjx pairs as position "
-        "traps."
-    ]
-    if levers:
-        lines.append(
-            "True levers: "
-            + "; ".join(
-                f"{row.bottleneck} x {row.technique} (adjx {row.adjx}, EV {row.ev})"
-                for row in levers
-            )
-        )
-    if traps:
-        lines.append(
-            "Position traps (raw gain > 1.05x but adjx < 1.00; do NOT pick "
-            "them early): "
-            + "; ".join(
-                f"{row.bottleneck} x {row.technique} (raw {row.raw}, adjx {row.adjx})"
-                for row in traps
-            )
-        )
-    return "\n".join(lines)
-
-
 def render_strong_signatures(kb: KnowledgeBase) -> str:
     """Compact deterministic/high-confidence NCU signatures only."""
     rules = kb.bind_rules()
     if not rules:
         return ""
-    lines = ["STRONG SIGNATURES (check before the category menu):"]
+    lines = [
+        "STRONG SIGNATURES (check before the category menu):",
+        "  source: H800/sm_90a mixed-precision runs; only the 99%-recall "
+        "rule is treated as deterministic. Re-verify thresholds on the "
+        "current GPU.",
+    ]
     for rule in rules:
         recall_text = (rule.recall or "").strip()
         label = "deterministic" if recall_text.startswith("99") else "candidate"
@@ -994,7 +923,6 @@ def build_technique_prompt(
     failures). Left as None, every entry mounted under the bottleneck is shown.
     """
     info = kb.bottleneck(bottleneck)
-    is_kernel = info.route == Route.KERNEL
     if techniques is None:
         techniques = [
             t for t in kb.techniques_for(bottleneck)
@@ -1033,14 +961,6 @@ def build_technique_prompt(
         _section(
             "TARGET GPU",
             f"```\n{gpu_info}\n```" if gpu_info else "",
-        ),
-        _section(
-            "MEASURED SYNERGY",
-            render_synergy(kb, bottleneck) if is_kernel else "",
-        ),
-        _section(
-            "POSITION GUIDANCE",
-            render_position_guidance(kb) if is_kernel else "",
         ),
         _section(
             "PREVIOUS STRATEGY",
@@ -1088,7 +1008,7 @@ def build_technique_prompt(
             "the code has changed materially since.\n"
             "3. Never pick an entry that already failed twice on this "
             "operator unless nothing else fits.\n"
-            "4. Lower measured risk, then a true lever over a position trap.\n"
+            "4. Lower measured risk.\n"
             "5. Otherwise prefer a single technique over a combination.\n\n"
             "If no listed entry is ideal, select the closest existing entry. "
             "You may also propose a new strategy in PROPOSED_STRATEGY with "

@@ -264,7 +264,8 @@ class PromptBoundaryTests(unittest.TestCase):
             evidence=EVIDENCE,
         )
         names = self.names(prompt)
-        self.assertIn("MEASURED SYNERGY", names)
+        self.assertNotIn("MEASURED SYNERGY", names)
+        self.assertNotIn("POSITION GUIDANCE", names)
         self.assertIn("AVAILABLE OPTIMIZATIONS", names)
         self.assertIn("COMBINED OPTIMIZATIONS", names)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
