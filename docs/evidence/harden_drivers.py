@@ -118,7 +118,7 @@ def patch_driver(path: Path) -> list[str]:
 
     if OLD_MAIN not in text:
         raise ValueError("standard main block not found")
-    scales = "1e-9f" if name.startswith("090_") else "1e5f, 1e-9f"
+    scales = "1e-9f" if name.startswith(("090_", "098_")) else "1e5f, 1e-9f"
     text = text.replace(OLD_MAIN, NEW_MAIN.replace("__SCALES__", scales), 1)
 
     path.write_text(text, encoding="utf-8")

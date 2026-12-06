@@ -12,6 +12,9 @@
 |---|---|
 | `empty_kernel_100_drivers.jsonl` | 空 kernel 对 100 个 driver 的判定（问题 1） |
 | `scaled_driver_prototype.py` | 给 driver 副本加两个量级用例的原型（问题 2） |
+| `harden_drivers.py` | 正式迁移：尺度感知比较 + 缩放用例 + seed 修复 |
+| `scale_all_random.py` | 第二遍：把 `input()` 之外的权重/偏置也纳入缩放 |
+| `check_seeds.py` | 100 个种子对硬化 driver 的回归 |
 | `scaled_inputs_100_seeds.jsonl` | 100 个种子在原型 driver 上的结果（问题 2） |
 | `timing_spread_100_seeds.jsonl` | 100 个种子各 8 次计时（问题 3） |
 
@@ -130,8 +133,9 @@ seeds: 100 pass, 0 fail, 0 error, 0 missing / 100
 - 031_ELU / 027_SELU 的 seed 改为 `expm1f(x)`；037 的 seed 修成写满全部输出。
 - 生成 prompt 对所有策略加入“必须对 dtype 完整值域正确、不得依据测试输入推断值域”的约束；
   fp32/fp64 候选出现窄浮点类型时在编译前拒绝（`narrow_float_tokens`）。
-- 局限：缩放只作用于 `input()` 产生的张量；38 个 driver 另行生成的权重/偏置尚未缩放。
-  函数级值域假设（`expf` 溢出、`x*x` 溢出等）仍依赖缩放用例暴露。
+- 第二遍 `scale_all_random.py` 已把 `input()` 之外的 `torch::randn` / `torch::rand` 张量
+  （权重、偏置、mask 等）也纳入缩放。
+- 局限：函数级值域假设（`expf` 溢出、`x*x` 溢出等）仍依赖缩放用例暴露。
 
 ### 方案原型：给每个 driver 增加大、小量级两个用例
 
@@ -185,7 +189,7 @@ seeds: 100 pass, 0 fail, 0 error, 0 missing / 100
 1. 改动已写进 `kernel-cuda-init` 的 driver；缩放用例失败**计入** `passed/total`，算候选不合格。
 2. 031_ELU、027_SELU 的 seed 已改为 `expm1f(x)`。
 3. 090_cumprod 跳过 `1e5` 用例，只跑 `1e-9`。
-4. `input()` 之外的权重/偏置**尚未**缩放；卷积类目前只测输入量级，这是剩余局限。
+4. `input()` 之外的权重/偏置已通过 `scale_all_random.py` 纳入缩放。
 
 ---
 
