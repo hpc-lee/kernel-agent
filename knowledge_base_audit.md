@@ -571,3 +571,31 @@ shared_memory_tiled_swizzle
 本轮中该检查之外的机制表现：001 第 3 步选中 `tensor_core_utilization` 时直接生成了 TF32 三次
 MMA 拆分（半精度标记 0），提交的 V2 与 V5 在 1e-9 至 1e5 全量级相对误差约 2e-5；三个算子
 均无重复的（版本, 策略）选择；早停对 089 判停、对 001 与 050 判继续。
+
+### 9.6 `tensor_core_utilization` 的先验与本机 fp32 任务上的实测（仅记录，未改统计）
+
+`technique_synergy.md` 把 `compute_throughput_saturated × tensor_core_utilization` 列为最强的
+真杠杆（adjx 2.079、commit 39%），选型 prompt 据此标注 `[TRUE LEVER]`。该统计来自 H800
+（sm_90a）上 level1-3 的 fp16/fp32 混合任务。
+
+四轮运行（A40 / sm_86，fp32 任务，容差 1e-2）里张量核相关策略共 9 次跑到计时：
+
+| 轮次 | 算子 | 步 | 策略 | 相对当前版本 | 提交 |
+|---|---|---|---|---|---|
+| 1 | 001 | 5 | tensor_core_utilization | 0.59x | 否 |
+| 1 | 001 | 7 | ampere_3xtf32_gemm | 0.53x | 否 |
+| 1 | 001 | 10 | mma_sync_instructions | 0.94x | 否 |
+| 1 | 001 | 12 | tensor_core_precision_tuning | 0.91x | 否 |
+| 2 | 001 | 3 | tensor_core_utilization | 1.71x | 是，但为 FP16 拆分，已证伪（§9.4） |
+| 3 | 001 | 3 | tensor_core_utilization | 1.11x | 是，TF32 拆分，值域实测通过 |
+| 3 | 050 | 6 | tensor_core_utilization | 1.00x | 否 |
+| 4 | 001 | 2 | tensor_core_utilization | 0.72x | 否 |
+| 4 | 050 | 3 | tensor_core_utilization | 0.10x | 否 |
+
+- 合法方案只提交了 1 次（第三轮 1.11x）。那一轮它替换的 fp32 版本偏慢（2.36 ms）；在 fp32
+  版本为 1.0–1.2 ms 的其它轮次，同类方案为 0.59x–0.94x。
+- 解释：fp32 任务上张量核必须走 3xTF32（三倍 MMA 数），在 A40 上约能做到 2.1 ms 量级，
+  能否提交取决于被替换的 fp32 kernel 有多快。050（Cin=3 的卷积）形状不适合，两次均未提交。
+- 样本只有 9 次、2 个算子，不足以修改公司统计；这里只说明该先验在"A40 + fp32"下的观察范围
+  比 H800 混合精度统计弱得多。若要让选型在 fp32 任务上少走这条路，需要按精度/架构分层的统计，
+  目前知识库没有。
