@@ -1104,10 +1104,14 @@ def build_generation_prompt(
         ),
         _section(
             "EXAMPLE WARNING",
-            "Any code example inside the technique document is a WHOLE-KERNEL "
-            "illustration for context only — adapt only the technique's idea "
-            "to this file; do not copy example scaffolding (entry functions, "
-            "harness setup) into the file.",
+            (
+                "Any code example inside the technique document is a "
+                "WHOLE-KERNEL illustration for context only — adapt only the "
+                "technique's idea to this file; do not copy example "
+                "scaffolding (entry functions, harness setup) into the file."
+                if "## Code Example" in generation_excerpt
+                else ""
+            ),
         ),
         _section(
             "PARAMETERIZE FOR THIS OPERATOR",

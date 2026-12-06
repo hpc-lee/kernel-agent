@@ -52,13 +52,44 @@ COMBINATION_SECTIONS = (
     "Code Example",
     "References",
 )
-GENERATION_STARTS = {
-    "principle",
-    "implementation notes",
-    "code example",
-    "skeleton code",
-    "how they fit together",
-}
+GENERATION_SECTIONS = (
+    "Principle",
+    "Implementation Notes",
+    "Code Example",
+    "Caveats",
+    "Runtime Pitfalls",
+)
+# Code examples are few-shot help for APIs an LLM is likely to hallucinate.
+# Common patterns (vectorization, tiling, unrolling, occupancy) are left out.
+_COMPLEX_CODE_TOKENS = (
+    "cp.async",
+    "cp_async",
+    "mbarrier",
+    "cuda::pipeline",
+    "cuda::memcpy_async",
+    "cuda::barrier",
+    "wgmma",
+    "tcgen05",
+    "tmem",
+    "tma_",
+    "tma.",
+    "tma::",
+    "tma load",
+    "tma store",
+    "tma descriptor",
+    "cp.async.bulk.tensor",
+    "tensormap",
+    "cutensormapencode",
+    "cluster",
+    "setmaxnreg",
+    "mma.sync",
+    "wmma",
+    "tf32",
+    "inline ptx",
+    "asm(",
+    "asm volatile",
+    "cudagraph",
+)
 
 
 class KnowledgeError(ValueError):
@@ -93,6 +124,7 @@ class StrategyDoc:
     sections: dict[str, str]
     generation_excerpt: str
     target_arch: str = ""
+    include_code_example: bool = True
 
 
 @dataclass(frozen=True)
@@ -102,6 +134,7 @@ class CombinationDoc:
     members: tuple[str, ...]
     generation_excerpt: str
     target_arch: str = ""
+    include_code_example: bool = True
 
 
 @dataclass(frozen=True)
@@ -192,31 +225,38 @@ def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
     return True
 
 
-def _generation_excerpt(text: str) -> str:
+def _generation_excerpt(
+    sections: dict[str, str], include_code_example: bool = True
+) -> str:
     """Generation sections, ending before ``References``.
 
     References are provenance for humans; they are not implementation
-    guidance and are kept out of the model prompt.
+    guidance and are kept out of the model prompt. Code Example is included
+    only when the document uses an API that benefits from a few-shot example.
     """
-    lines = text.splitlines()
-    start = None
-    for i, line in enumerate(lines):
-        match = re.match(r"^##\s+(.+?)\s*$", line)
-        if match and match.group(1).strip().lower() in GENERATION_STARTS:
-            start = i
-            break
-    if start is None:
+    parts = []
+    for name in GENERATION_SECTIONS:
+        if name == "Code Example" and not include_code_example:
+            continue
+        body = (sections.get(name) or "").strip()
+        if body:
+            parts.append(f"## {name}\n{body}")
+    if not parts:
         raise KnowledgeError("document has no generation section")
-    end = len(lines)
-    for i in range(start + 1, len(lines)):
-        match = re.match(r"^##\s+(.+?)\s*$", lines[i])
-        if match and match.group(1).strip().lower() == "references":
-            end = i
-            break
-    excerpt = "\n".join(lines[start:end]).strip()
-    if not excerpt:
-        raise KnowledgeError("document has no generation section")
-    return excerpt
+    return "\n\n".join(parts)
+
+
+def _needs_code_example(sections: dict[str, str], target_arch: str) -> bool:
+    """Whether a Code Example is worth injecting for this document.
+
+    Hopper/Blackwell techniques (sm_90+) and code that uses an explicit
+    low-level API get the example; common patterns do not.
+    """
+    number, _ = _parse_sm(target_arch)
+    if number is not None and number >= 90:
+        return True
+    code = (sections.get("Code Example") or "").lower()
+    return any(token in code for token in _COMPLEX_CODE_TOKENS)
 
 
 class KnowledgeBase:
@@ -309,13 +349,16 @@ class KnowledgeBase:
                     f"{path.name}: expected sections {STRATEGY_SECTIONS}, "
                     f"got {tuple(sections)}"
                 )
-            generation = _generation_excerpt(text)
+            target_arch = _target_arch(sections.get("Overview", ""))
+            include_code = _needs_code_example(sections, target_arch)
+            generation = _generation_excerpt(sections, include_code)
             name = path.stem
             docs[name] = StrategyDoc(
                 name=name,
                 sections=sections,
                 generation_excerpt=generation,
-                target_arch=_target_arch(sections.get("Overview", "")),
+                target_arch=target_arch,
+                include_code_example=include_code,
             )
         self._strategy_docs = docs
 
@@ -342,14 +385,17 @@ class KnowledgeBase:
             )
             if not members:
                 raise KnowledgeError(f"{path.name}: empty members list")
-            generation = _generation_excerpt(text)
+            target_arch = _target_arch(sections.get("Overview", ""))
+            include_code = _needs_code_example(sections, target_arch)
+            generation = _generation_excerpt(sections, include_code)
             name = path.stem
             combinations[name] = CombinationDoc(
                 name=name,
                 sections=sections,
                 members=members,
                 generation_excerpt=generation,
-                target_arch=_target_arch(sections.get("Overview", "")),
+                target_arch=target_arch,
+                include_code_example=include_code,
             )
         self._combinations = combinations
         self._combination_lookup = {

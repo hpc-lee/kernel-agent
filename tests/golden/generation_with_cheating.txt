@@ -18,9 +18,6 @@ OPTIMIZATION STRATEGY: algorithmic_changes
 
 Apply the algorithmic change.
 
-EXAMPLE WARNING:
-Any code example inside the technique document is a WHOLE-KERNEL illustration for context only — adapt only the technique's idea to this file; do not copy example scaffolding (entry functions, harness setup) into the file.
-
 PARAMETERIZE FOR THIS OPERATOR:
 Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
 

@@ -48,6 +48,17 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(combo.sections["References"])
         self.assertNotIn("## References", combo.generation_excerpt)
 
+    def test_common_strategy_omits_code_example_from_prompt(self):
+        doc = self.kb.strategy_doc("vectorized_memory_access")
+        self.assertFalse(doc.include_code_example)
+        self.assertTrue(doc.sections["Code Example"])
+        self.assertNotIn("## Code Example", doc.generation_excerpt)
+
+    def test_complex_strategy_keeps_code_example_from_prompt(self):
+        doc = self.kb.strategy_doc("tma_async_copy")
+        self.assertTrue(doc.include_code_example)
+        self.assertIn("## Code Example", doc.generation_excerpt)
+
     def test_routes_and_diagnosis(self):
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.KERNEL)), 17)

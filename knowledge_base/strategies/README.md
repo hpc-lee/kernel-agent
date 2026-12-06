@@ -7,8 +7,11 @@ The strategy selection menu uses each document's Overview and Applicable
 Scenarios. When a strategy is picked, generation receives Principle,
 Implementation Notes, Code Example, Caveats, and Runtime Pitfalls. The
 `## References` section is kept for human provenance and is NOT injected into
-the prompt. If the file is missing, the short description from the knowledge
-base is used as fallback.
+the prompt. `## Code Example` is injected only for low-level APIs the model is
+likely to hallucinate (sm_90+ techniques, or code using cp.async / mbarrier /
+wgmma / tcgen05 / TMA / cluster / TF32 / inline PTX); common patterns
+(vectorization, tiling, unrolling, occupancy) omit it. If the file is missing,
+the short description from the knowledge base is used as fallback.
 
 Total: 102 strategy documents, matching the 102 techniques
 in the company 19-bottleneck set. A technique shared by several bottlenecks appears
