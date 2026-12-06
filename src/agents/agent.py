@@ -591,12 +591,17 @@ class KernelAgent:
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
                 self.last_commit_step = self.step_count
-                # A new version is a new kernel: earlier failures and lessons
-                # were about a different code base.
+                # A new version is a new kernel: the experiments run on the
+                # old code, and the lessons drawn from them, no longer apply.
                 self.tried_on_version.clear()
                 self.diagnosed_on_version.clear()
-                self.technique_fails.clear()
                 self.lessons.clear()
+                # technique_fails is deliberately NOT cleared here. A technique
+                # is tried at most once per version, so its second failure can
+                # only come after a commit; resetting the count on commit caps
+                # it at 1 and makes TECHNIQUE_FAILURE_LIMIT unreachable. The
+                # streak ends only when that technique itself yields a valid
+                # candidate (see above).
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,

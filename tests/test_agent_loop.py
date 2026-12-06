@@ -392,10 +392,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             await self.agent.run()
         self.assertNotIn("algorithmic_changes", self.agent.technique_fails)
 
-    async def test_commit_clears_failure_and_lesson_state(self):
+    async def test_commit_clears_per_version_state_but_keeps_failure_streaks(self):
+        """A commit starts a new code version, not a new operator.
+
+        Experiments (tried_on_version) and lessons belong to the old code and
+        are dropped. A technique's validation-failure streak belongs to the
+        operator: another technique committing says nothing about whether this
+        one can produce a valid kernel here.
+        """
         await self._initialize()
         self.agent.num_iterations = 1
-        self.agent.technique_fails["stale"] = 2
+        self.agent.technique_fails["stream_compaction"] = 1
+        self.agent.tried_on_version.add("stream_compaction")
         self.agent.lessons.append("stale lesson")
         choose = AsyncMock(
             return_value=TechniqueChoice(
@@ -405,8 +413,94 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         patches = self._loop_patches(choose, [validation("c", 0.50)])
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             await self.agent.run()
-        self.assertEqual(self.agent.technique_fails, {})
+        self.assertEqual(self.agent.version_count, 2)
+        self.assertEqual(self.agent.tried_on_version, set())
         self.assertEqual(self.agent.lessons, [])
+        self.assertEqual(self.agent.technique_fails, {"stream_compaction": 1})
+
+    async def test_technique_failing_on_two_versions_is_blacklisted(self):
+        """The blacklist must be reachable through the real loop.
+
+        A technique is tried at most once per code version, so its second
+        failure can only happen after a commit. Regression: the commit used to
+        reset every failure count, capping it at 1 and leaving
+        TECHNIQUE_FAILURE_LIMIT unreachable; a technique then failed
+        validation on every version for the whole run.
+        """
+        from src.agents import selection
+
+        bad = "algorithmic_changes"
+        await self._initialize()
+        self.agent.num_iterations = 8
+        offered = []
+        e2e = [1.0]
+
+        async def choose(**kwargs):
+            techniques, _ = selection.menu_entries(
+                self.kb,
+                "high_level_inefficiency",
+                "sm_86",
+                exclude=set(kwargs["exclude"]),
+                history=kwargs["history"],
+            )
+            names = [t.name for t in techniques]
+            offered.append(bad in names)
+            pick = bad if bad in names else names[0]
+            return TechniqueChoice(pick, "single", "", "g")
+
+        async def repair(**kwargs):
+            if kwargs["technique"] == bad:
+                raise RuntimeError("FAIL N=2048 offset=0 maxdiff=3.1")
+            e2e[0] *= 0.5  # every other technique commits a new version
+            return validation(f"code-{self.agent.step_count}", e2e[0])
+
+        patches = self._loop_patches(AsyncMock(side_effect=choose), [])
+        with patches[0], patches[1], patches[2], patches[3], patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(side_effect=repair),
+        ), patches[5]:
+            await self.agent.run()
+
+        # steps: bad fails (1), other commits (2), bad fails again (3), then
+        # bad is never offered again although five more versions follow.
+        self.assertEqual(self.agent.technique_attempts[bad], 2)
+        self.assertEqual(
+            self.agent.technique_fails[bad], selection.TECHNIQUE_FAILURE_LIMIT
+        )
+        self.assertEqual(offered[:3], [True, False, True])
+        self.assertFalse(any(offered[3:]), offered)
+        self.assertGreaterEqual(self.agent.version_count, 6)
+
+    async def test_valid_candidate_after_a_failure_resets_the_streak(self):
+        """One failure then a valid candidate must not count toward the limit."""
+        from src.agents import selection
+
+        bad = "algorithmic_changes"
+        await self._initialize()
+        self.agent.num_iterations = 3
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice(bad, "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+                TechniqueChoice(bad, "single", "", "g"),
+            ]
+        )
+        validations = [
+            RuntimeError("FAIL N=2048 offset=0 maxdiff=3.1"),  # bad: fails
+            validation("c2", 0.50),                             # commit
+            validation("c3", 0.499),                            # bad: valid, slow
+        ]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertNotIn(bad, self.agent.technique_fails)
+        techniques, _ = selection.menu_entries(
+            self.kb,
+            "high_level_inefficiency",
+            "sm_86",
+            history=self.agent._technique_history(),
+        )
+        self.assertIn(bad, [t.name for t in techniques])
 
     async def test_measurement_is_reused_while_code_is_unchanged(self):
         await self._initialize()
