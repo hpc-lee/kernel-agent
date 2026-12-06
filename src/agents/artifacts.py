@@ -52,7 +52,7 @@ def log_step(
     message: str,
     retry=None,
     retry_max=None,
-    verified: bool = True,
+    verified: bool | None = True,
 ) -> None:
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -65,7 +65,8 @@ def log_step(
             "technique": technique,
             "success": success,
             "e2e_ms": e2e_ms,
-            # Only a measured row has a verification verdict.
+            # Only a measured row has a verification verdict; null there
+            # means the vacuity probe did not run or failed (unknown).
             "verified": verified if e2e_ms is not None else None,
             "message": message,
         },
@@ -163,7 +164,7 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
-    verified: bool = True,
+    verified: bool | None = True,
 ) -> None:
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -191,7 +192,7 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
-    verified: bool = True,
+    verified: bool | None = True,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)

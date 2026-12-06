@@ -210,7 +210,56 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         await self._initialize()
         self.assertFalse(self.agent.vacuous)
+        self.assertFalse(self.agent.verification_known)
         self.assertEqual(self.agent.version_count, 1)
+        # A failed probe means "unknown", not "verified".
+        v0 = json.loads(
+            (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertIsNone(v0["verified"])
+        self.assertFalse((self.folder / "UNVERIFIED.txt").exists())
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        step0 = [row for row in rows if row["step"] == 0 and row["e2e_ms"] is not None]
+        self.assertTrue(step0)
+        self.assertIsNone(step0[-1]["verified"])
+
+    async def test_unknown_verification_propagates_to_commits(self):
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            side_effect=RuntimeError("probe unavailable")
+        )
+        await self._initialize()
+        self.agent.num_iterations = 1
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+        version_row = json.loads(
+            (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertEqual(version_row["version"], 1)
+        self.assertIsNone(version_row["verified"])
 
     async def test_run_commits_improvements(self):
         await self._initialize()

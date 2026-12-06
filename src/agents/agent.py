@@ -101,6 +101,9 @@ class KernelAgent:
         self.next_drought_ask = None
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
+        # False until the vacuity probe succeeds. A failed probe means the
+        # verification strength is unknown, not that the driver is sound.
+        self.verification_known = False
 
     # ------------------------------------------------------------------
     async def initialize(self):
@@ -161,7 +164,7 @@ class KernelAgent:
             version=0,
             code=validation.code,
             e2e_ms=validation.e2e_ms,
-            verified=not self.vacuous,
+            verified=self._verified(),
             message="initialization succeeded (seed)",
         )
         self.version_count = 1
@@ -172,7 +175,7 @@ class KernelAgent:
             technique=None,
             success=True,
             e2e_ms=validation.e2e_ms,
-            verified=not self.vacuous,
+            verified=self._verified(),
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
@@ -186,11 +189,13 @@ class KernelAgent:
                 self.folder
             )
         except Exception as exc:
+            self.verification_known = False
             self.agent_logger.warning(
                 f"Vacuity probe could not run ({exc}); verification strength "
                 "is unknown for this operator."
             )
             return
+        self.verification_known = True
         if not self.vacuous:
             return
         message = (
@@ -215,6 +220,12 @@ class KernelAgent:
             e2e_ms=None,
             message=message,
         )
+
+    def _verified(self) -> bool | None:
+        """True/False when the probe ran, None when verification is unknown."""
+        if not self.verification_known:
+            return None
+        return not self.vacuous
 
     def _verification_warning(self) -> str:
         """Warning prepended to model evidence on a vacuous operator."""
@@ -717,7 +728,7 @@ class KernelAgent:
                     version=self.version_count,
                     code=validation.code,
                     e2e_ms=validation.e2e_ms,
-                    verified=not self.vacuous,
+                    verified=self._verified(),
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     message=(
@@ -753,7 +764,7 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
-                    verified=not self.vacuous,
+                    verified=self._verified(),
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -800,7 +811,7 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
-                    verified=not self.vacuous,
+                    verified=self._verified(),
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "
