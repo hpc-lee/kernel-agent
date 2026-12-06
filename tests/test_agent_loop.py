@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from src.agents.agent import KernelAgent
+from src.agents.errors import FeedbackError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
     Diagnosis,
@@ -281,6 +282,70 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 1)
         self.assertFalse((self.folder / "V1").exists())
 
+    async def test_generation_failure_is_not_logged_as_exhausted_repairs(self):
+        """A missing code block is not ten failed repairs.
+
+        Regression: every generate/repair failure wrote "repair attempts
+        exhausted (10)", even when generation never produced a candidate or the
+        loop stopped after three identical errors.
+        """
+        await self._initialize()
+        self.agent.num_iterations = 1
+        patches = self._loop_patches(
+            AsyncMock(return_value=TechniqueChoice("algorithmic_changes", "single", "", "g")),
+            [],
+        )
+        generate = AsyncMock(side_effect=FeedbackError("no ```cuda block"))
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patches[5]:
+            await self.agent.run()
+        row = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ][-1]
+        self.assertEqual(row["step"], 1)
+        self.assertIn("generation failed before any candidate was validated", row["message"])
+        self.assertNotIn("exhausted", row["message"])
+        self.assertNotIn("repair attempts", row["message"])
+        self.assertEqual(self.agent.lessons[-1].count("generation failed"), 1)
+        self.assertNotIn("never passed validation", self.agent.lessons[-1])
+
+    async def test_failed_step_logs_the_real_stop_reason_and_repair_count(self):
+        """Through the real repair loop: three identical errors, two repairs."""
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.evaluator = FakeEvaluator(fail_times=99, same_error=True)
+        self.agent.chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
+        patches = self._loop_patches(
+            AsyncMock(return_value=TechniqueChoice("algorithmic_changes", "single", "", "g")),
+            [],
+        )
+        with patches[0], patches[1], patches[2], patches[3], patch(
+            "src.agents.selection.lint_cu", new=AsyncMock()
+        ), patches[5]:
+            await self.agent.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if json.loads(line)["step"] == 1
+        ]
+        final = rows[-1]
+        self.assertEqual(self.agent.evaluator.calls, 3)
+        self.assertEqual(len(self.agent.chat.calls), 2)
+        self.assertIn("after 3 attempts", final["message"])
+        self.assertIn("same error", final["message"])
+        self.assertNotIn("exhausted", final["message"])
+        # retry counts repairs and never exceeds the budget
+        self.assertEqual((final["retry"], final["retry_max"]), (2, 10))
+        self.assertEqual([r["retry"] for r in rows[:-1]], [0, 1, 2])
+
     async def test_repair_failure_continues_to_next_step(self):
         await self._initialize()
         self.agent.num_iterations = 2
@@ -443,8 +508,30 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             await self.agent.run()
         history = self.agent._diagnosis_history()
-        self.assertIn("never passed validation", history)
+        self.assertIn("no valid candidate was produced", history)
         self.assertNotIn("faster", history)
+
+    async def test_no_commit_row_shows_the_speedup_against_the_gate(self):
+        """1.049x and 1.051x both round to 1.05x; the row must not be ambiguous."""
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice("algorithmic_changes", "single", "", "g")
+        )
+        # incumbent 1.0 -> 1/0.9535 = 1.0488x: under the gate, prints "1.05x" at 2 dp
+        patches = self._loop_patches(choose, [validation("c", 0.9535)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 1)
+        row = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ][-1]
+        self.assertIn("no commit", row["message"])
+        self.assertIn("speedup 1.049x", row["message"])
+        self.assertIn("< 1.05x gate", row["message"])
 
     async def test_valid_candidate_clears_failure_streak_without_commit(self):
         await self._initialize()

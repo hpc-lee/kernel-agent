@@ -63,6 +63,7 @@ __all__ = [
     "commit_rule_text",
     "bare_launcher",
     "menu_entries",
+    "repair_stop_text",
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
@@ -237,6 +238,40 @@ def bare_launcher(code: str) -> bool:
         "dynamic_cast",
     }
     return not (calls - allowed)
+
+
+_REPAIR_STOP_TEXT = {
+    "budget": "the repair budget was used up",
+    "repeated-error": "it kept failing with the same error",
+    "llm-error": "the repair request itself failed",
+    "parse-error": "the repair reply contained no code block",
+}
+
+
+def tag_repair_stop(exc: BaseException, attempts: int, reason: str) -> None:
+    """Record on the exception why the repair loop stopped, for the log."""
+    exc.kb_attempts = attempts
+    exc.kb_stop = reason
+
+
+def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
+    """One clause describing how a generate/repair failure ended.
+
+    The repair loop can stop for four different reasons, not only when the
+    budget runs out, so the log must not claim exhaustion unconditionally.
+    """
+    if phase == "generate":
+        return "generation failed before any candidate was validated"
+    attempts = getattr(exc, "kb_attempts", None)
+    label = _REPAIR_STOP_TEXT.get(getattr(exc, "kb_stop", ""))
+    if label is None:
+        # Not raised by the repair loop's own stop paths (for example a write
+        # error before the first validation): do not invent a reason.
+        return "no valid candidate was produced"
+    if attempts is None:
+        return f"no valid candidate ({label})"
+    plural = "attempt" if attempts == 1 else "attempts"
+    return f"no valid candidate after {attempts} {plural} ({label})"
 
 
 def _clean_kernel_token(name: str) -> str:
@@ -979,12 +1014,14 @@ async def repair_until_valid(
                 retry_max=max(0, max_attempts - 1),
             )
             if attempt >= max_attempts:
+                tag_repair_stop(exc, attempt, "budget")
                 raise
             if repeats >= REPEAT_ERROR_LIMIT:
                 logger.warning(
                     f"Step {step}: the same error repeated {repeats + 1} "
                     "times; abandoning this candidate."
                 )
+                tag_repair_stop(exc, attempt, "repeated-error")
                 raise
             logger.warning(
                 f"Step {step}: validation failed ({error_type}); "
@@ -1023,6 +1060,7 @@ async def repair_until_valid(
                     report=extract_error_report(repair_exc),
                     code=code,
                 )
+                tag_repair_stop(repair_exc, attempt, "llm-error")
                 raise
             try:
                 code = parse_code_fence(text)
@@ -1038,6 +1076,8 @@ async def repair_until_valid(
                     report=str(parse_exc),
                     code=code,
                 )
-                raise FeedbackError(str(parse_exc)) from parse_exc
+                error = FeedbackError(str(parse_exc))
+                tag_repair_stop(error, attempt, "parse-error")
+                raise error from parse_exc
     raise RuntimeError("unreachable")
 

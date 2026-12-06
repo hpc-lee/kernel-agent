@@ -1053,7 +1053,7 @@ def commit_rule_text() -> str:
     threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
     return (
         f"The harness benchmarks the whole launch_gpu_implementation() call "
-        f"and commits this candidate only if it is at least {threshold:g}x "
+        f"and commits this candidate only if it is more than {threshold:g}x "
         f"FASTER than the current version. A change that is neutral or slower "
         f"is discarded. Spend the change where it can produce a measurable "
         f"win on the timed call (including the launcher path when the timed "

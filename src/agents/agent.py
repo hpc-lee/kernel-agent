@@ -129,8 +129,8 @@ class KernelAgent:
                 message=f"step 0: initialization failed: {report}",
             )
             raise RuntimeError(
-                "Initial kernel could not be made correct after "
-                f"{selection.MAX_REPAIR_CALLS} repair attempts. "
+                "Initial kernel could not be made correct: "
+                f"{selection.repair_stop_text(exc)}. "
                 f"Last error: {report}"
             ) from exc
 
@@ -553,14 +553,14 @@ class KernelAgent:
                     self.technique_fails[choice.name] = (
                         self.technique_fails.get(choice.name, 0) + 1
                     )
+                stop_text = selection.repair_stop_text(exc, step_phase)
                 self.lessons.append(
-                    f"step {self.step_count} {choice.name}: never passed "
-                    f"validation ({report[:200]})"
+                    f"step {self.step_count} {choice.name}: "
+                    f"{stop_text} ({report[:200]})"
                 )
                 self.agent_logger.error(
-                    f"Step {self.step_count} applying '{choice.name}' failed "
-                    f"after {selection.MAX_REPAIR_CALLS} repair attempts: "
-                    f"{report}"
+                    f"Step {self.step_count} applying '{choice.name}' failed: "
+                    f"{stop_text}. {report}"
                 )
                 artifacts.log_step(
                     self.folder,
@@ -570,9 +570,16 @@ class KernelAgent:
                     success=False,
                     e2e_ms=None,
                     message=(
-                        f"step {self.step_count}, repair attempts exhausted "
-                        f"({selection.MAX_REPAIR_CALLS}): {report}"
+                        f"step {self.step_count}: {stop_text}: {report}"
                     ),
+                    # ``retry`` counts repairs, like every other row: n
+                    # validations means n - 1 repairs.
+                    retry=(
+                        max(0, exc.kb_attempts - 1)
+                        if getattr(exc, "kb_attempts", None)
+                        else None
+                    ),
+                    retry_max=selection.MAX_REPAIR_CALLS,
                 )
                 continue
 
@@ -667,7 +674,8 @@ class KernelAgent:
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({validation.e2e_ms:.6f} vs {current_e2e:.6f} ms e2e, "
-                    f"{speedup:.2f}x); keeping current code."
+                    f"{speedup:.3f}x < {COMMIT_SPEEDUP_THRESHOLD:g}x); "
+                    "keeping current code."
                 )
                 artifacts.log_step(
                     self.folder,
@@ -678,7 +686,8 @@ class KernelAgent:
                     e2e_ms=validation.e2e_ms,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
-                        f"speedup {speedup:.2f}x "
+                        f"speedup {speedup:.3f}x "
+                        f"< {COMMIT_SPEEDUP_THRESHOLD:g}x gate "
                         f"({seed_speedup:.2f}x vs seed)"
                     ),
                     retry=validation.attempt - 1,

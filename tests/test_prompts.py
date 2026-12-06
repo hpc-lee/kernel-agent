@@ -402,6 +402,25 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("COMMIT RULE", self.names(prompt))
         self.assertIn("1.05x FASTER", prompt.text)
 
+    def test_commit_rule_text_matches_the_gate_the_agent_applies(self):
+        """The prompt must state the configured gate with the operator in code.
+
+        agent.run() commits on ``speedup > threshold``; "at least" would
+        promise a commit at exactly the threshold.
+        """
+        from unittest.mock import patch
+
+        from src.agents.prompts import commit_rule_text
+        from src.config import config
+
+        text = commit_rule_text()
+        self.assertIn(
+            f"more than {config.COMMIT_SPEEDUP_THRESHOLD:g}x FASTER", text
+        )
+        self.assertNotIn("at least", text)
+        with patch.object(config, "COMMIT_SPEEDUP_THRESHOLD", 1.1):
+            self.assertIn("more than 1.1x FASTER", commit_rule_text())
+
     def test_generation_modification_scope(self):
         kernel_prompt = build_generation_prompt(
             self.kb,

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from src.agents.errors import CompileError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
+    repair_stop_text,
     Diagnosis,
     Measurement,
     NO_LAUNCHER_BOTTLENECK,
@@ -997,6 +998,53 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         # first failure + two identical repeats, then the loop gives up
         self.assertEqual(evaluator.calls, 3)
         self.assertEqual(len(chat.calls), 2)
+
+    async def _fail_until_stop(self, evaluator, chat=None):
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            with self.assertRaises(Exception) as ctx:
+                await repair_until_valid(
+                    evaluator=evaluator,
+                    chat=chat or FakeChat(["```cuda\nfixed;\n```"] * 10),
+                    kb=self.kb,
+                    driver_path=Path("driver.cpp"),
+                    gpu_sm="sm_86",
+                    code="broken",
+                    driver_code="driver",
+                    gpu_info="gpu",
+                    folder=self.folder,
+                    step=1,
+                    bottleneck="b",
+                    technique="t",
+                    logger=DummyLogger(),
+                )
+        return ctx.exception
+
+    async def test_budget_exhaustion_is_tagged_with_the_attempt_count(self):
+        exc = await self._fail_until_stop(FakeEvaluator(fail_times=11, same_error=False))
+        self.assertEqual(exc.kb_stop, "budget")
+        self.assertEqual(exc.kb_attempts, 11)
+        self.assertIn("11 attempts", repair_stop_text(exc))
+        self.assertIn("repair budget was used up", repair_stop_text(exc))
+
+    async def test_repeated_error_is_tagged_as_such(self):
+        exc = await self._fail_until_stop(FakeEvaluator(fail_times=11, same_error=True))
+        self.assertEqual(exc.kb_stop, "repeated-error")
+        self.assertEqual(exc.kb_attempts, 3)
+        self.assertIn("3 attempts", repair_stop_text(exc))
+        self.assertIn("same error", repair_stop_text(exc))
+
+    async def test_repair_reply_without_a_code_block_is_tagged(self):
+        exc = await self._fail_until_stop(
+            FakeEvaluator(fail_times=1), chat=FakeChat(["no code block here"])
+        )
+        self.assertEqual(exc.kb_stop, "parse-error")
+        self.assertIn("no code block", repair_stop_text(exc))
+
+    def test_generation_phase_text_does_not_claim_repairs(self):
+        text = repair_stop_text(Exception("boom"), phase="generate")
+        self.assertIn("generation failed", text)
+        self.assertNotIn("attempt", text)
+        self.assertNotIn("budget", text)
 
     async def test_exhausts_budget(self):
         chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])
