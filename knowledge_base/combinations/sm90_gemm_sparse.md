@@ -21,18 +21,19 @@ This combines 2:4 structured sparsity with the Hopper warp-specialized TMA pipel
 __shared__ alignas(128) half sA[STAGES][BLK_M][BLK_K/2];   // 2:4 compressed A
 __shared__ alignas(128) u8   sE[STAGES][BLK_M][BLK_K/8];   // 4-bit metadata chunks
 __shared__ alignas(128) half sB[STAGES][BLK_N][BLK_K];
-mbarrier bar[STAGES];
+mbarrier bar[STAGES];    // data ready
+mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
 
 // ---------------- PRODUCER (elected lane) --------------------------------------
 void producer_loop() {
   int pipe = 0;
   for (int k = 0; k < K_TILES; ++k) {
+    mbarrier_wait(empty[pipe], phase(pipe));                   // stage free
     mbarrier_arrive_expect_tx(bar[pipe], 1, txA + txE + txB);
     tma_a.copy_async(sA[pipe], gSparse + k*BLK_K, bar[pipe]);   // [tma_async_copy]
     tma_e.copy_async(sE[pipe], gE     + k*BLK_K, bar[pipe]);    // metadata stream
     tma_b.copy_async(sB[pipe], gB     + k*BLK_K, bar[pipe]);
     pipe = (pipe + 1) % STAGES;
-    mbarrier_try_wait(bar[pipe], phase(pipe));
   }
 }
 
@@ -52,7 +53,7 @@ void consumer_loop() {
     }
     warpgroup_commit_batch();
     warpgroup_wait(1);                     // release stage with 1 batch in flight
-    mbarrier_arrive(bar[st]);
+    mbarrier_arrive(empty[st]);          // release the stage to the producer
     phase(st)++;
   }
 }

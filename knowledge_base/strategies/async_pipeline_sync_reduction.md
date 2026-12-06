@@ -28,16 +28,16 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 ## Implementation Notes
 
 1. Confirm the target architecture is sm_80+ for hardware mbarrier support (cuda::pipeline works from CC 7.0 with the software-emulated memcpy_async path)
-2. Use `cuda::pipeline` (from `<cuda/pipeline>`) or the low-level `__mbarrier_t` API:
+2. Use `cuda::pipeline` (from `<cuda/pipeline>`) or a barrier primitive:
    - High level: `cuda::pipeline` provides producer/consumer abstractions; recommended
-   - Low level: `__mbarrier_init` / `__mbarrier_arrive` / `__mbarrier_test_wait`, etc. (header `<cuda_awbarrier_primitives.h>`, see Programming Guide §10.26.8)
+   - Low level: `cuda::barrier` (from `<cuda/barrier>`) or inline PTX `mbarrier.init/arrive/try_wait`; the old `__mbarrier_*` awbarrier API is deprecated
 3. Pipeline mode:
    - Producer threads call `pipeline.producer_acquire()` to get a stage, copy the data, then call `pipeline.producer_commit()`
    - Consumer threads call `pipeline.consumer_wait()` to wait for the data to be ready, then `pipeline.consumer_release()` when done
 4. Mbarrier mode:
-   - Initialize: `__mbarrier_init(&bar, expected_count)`
-   - Producer: `__mbarrier_arrive(&bar)` marks completion
-   - Consumer: obtain a token via `__mbarrier_arrive_and_drop(&bar)`, then spin on `__mbarrier_test_wait(&bar, token)`
+   - Initialize: `mbarrier.init` with the expected arrival count
+   - Producer: `mbarrier.arrive` (or `arrive.expect_tx` when a TMA copy supplies the bytes)
+   - Consumer: `mbarrier.try_wait.parity` on the phase the stage belongs to
 5. Combine with `cp.async`: the async copies' completion is tracked by the mbarrier/pipeline
 6. Use a multi-stage pipeline (2-4 stages) to balance latency hiding against resource usage
 7. Note that per-thread waits (e.g., `__pipeline_wait_prior`) do not make other threads' shared memory writes visible; a block-level barrier or an mbarrier-protected stage hand-off is still needed for cross-thread visibility
@@ -47,104 +47,43 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 ## Code Example
 
 ```cuda
-#include <cuda_pipeline.h>
+#include <cuda/pipeline>
+#include <cooperative_groups.h>
+namespace cg = cooperative_groups;
 
-// Scenario: cp.async multi-stage pipeline using the low-level memcpy_async API
-// in place of __syncthreads() spin barriers
-// Original: two __syncthreads() per k-tile (one after the load, one after the compute)
-// Optimized: each thread waits only until the copy groups it needs have completed;
-// one block-wide barrier per tile (instead of two) makes the tile visible to all threads
+// Producer warp copies tile t into stage t % STAGES; consumer threads wait
+// only for the stage they are about to read, not for the whole block.
+constexpr int STAGES    = 4;
+constexpr int TILE      = 1024;
+constexpr int PRODUCERS = 32;
 
-#define STAGES 4
-#define TM 16
-#define TN 16
-#define TK 16
+__global__ void pipelined_sum(const float* __restrict__ in,
+                              float* __restrict__ out, int num_tiles) {
+    __shared__ float smem[STAGES][TILE];
+    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
 
-__global__ void pipelined_gemm(float* C, const float* A, const float* B,
-                                int M, int N, int K) {
-    extern __shared__ float smem[];
+    auto block = cg::this_thread_block();
+    auto pipe  = cuda::make_pipeline(block, &state, size_t(PRODUCERS));
 
-    // Multi-stage pipeline (several tiles of shared memory hold the stages)
-    // Initialize the memcpy_async pipeline state
-    __pipeline_memcpy_async_init();
-
-    // Prefetch the first STAGES tiles
-    #pragma unroll
-    for (int s = 0; s < STAGES; s++) {
-        size_t sA_off = (s * 2) * TM * TK;
-        size_t sB_off = (s * 2 + 1) * TK * TN;
-        __pipeline_memcpy_async(smem + sA_off, A + s * TK * M,
-                                sizeof(float) * TM * TK);
-        __pipeline_memcpy_async(smem + sB_off, B + s * TK * N,
-                                sizeof(float) * TK * TN);
-        __pipeline_commit();
-    }
-
-    // Main loop: overlap loads with compute
-    float acc = 0.0f;
-    for (int k = 0; k < K / TK; k++) {
-        // Issue the asynchronous load of the next tile
-        if (k + STAGES < K / TK) {
-            int next = (k + STAGES) % STAGES;
-            size_t sA_off = (next * 2) * TM * TK;
-            size_t sB_off = (next * 2 + 1) * TK * TN;
-            __pipeline_memcpy_async(smem + sA_off, A + (k + STAGES) * TK * M,
-                                    sizeof(float) * TM * TK);
-            __pipeline_memcpy_async(smem + sB_off, B + (k + STAGES) * TK * N,
-                                    sizeof(float) * TK * TN);
-            __pipeline_commit();
+    if (threadIdx.x < PRODUCERS) {
+        auto producers = cg::tiled_partition<PRODUCERS>(block);
+        for (int t = 0; t < num_tiles; ++t) {
+            pipe.producer_acquire();          // stage is free
+            cuda::memcpy_async(producers, smem[t % STAGES], in + t * TILE,
+                               sizeof(float) * TILE, pipe);
+            pipe.producer_commit();           // arrive on the stage barrier
         }
-
-        // Wait until this thread's copies for the current tile are complete
-        // (blocks only when the data is not ready yet, instead of a full-block spin)
-        __pipeline_wait_prior(STAGES - 1);
-        // Copies issued by the other threads must also be complete before the
-        // block reads the tile: one __syncthreads() per tile instead of two
-        __syncthreads();
-
-        // Compute the current tile (data is ready)
-        int cur = k % STAGES;
-        float* sA = smem + (cur * 2) * TM * TK;
-        float* sB = smem + (cur * 2 + 1) * TK * TN;
-        for (int i = 0; i < TK; i++) {
-            acc += sA[threadIdx.y * TK + i] * sB[i * TN + threadIdx.x];
+    } else {
+        float total = 0.0f;
+        for (int t = 0; t < num_tiles; ++t) {
+            pipe.consumer_wait();             // this stage is ready
+            const float* s = smem[t % STAGES];
+            for (int i = threadIdx.x - PRODUCERS; i < TILE;
+                 i += blockDim.x - PRODUCERS)
+                total += s[i];
+            pipe.consumer_release();          // hand the stage back
         }
-
-        // The stage is recycled implicitly once STAGES-1 newer groups are in flight;
-        // with cuda::pipeline the equivalent is consumer_release()
-    }
-}
-
-// Low-level mbarrier usage example (sm_80+)
-#include <cuda_awbarrier_primitives.h>
-
-__device__ bool is_producer(int tid) { return tid < 32; }
-__device__ void do_work() {}
-__device__ void consume_data() {}
-
-__device__ void mbarrier_example(__mbarrier_t* bar) {
-    // Initialize once at the start of the kernel (expected arrivals = block size)
-    if (threadIdx.x == 0) {
-        __mbarrier_init(bar, blockDim.x);
-    }
-    __syncthreads();
-
-    // Producer threads: do the work, then arrive
-    if (is_producer(threadIdx.x)) {
-        do_work();
-        __mbarrier_arrive(bar);
-    }
-
-    // Every waiting thread must obtain a token by arriving. arrive_and_drop
-    // also decrements the expected count of the next phase (fine for one-shot use).
-    __mbarrier_token_t token = __mbarrier_arrive_and_drop(bar);
-
-    // Consumers spin until the current phase completes (all arrivals counted)
-    if (!is_producer(threadIdx.x)) {
-        while (!__mbarrier_test_wait(bar, token)) {
-            // optionally do useful work while spinning
-        }
-        consume_data();  // data is ready
+        out[threadIdx.x - PRODUCERS] = total;
     }
 }
 ```

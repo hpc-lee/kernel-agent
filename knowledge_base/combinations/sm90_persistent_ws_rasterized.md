@@ -16,6 +16,7 @@
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // Persistent, warp-specialized, cluster-rasterized GEMM (sm_90a).
 // Reference: a persistent warp-specialized GEMM with a rasterized tile scheduler.
 

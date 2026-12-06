@@ -353,3 +353,93 @@ Fable 原文要求「先出方案与影响面，不要直接改」；用户 2026
 新增语料级测试 `test_code_examples_are_native_cuda`：任何策略/组合的 Code Example
 （去掉注释后）出现 vendor token 即失败。全量单测 **257 项通过**，`validate_knowledge.py`
 计数不变（策略 99、组合 30）。
+
+### 4.7 知识库审计遗留问题的处理（2026-12-06）
+
+按用户要求处理 `knowledge_base_audit.md` 中仍未关闭的问题，提交 `dd43ae4`：
+
+1. **注入文本中的 vendor 名称**：65 篇策略的 `Source anchor` 行从
+   Principle 移到 References；所有注入区（Principle / Implementation Notes /
+   Code Example / Caveats / Runtime Pitfalls / Applicable Scenarios）已无
+   CUTLASS/CuTe/cuBLAS/cuDNN/cuSPARSE/cuFFT/Thrust/CUB 字样。深层 GEMM 组合里
+   的 CUTLASS 类名、头文件路径和 API 名改为通用 CUDA 描述，出处保留在 References。
+   新增 `test_generation_excerpts_are_vendor_free`；`test_code_examples_are_native_cuda`
+   改为连注释一起检查（注释里的 vendor 名同样会诱导模型）。
+2. **组合挂载与自身瓶颈不一致**：`two_stage_reduction` 从
+   `high_level_inefficiency` 移除（两级归约不解决“无效工作”）；
+   `contiguous_tensor_reduction` / `splitk_reduction` / `streamk_load_balanced`
+   的 Overview 扩写，覆盖实际挂载的内存带宽、LSU、atomic contention 等瓶颈。
+3. **空组合**：新增 5 个配方并挂载——
+   `instruction_footprint_trim`（instruction_cache_bound）、
+   `spill_free_kernel`（local_memory_spill）、
+   `fence_light_sync`（memory_fence_bound）、
+   `latency_chain_break`（dependency_latency_bound）、
+   `dead_work_elimination`（high_level_inefficiency）。24 个瓶颈现在都至少有一个组合。
+4. **重复描述**：26 条跨瓶颈重复的 technique 描述改为按瓶颈定制；JSON 中已无完全
+   相同的 description。
+5. **近似重复策略**：`kernel_fusion` / `mbarrier_pipeline_synchronization` /
+   `register_tiling_gemm` 已在前一阶段合并删除，测试
+   `test_near_duplicate_strategies_are_merged` 固化该状态。
+6. **warp_specialization 架构覆盖**：Overview 改为 “Hopper and Blackwell”；
+   架构过滤本就按 sm_90 通用族把该策略带到 sm_103a/sm_120。
+7. **计数与验证**：组合 35 篇、挂载 45 处；`validate_knowledge.py` 通过，
+   全量单测 **258 项通过**。
+
+### 4.8 Code Example 编译与静态验证（2026-12-06）
+
+用户要求处理完审计问题后验证 Code Example 是否正确。新增
+`docs/evidence/verify_code_examples.py`：把每篇 Code Example 作为独立 CUDA TU
+（补齐 `cuda_runtime.h`/`cuda.h`/`cuda_fp16.h`/`cuda/pipeline`/`cooperative_groups`
+等公共头文件），用本地 nvcc 11.8、`-arch=sm_86` 编译；结果写入
+`docs/evidence/code_examples_verified.jsonl`。分类：
+
+- `compiled`：语法/API 编译通过；
+- `fragment`：含 `...`/pseudocode/概念标记，按设计不完整；
+- `arch_skipped`：目标 sm_90+，本地 sm_86 工具链无法编译；
+- `snippet`：仅缺驱动/内核上下文，不是代码本身的语法错误；
+- `compile_error`：真实编译错误。
+
+最终 134 篇的结果：**73 compiled / 30 fragment / 27 arch_skipped / 4 snippet /
+0 real compile error**。另手动验证了 4 篇被保守跳过的文档：
+`adaptive_block_sizing`、`shared_memory_blocking`、`cooperative_groups` 在 sm_86
+通过；`dynamic_parallelism` 需要 `-rdc=true`（CDP 的独立编译）。
+
+第一轮 14 个编译错误中，9 个是真实问题，已修：
+
+- `atomic_optimization`：warp 聚合的 `__shfl_sync` 改为全 warp 参与、按 peer mask
+  累加；histogram 的 `int*`/`float*` 类型不一致修正。
+- `l2_cache_persistence`：`cudaStreamSetAttribute` 需要 `cudaStreamAttrValue`
+  联合体，不能直接传 `cudaAccessPolicyWindow*`。
+- `unified_memory_optimization`：`cudaMemAdvise`/`cudaMemPrefetchAsync` 改回
+  CUDA 11 的 `int device` / `cudaCpuDeviceId` 形式，兼容性更好。
+- `warp_level_synchronization`：补 `cooperative_groups/reduce.h`；`reduce_block`
+  改为 `__device__` 且 `__shared__` 放进函数内。
+- `workload_balancing`：动态任务池改为自包含 kernel（`g_next_block` + 每 block
+  取一次任务）。
+- `workload_restructuring`：AoS/SoA kernel 补 `dt` 参数；循环顺序示例包进
+  `__device__` 函数。
+- `shared_memory_optimization`：before/after 大小改成两个合法 kernel
+  （before 用 128 KB 动态 smem，after 用 8 KB 静态 half tile）。
+- `register_blocking`：原示例只加载 A、不加载 B；补上 A/B 两个共享 tile 的
+  协作加载和 K 尾部保护。
+- `multiple_accumulators`：补四路累加的尾部循环，并修正 `i` 的作用域。
+
+另有 2 篇（`algorithmic_register_reduction`、`ampere_3xtf32_gemm`）本身是
+伪代码/片段，已显式标注 `Pseudocode`。
+
+静态审查还修正了本地无法编译的 sm_90+ 高风险示例：
+
+- TMA PTX 改为 `cp.async.bulk.tensor.2d.shared::cluster.global.tile.
+  mbarrier::complete_tx::bytes`；mbarrier 的 init/expect_tx/wait 统一用 32 位
+  shared 地址；TMA descriptor 的 dims/box 顺序与 rank-1 stride 更正。
+- `tcgen05.alloc` 的目标地址改为 shared 地址；cluster 启动改用
+  `cudaLaunchKernelExC` 并逐字段设置 `clusterDim`。
+- DSMEM 示例补全为 `cg::cluster_group::map_shared_rank` + `cluster.sync()`；
+  TF32 WMMA 使用 `wmma::precision::tf32` 并显式 `__float_to_tf32`。
+- warp scan 的 `lane_id()` 修正；warp vote 保持全 lane 收敛；async pipeline
+  和 async-sync-elimination 改用 `cuda::pipeline`；多播 mask 按 2x2 cluster
+  的行/列 rank 修正；GEMM 伪代码的满/空 barrier 分离。
+
+**限制**：本轮是编译 + 静态审查，没有把所有示例搬到 GPU 上跑数值对比；
+`fragment`/`arch_skipped` 的示例仍需后续逐篇补全或用 sm_90+ 机器做运行验证。
+`round1-4ops` 仍在共享队列中运行，尚未出最终报告。

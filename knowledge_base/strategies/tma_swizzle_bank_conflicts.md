@@ -63,13 +63,15 @@ CUtensorMap make_swizzled_map(void* gmem, uint64_t rows, uint64_t cols) {
     cuuint64_t gstride[1] = {cols * sizeof(float)};  // bytes, dimension 1
     cuuint32_t box[2]     = {32, 8};                 // 32 floats = 128 B
     cuuint32_t estride[2] = {1, 1};
-    cuTensorMapEncodeTiled(
+    CUresult r = cuTensorMapEncodeTiled(
         &map, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2, gmem, gdim, gstride,
         box, estride,
         CU_TENSOR_MAP_INTERLEAVE_NONE,
         CU_TENSOR_MAP_SWIZZLE_128B,                  // the hardware swizzle mode
         CU_TENSOR_MAP_L2_PROMOTION_NONE,
         CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    // check r == CUDA_SUCCESS before launching
+    (void)r;
     return map;
 }
 
@@ -97,7 +99,7 @@ __device__ __forceinline__ void mbarrier_wait(uint64_t* bar, uint32_t phase) {
 __device__ __forceinline__ void tma_load_2d(void* smem, const void* map,
                                             int x, int y, uint64_t* bar) {
     asm volatile(
-        "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes "
+        "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
         "[%0], [%1, {%2, %3}], [%4];"
         :: "r"(smem_addr(smem)), "l"(map), "r"(x), "r"(y),
            "r"(smem_addr(bar))

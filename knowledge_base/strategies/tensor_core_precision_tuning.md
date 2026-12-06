@@ -76,35 +76,36 @@ Key features:
 using namespace nvcuda;
 
 __device__ void tf32_warp_gemm(float* sA, float* sB, float* sC) {
-    // TF32 shape: m16n16k8 (K is 8 because each element is twice the width of FP16)
-    wmma::fragment<wmma::matrix_a, 16, 16, 8, float, wmma::row_major> a_frag;
-    wmma::fragment<wmma::matrix_b, 16, 16, 8, float, wmma::col_major> b_frag;
+    // TF32 shape: m16n16k8. The fragment element type is precision::tf32,
+    // not float; each loaded value must be rounded with __float_to_tf32.
+    wmma::fragment<wmma::matrix_a, 16, 16, 8, wmma::precision::tf32, wmma::row_major> a_frag;
+    wmma::fragment<wmma::matrix_b, 16, 16, 8, wmma::precision::tf32, wmma::col_major> b_frag;
     wmma::fragment<wmma::accumulator, 16, 16, 8, float> c_frag;
 
     wmma::fill_fragment(c_frag, 0.0f);
     wmma::load_matrix_sync(a_frag, sA, 16);
     wmma::load_matrix_sync(b_frag, sB, 16);
+    for (int i = 0; i < a_frag.num_elements; ++i)
+        a_frag.x[i] = wmma::__float_to_tf32(a_frag.x[i]);
+    for (int i = 0; i < b_frag.num_elements; ++i)
+        b_frag.x[i] = wmma::__float_to_tf32(b_frag.x[i]);
     wmma::mma_sync(c_frag, a_frag, b_frag, c_frag);
     wmma::store_matrix_sync(sC, c_frag, 16, wmma::mem_row_major);
 }
 
-// Example 2: BF16 + FP32 accumulation (mixed precision)
+// Example 2: BF16 inputs with FP32 accumulation (mixed precision)
 #include <cuda_bf16.h>
 
-__device__ __nv_bfloat162 bf16_fma_vec(
-    __nv_bfloat162 a,
-    __nv_bfloat162 b,
-    float c
-) {
-    // BF16 inputs multiplied, FP32 accumulate, result converted back to BF16
-    return __float2bfloat162_rn(__bfloat1622float(a) * __bfloat1622float(b) + c);
+__device__ __nv_bfloat16 bf16_fma(__nv_bfloat16 a, __nv_bfloat16 b, float c) {
+    // Multiply in FP32, accumulate in FP32, round the result back to BF16.
+    return __float2bfloat16_rn(__bfloat162float(a) * __bfloat162float(b) + c);
 }
 
-// Example 4: structured sparsity (2:4 Sparse Tensor Core, sm_80+)
-// Use the nvcuda::wmma::experimental::sparse namespace
-// wmma::fragment<wmma::sparse::matrix_a, 16, 16, 32, half, ...> a_frag;
-// wmma::fragment<wmma::sparse::meta, 16, 16, 32, ...> meta_frag;
-// wmma::sparse::mma_sync(c_frag, a_frag, meta_frag, b_frag, c_frag);
+// Example 4: 2:4 structured sparsity is a PTX form, not a WMMA fragment:
+// mma.sp.sync.aligned.m16n8k32.row.col.f32.f16.f16.f32 {d0..d3},
+//   {a0,a1,a2,a3}, {b0,b1}, {c0..c3}, meta;
+// A is compressed (2 values per 4) and `meta` carries the 2-bit selection
+// mask; see the PTX ISA "Sparse Matrix Storage" section.
 ```
 
 ## Caveats

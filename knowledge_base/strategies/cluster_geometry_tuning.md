@@ -71,12 +71,13 @@ ClusterConfig select_best_cluster(int problem_size, int block_size,
 
     // Query the largest cluster size the device supports for this launch config
     cudaLaunchConfig_t query_cfg = {};
-    query_cfg.gridDim = (problem_size + block_size - 1) / block_size;
-    query_cfg.blockDim = block_size;
+    query_cfg.gridDim = dim3((problem_size + block_size - 1) / block_size);
+    query_cfg.blockDim = dim3(block_size);
     query_cfg.dynamicSmemBytes = smem_size;
 
-    int max_potential_size;
+    int max_potential_size = 0;
     cudaOccupancyMaxPotentialClusterSize(&max_potential_size, kernel, &query_cfg);
+    // max_potential_size is 0 when the config cannot launch; fall back to 1.
 
     // Return the largest configuration that does not exceed the hardware limit
     ClusterConfig best = configs[0];
@@ -94,16 +95,19 @@ void launch_with_cluster(void* kernel, void** args,
                          dim3 cluster_dims, int smem = 0) {
     cudaLaunchAttribute attr;
     attr.id = cudaLaunchAttributeClusterDimension;
-    attr.val.clusterDim = cluster_dims;
+    attr.val.clusterDim.x = cluster_dims.x;
+    attr.val.clusterDim.y = cluster_dims.y;
+    attr.val.clusterDim.z = cluster_dims.z;
 
     cudaLaunchConfig_t config = {};
-    config.gridDim = grid;
+    config.gridDim = grid;          // must be divisible by cluster_dims
     config.blockDim = block;
     config.dynamicSmemBytes = smem;
     config.attrs = &attr;
     config.numAttrs = 1;
 
-    cudaLaunchKernelEx(&config, kernel, args);
+    // C entry point for a runtime-selected kernel and argument array.
+    cudaLaunchKernelExC(&config, kernel, args);
 }
 ```
 

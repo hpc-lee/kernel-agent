@@ -63,7 +63,8 @@ __global__ void index_calc_kernel(float* out, const float* in,
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int total = rows * cols;
 
-    // cols is a power of two (e.g. 128, 256); optimize div/mod manually
+    // This example assumes cols == 128. In production derive col_bits from
+    // cols (e.g. __ffs(cols) - 1) or keep cols a compile-time constant.
     const int col_bits = 7;  // log2(128) = 7
     const int col_mask = (1 << col_bits) - 1;
 

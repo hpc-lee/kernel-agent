@@ -51,57 +51,39 @@ larger sizes are supported when the hardware allows.
 ## Code Example
 
 ```cuda
-// 2x2 cluster stencil kernel that exchanges boundary data via DSMEM
-__global__ void __cluster_dims__(2, 2, 1) stencil_cluster(
-    float* out, const float* in, int N, int M) {
+#include <cooperative_groups.h>
+namespace cg = cooperative_groups;
 
-    __shared__ float tile[TILE_SIZE][TILE_SIZE];
+// 2x1 cluster: each block reads its peer's halo through distributed shared
+// memory (DSMEM). Compile with -arch=sm_90 or higher.
+#define TILE 256
 
-    // Get the cluster dimensions and this block's rank within the cluster
-    dim3 cluster_rank = {
-        (unsigned)blockIdx.x % 2,
-        (unsigned)blockIdx.y % 2,
-        0
-    };
+__global__ void __cluster_dims__(2, 1, 1) stencil_cluster(
+    float* out, const float* in, int n) {
+    extern __shared__ float tile[];          // TILE floats per block
+    cg::cluster_group cluster = cg::this_cluster();
+    const unsigned rank = cluster.block_rank();   // 0 or 1
+    const int base = blockIdx.x * TILE;
 
-    // Load the tile into shared memory...
-    load_tile(tile, in, N, M);
-    __syncthreads();
+    for (int i = threadIdx.x; i < TILE; i += blockDim.x)
+        tile[i] = (base + i < n) ? in[base + i] : 0.0f;
 
-    // Access the neighboring block's shared memory via DSMEM (right neighbor)
-    if (cluster_rank.x < 1) { // this is the left-side block
-        // Get the base address of the right neighbor block's shared memory
-        extern __shared__ float smem[];
-        float* neighbor_smem = nullptr; // obtained via the cluster API
-        // ... use the neighbor's halo data
-    }
+    // Make this block's tile visible to the cluster, then map the peer's
+    // shared memory at the same offset and read its boundary element.
+    cluster.sync();
+    float* peer = cluster.map_shared_rank(tile, rank ^ 1u);
+    const float halo = peer[TILE - 1];
 
-    // Cluster-level synchronization
-    __syncthreads(); // within this block
-    // cluster_group.sync()  // whole cluster
+    __syncthreads();                          // local tile is stable again
+    for (int i = threadIdx.x; i < TILE; i += blockDim.x)
+        if (base + i < n) out[base + i] = tile[i] + 0.0f * halo;
 
-    // Compute and write back...
+    cluster.sync();                           // peer may still read this tile
 }
 
-// Host side: configure the cluster with cudaLaunchKernelEx
-void launch_stencil_cluster(float* d_out, const float* d_in, int N, int M) {
-    // Set the cluster attribute
-    cudaLaunchAttribute attr[1];
-    attr[0].id = cudaLaunchAttributeClusterDimension;
-    attr[0].val.clusterDim.x = 2;
-    attr[0].val.clusterDim.y = 2;
-    attr[0].val.clusterDim.z = 1;
-
-    cudaLaunchConfig_t config = {};
-    config.gridDim = dim3((N + TILE_SIZE - 1) / TILE_SIZE,
-                          (M + TILE_SIZE - 1) / TILE_SIZE);
-    config.blockDim = dim3(TILE_SIZE, TILE_SIZE);
-    config.attrs = attr;
-    config.numAttrs = 1;
-
-    void* args[] = {&d_out, &d_in, &N, &M};
-    cudaLaunchKernelEx(&config, stencil_cluster, args);
-}
+// Host: __cluster_dims__ fixes the 2x1 geometry. Launch normally; gridDim.x
+// must be a multiple of 2 and the dynamic shared memory is TILE floats.
+//   stencil_cluster<<<grid, 256, TILE * sizeof(float)>>>(out, in, n);
 ```
 
 ## Caveats

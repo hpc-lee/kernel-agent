@@ -65,14 +65,18 @@ __global__ void dot_multi_acc(float* result, const float* a, const float* b, int
     float sum0 = 0.0f, sum1 = 0.0f, sum2 = 0.0f, sum3 = 0.0f;
     int stride = gridDim.x * 1024;
 
+    int i = idx;
     #pragma unroll 4
-    for (int i = idx; i + 3 * stride < N; i += 4 * stride) {
+    for (; i + 3 * stride < N; i += 4 * stride) {
         sum0 += a[i + 0 * stride] * b[i + 0 * stride];
         sum1 += a[i + 1 * stride] * b[i + 1 * stride];
         sum2 += a[i + 2 * stride] * b[i + 2 * stride];
         sum3 += a[i + 3 * stride] * b[i + 3 * stride];
     }
-    // handle the tail...
+    // Tail: fewer than four full strides remain; fold into one chain.
+    for (; i < N; i += stride)
+        sum0 += a[i] * b[i];
+
     // final merge
     float total = sum0 + sum1 + sum2 + sum3;
     // write back...

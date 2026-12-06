@@ -91,6 +91,10 @@ performance tcgen05 can deliver.
 //             (32, 64, 128, 256, 512)
 // - The instruction blocks until the allocation succeeds
 
+__device__ __forceinline__ uint32_t smem_addr(const void* p) {
+    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
+}
+
 __device__ void tmem_allocation_example() {
     __shared__ uint32_t tmem_d_addr;   // TMEM base address of the D accumulator
     __shared__ uint32_t tmem_a_addr;   // TMEM base address of the A matrix
@@ -104,7 +108,7 @@ __device__ void tmem_allocation_example() {
         asm volatile(
             "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
             "[%0], 256;"
-            :: "r"(&tmem_d_addr)
+            :: "r"(smem_addr(&tmem_d_addr))
             : "memory"
         );
 
@@ -112,7 +116,7 @@ __device__ void tmem_allocation_example() {
         asm volatile(
             "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
             "[%0], 64;"
-            :: "r"(&tmem_a_addr)
+            :: "r"(smem_addr(&tmem_a_addr))
             : "memory"
         );
 
@@ -120,7 +124,7 @@ __device__ void tmem_allocation_example() {
         asm volatile(
             "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
             "[%0], 64;"
-            :: "r"(&tmem_b_addr)
+            :: "r"(smem_addr(&tmem_b_addr))
             : "memory"
         );
 

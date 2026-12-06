@@ -22,17 +22,18 @@ This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF1
 
 __shared__ alignas(128) uint8_t sA[STAGES][BLK_M][BLK_K];  // fp8, swizzled
 __shared__ alignas(128) bf16    sB[STAGES][BLK_N][BLK_K];  // bf16, swizzled
-mbarrier bar[STAGES];
+mbarrier bar[STAGES];    // data ready
+mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
 
 // ---------------- PRODUCER ----------------------------------------------------
 void producer_loop() {
   int pipe = 0;
   for (int k = 0; k < K_TILES; ++k) {
+    mbarrier_wait(empty[pipe], phase(pipe));               // stage free
     mbarrier_arrive_expect_tx(bar[pipe], 1, txA + txB);    // both loads under one barrier
     tma_a.copy_async(sA[pipe], gA + k*BLK_K, bar[pipe]);   // [tma_async_copy]
     tma_b.copy_async(sB[pipe], gB + k*BLK_K, bar[pipe]);   // separate descriptor/width
     pipe = (pipe + 1) % STAGES;
-    mbarrier_try_wait(bar[pipe], phase(pipe));
   }
 }
 
@@ -54,7 +55,7 @@ void consumer_loop() {
       warpgroup_commit_batch();
     }
     warpgroup_wait(min(K_BLOCKS - 1, 7));      // [wgmma_async]
-    mbarrier_arrive(bar[st]);                  // release stage
+    mbarrier_arrive(empty[st]);                // release the stage
     phase(st)++;
   }
 }

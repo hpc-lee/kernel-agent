@@ -52,7 +52,7 @@ of the copy path.
      `cudaTensorMapEncodeTiled` (runtime API); the result is an opaque handle passed to the kernel
 3. **TMA copy instruction**:
    - `cp.async.bulk.tensor` triggers the copy (e.g.,
-     `cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes`)
+     `cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes`)
    - Only the target coordinates are specified (e.g., `[m_coord, k_coord]`); the hardware
      computes the addresses itself
    - One instruction moves the entire tile (up to thousands of bytes)
@@ -72,90 +72,84 @@ of the copy path.
 ## Code Example
 
 ```cuda
-// ========== TMA tensor descriptor (created on the host) ==========
-/*
+// sm_90+ TMA: host-side tensor map + device-side bulk tensor load.
+// Compile with -arch=sm_90 (or sm_90a).
 #include <cuda.h>
-// Driver API: encode a 2D tiled tensor map
-CUtensorMap tma_map_A;
-cuuint64_t dims[2]    = {M, K};                        // tensor dimensions
-cuuint64_t strides[2] = {K * sizeof(float), sizeof(float)};
-cuuint32_t boxDim[2]  = {TILE_M, TILE_K};              // TMA tile (box) dimensions
-cuTensorMapEncodeTiled(
-    &tma_map_A, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2,
-    dA, dims, strides, boxDim,
-    CU_TENSOR_MAP_TILE_INTERLEAVE_NONE,
-    CU_TENSOR_MAP_SWIZZLE_NONE,
-    CU_TENSOR_MAP_L2_PROMOTION_NONE,
-    CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-// The same encoding is available as cudaTensorMapEncodeTiled in the runtime API (CUDA 12+)
-*/
-
-// ========== device-side TMA load (inline PTX) ==========
-// cp.async.bulk.tensor triggers a multi-dimensional tile copy
-// Synchronization is done through an mbarrier
+#include <cstdint>
 
 #define TILE_M 128
 #define TILE_K 32
-#define STAGES 3
 
-struct mbarrier_t { unsigned int b; };
-__device__ __forceinline__ void mbarrier_init(mbarrier_t* bar, int count) {
-    uint64_t state = (uint64_t)count;
-    asm volatile("st.u64 [%0], %1;" :: "l"(bar), "l"(state) : "memory");
+// ---- Host: encode a row-major [M][K] float tensor; tile [TILE_M][TILE_K] ----
+// globalDim is innermost-first, globalStrides has rank-1 entries (bytes),
+// and boxDim is innermost-first as well.
+CUtensorMap make_tma_map(float* dA, uint64_t M, uint64_t K) {
+    CUtensorMap map{};
+    cuuint64_t gdim[2]    = {K, M};
+    cuuint64_t gstride[1] = {K * sizeof(float)};
+    cuuint32_t box[2]     = {TILE_K, TILE_M};
+    cuuint32_t estride[2] = {1, 1};
+    CUresult r = cuTensorMapEncodeTiled(
+        &map, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2, dA, gdim, gstride,
+        box, estride,
+        CU_TENSOR_MAP_INTERLEAVE_NONE,
+        CU_TENSOR_MAP_SWIZZLE_NONE,
+        CU_TENSOR_MAP_L2_PROMOTION_NONE,
+        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+    // check r == CUDA_SUCCESS before launching
+    return map;
 }
 
-__device__ __forceinline__ void cp_async_bulk_tensor_2d(
-    void* smem_ptr,
-    const void* tensor_map,
-    uint32_t coord0, uint32_t coord1,
-    mbarrier_t* bar)
-{
-    // sm_90+ TMA 2D bulk tensor copy; the completion mechanism is
-    // .mbarrier::complete_tx::bytes (the copy arrives on the barrier automatically)
+// ---- Device helpers (shared-space addresses, 32-bit) ----
+__device__ __forceinline__ uint32_t smem_addr(const void* p) {
+    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
+}
+
+__device__ __forceinline__ void mbarrier_init(uint64_t* bar, uint32_t count) {
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;"
+                 :: "r"(smem_addr(bar)), "r"(count));
+}
+
+__device__ __forceinline__ void mbarrier_expect_tx(uint64_t* bar, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+                 :: "r"(smem_addr(bar)), "r"(bytes));
+}
+
+__device__ __forceinline__ void mbarrier_wait(uint64_t* bar, uint32_t phase) {
     asm volatile(
-        "cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes "
-        "[%0], [%1, {%2, %3}], [%4];"
-        :: "l"(smem_ptr), "l"(tensor_map),
-           "r"(coord0), "r"(coord1),
-           "l"(bar)
-        : "memory"
-    );
+        "{ .reg .pred p; WAIT: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1; "
+        "@!p bra WAIT; }" :: "r"(smem_addr(bar)), "r"(phase));
 }
 
-// ========== tiled kernel skeleton using TMA + mbarrier ==========
-__global__ void tma_gemm_kernel(float* C, const void* tma_A, const void* tma_B,
-                                int M, int N, int K) {
-    __shared__ float sA[STAGES][TILE_M][TILE_K];  // actual size depends on the TMA tile
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
-    __shared__ mbarrier_t bar[STAGES];
+__device__ __forceinline__ void tma_load_2d(void* smem, const CUtensorMap* map,
+                                            int x, int y, uint64_t* bar) {
+    asm volatile(
+        "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
+        "[%0], [%1, {%2, %3}], [%4];"
+        :: "r"(smem_addr(smem)), "l"(map), "r"(x), "r"(y),
+           "r"(smem_addr(bar))
+        : "memory");
+}
 
-    int warp_id = threadIdx.x / 32;
-    bool is_producer = (warp_id == 0);  // warp 0 issues the TMA loads
+// ---- Device: one-tile load. For STAGES, rotate the stage index and the
+// barrier per stage, and wait on the stage the consumer is about to read. ----
+__global__ void tma_load_tile(const __grid_constant__ CUtensorMap map,
+                              float* out, int tile_x, int tile_y) {
+    __shared__ alignas(128) float tile[TILE_M][TILE_K];
+    __shared__ alignas(8) uint64_t bar;
 
-    if (is_producer) {
-        // Producer warp: issue TMA instructions
-        if (threadIdx.x == 0) {
-            // Initialize one mbarrier per stage
-            #pragma unroll
-            for (int s = 0; s < STAGES; s++) {
-                mbarrier_init(&bar[s], 1);  // 1 TMA transaction
-            }
-            // Prefetch
-            #pragma unroll
-            for (int s = 0; s < STAGES; s++) {
-                cp_async_bulk_tensor_2d(
-                    &sA[s][0][0], tma_A,
-                    blockIdx.y * TILE_M, s * TILE_K,
-                    &bar[s]
-                );
-                // ... same for sB
-            }
-        }
+    if (threadIdx.x == 0) {
+        mbarrier_init(&bar, 1);                  // one transaction
+        mbarrier_expect_tx(&bar, sizeof(tile));  // bytes the TMA will deliver
+        tma_load_2d(&tile[0][0], &map, tile_x * TILE_K, tile_y * TILE_M, &bar);
     }
+    __syncthreads();                             // barrier is visible to all
+    mbarrier_wait(&bar, 0);                      // phase 0 for the first use
 
-    // Main loop: consumers wait for the mbarrier and compute,
-    // the producer loads the next stage
-    // ... (a full implementation is complex; this shows the concept)
+    // The TMA wrote [TILE_M][TILE_K] row-major (no swizzle here).
+    float* flat = reinterpret_cast<float*>(&tile[0][0]);
+    for (int i = threadIdx.x; i < TILE_M * TILE_K; i += blockDim.x)
+        out[i] = flat[i];
 }
 ```
 

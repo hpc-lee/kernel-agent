@@ -16,6 +16,7 @@
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // Warp-specialized GEMM with dynamic register reallocation (sm_90a).
 // Compile: -arch=sm_90a -maxrregcount=255
 // Members: warp_specialization (producer/consumer warpgroups + mbarrier),
@@ -42,9 +43,11 @@ __global__ void gemm_ws_realloc(const half* A, const half* B, float* C, int M, i
         // arrive on `ready`; wait for `empty` before overwriting a stage.
         for (int k = 0; k < K / BLK_K; k++) {
             wait_empty(&empty[k % STAGES]);
-            tma_load(&sA[k % STAGES][0][0], A, k);   // async, arrives on ready[]
+            // tma_load issues arrive.expect_tx on ready[] internally; the
+            // copy completion supplies the transaction bytes. Do not add a
+            // second arrive here.
+            tma_load(&sA[k % STAGES][0][0], A, k);
             tma_load(&sB[k % STAGES][0][0], B, k);
-            mbarrier_arrive(&ready[k % STAGES]);
         }
     } else {
         // setmaxnreg: consumer blocks until the producer's dec freed registers,

@@ -87,7 +87,9 @@ void setup_persistent_l2_window(cudaStream_t stream, void* base_ptr, size_t size
     window.hitProp = cudaAccessPropertyPersisting;  // persisting: keep resident in L2
     window.missProp = cudaAccessPropertyStreaming;  // streaming: do not retain on a miss
 
-    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &window);
+    cudaStreamAttrValue attr = {};
+    attr.accessPolicyWindow = window;
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
 }
 
 // Example 3: read-only data path in the kernel (const __restrict__)

@@ -81,14 +81,27 @@ __global__ void gemm_regblock(float* C, const float* A, const float* B,
     float a[TM];
     float b[TN];
 
+    // Launch with blockDim = (TILE_N / TN, TILE_M / TM) = (4, 4).
+    const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const int nthreads = blockDim.x * blockDim.y;
+
     for (int k = 0; k < K; k += TILE_K) {
-        // Cooperatively load the shared tile (each thread loads TM A elements
-        // + TN B elements). Note: real implementations need finer load
-        // assignment for coalescing; simplified here.
-        if (threadIdx.y * TM + threadIdx.x < TILE_M &&
-            k + threadIdx.x < K)
-            sA[threadIdx.y * TM + threadIdx.x][threadIdx.x] =
-                A[(row + threadIdx.x) * K + k + threadIdx.x];
+        // Cooperatively load both shared tiles (A: TILE_M x TILE_K,
+        // B: TILE_K x TILE_N), with bounds guards for the K tail.
+        for (int idx = tid; idx < TILE_M * TILE_K; idx += nthreads) {
+            const int r = idx / TILE_K;
+            const int c = idx % TILE_K;
+            const int gm = blockIdx.y * TILE_M + r;
+            if (gm < M && k + c < K)
+                sA[r][c] = A[gm * K + k + c];
+        }
+        for (int idx = tid; idx < TILE_K * TILE_N; idx += nthreads) {
+            const int r = idx / TILE_N;
+            const int c = idx % TILE_N;
+            const int gn = blockIdx.x * TILE_N + c;
+            if (k + r < K && gn < N)
+                sB[r][c] = B[(k + r) * N + gn];
+        }
 
         __syncthreads();
 

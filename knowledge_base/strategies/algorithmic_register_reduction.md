@@ -32,6 +32,7 @@ Once register pressure drops below a certain threshold, the occupancy gain bring
 ## Code Example
 
 ```cuda
+// Pseudocode: load_tile/store_small_tile and the tile sizes are placeholders.
 // Before: 16 float accumulators per thread (128x128 tile version)
 float acc[16] = {0.0f};
 for (int k = 0; k < K; k += BK) {

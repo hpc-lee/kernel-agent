@@ -18,57 +18,46 @@ The same handoff is expressed with per-stage mbarriers: a producer arrives on th
 
 ## Code Example
 ```cuda
-// Warp-specialized producer/consumer pipeline with mbarrier phase sync (sm_90a).
-#define NUM_STAGES 4
-#define PRODUCER_WARPS 1
+#include <cuda/pipeline>
+#include <cuda_fp16.h>
+#include <cooperative_groups.h>
+namespace cg = cooperative_groups;
 
-__global__ void ws_gemm_pipeline(const half* A, const half* B, float* C,
-                                 int M, int N, int K) {
-    __shared__ half sA[NUM_STAGES][128][64];
-    __shared__ half sB[NUM_STAGES][64][128];
-    // async_pipeline_sync_reduction: two barrier sets per stage
-    __shared__ __mbarrier_t ready_bar[NUM_STAGES];   // data ready for consumers
-    __shared__ __mbarrier_t empty_bar[NUM_STAGES];   // stage free for producers
+// One producer warp fills a stage; the consumer warps wait only for the
+// stage they are about to read (no per-stage __syncthreads()).
+constexpr int STAGES    = 4;
+constexpr int PRODUCERS = 32;
 
-    int warp_id = threadIdx.x / 32;
-    bool is_producer = (warp_id < PRODUCER_WARPS);
+__device__ void wgmma_compute(const half* sA, const half* sB) {
+    // Issue the wgmma mainloop for one 128x64 x 64x128 stage.
+    // (The MMA sequence is orthogonal to the synchronization shown here.)
+    (void)sA; (void)sB;
+}
 
-    if (threadIdx.x == 0) {
-        #pragma unroll
-        for (int s = 0; s < NUM_STAGES; s++) {
-            __mbarrier_init(&ready_bar[s], PRODUCER_WARPS * 32);  // producers arrive
-            __mbarrier_init(&empty_bar[s], blockDim.x);           // consumers arrive
+__global__ void ws_pipeline(const half* __restrict__ A,
+                            const half* __restrict__ B, int k_tiles) {
+    __shared__ __align__(16) half sA[STAGES][128][64];
+    __shared__ __align__(16) half sB[STAGES][64][128];
+    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
+
+    auto block = cg::this_thread_block();
+    auto pipe  = cuda::make_pipeline(block, &state, size_t(PRODUCERS));
+
+    if (threadIdx.x < PRODUCERS) {
+        auto producers = cg::tiled_partition<PRODUCERS>(block);
+        for (int k = 0; k < k_tiles; ++k) {
+            pipe.producer_acquire();              // stage is free
+            cuda::memcpy_async(producers, sA[k % STAGES], A + k * 64,
+                               sizeof(sA[0]), pipe);
+            cuda::memcpy_async(producers, sB[k % STAGES], B + k * 64,
+                               sizeof(sB[0]), pipe);
+            pipe.producer_commit();               // arrive on the stage barrier
         }
-    }
-    __syncthreads();   // one-time setup only; not per stage
-
-    int k_tiles = (K + 63) / 64;
-
-    if (is_producer) {
-        // warp_specialization: producer warps only load
-        for (int k = 0; k < k_tiles; k++) {
-            int s = k % NUM_STAGES;
-            __mbarrier_token_t token = __mbarrier_arrive(&empty_bar[s]);  // wait stage free
-            while (!__mbarrier_test_wait(&empty_bar[s], token)) { }
-
-            // async_pipeline_sync_reduction: TMA bulk copy arrives on ready_bar[s]
-            // on completion (cp.async.bulk.tensor with mbarrier completion); here
-            // the arrive is explicit for clarity:
-            //   tma_load_tile(sA[s], sB[s], k);       // sm_90a: cp.async.bulk.tensor
-            __mbarrier_arrive(&ready_bar[s]);
-        }
-        // producers leave barrier participation; consumers must not wait on them
-        // (mbarrier.arrive_and_drop on ready_bar, or a "no more data" flag)
     } else {
-        // warp_specialization: consumer warps only compute
-        for (int k = 0; k < k_tiles; k++) {
-            int s = k % NUM_STAGES;
-            __mbarrier_token_t token = __mbarrier_arrive(&ready_bar[s]);
-            while (!__mbarrier_test_wait(&ready_bar[s], token)) { }   // wait tile k
-
-            wgmma_compute(sA[s], sB[s]);            // tensor-core MMA on the tile
-
-            __mbarrier_arrive(&empty_bar[s]);       // release the stage to producers
+        for (int k = 0; k < k_tiles; ++k) {
+            pipe.consumer_wait();                 // stage k is ready
+            wgmma_compute(&sA[k % STAGES][0][0], &sB[k % STAGES][0][0]);
+            pipe.consumer_release();              // hand the stage back
         }
     }
 }

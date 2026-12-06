@@ -16,6 +16,7 @@ Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` bloc
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // sm_100a block-scaled FP8 GEMM, 128x128x64 tile, Stages = 4, SFVecSize = 32
 // Four streams: A(fp8), B(fp8), SFA(u16), SFB(u16)  - per-stage, one mbarrier
 // Warp roles: Sched / MainloopLoad / MMA / EpilogueLoad / Epilogue

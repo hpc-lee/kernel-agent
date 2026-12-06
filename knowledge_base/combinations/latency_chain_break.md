@@ -78,6 +78,7 @@ __global__ void dot_four_way(float* out, const float* __restrict__ a,
 
     // short combine tree: 3 adds instead of a serial tail
     float acc = (acc0 + acc1) + (acc2 + acc3);
+    // One partial per thread; a block reduction turns these into the dot product.
     out[blockIdx.x * blockDim.x + threadIdx.x] = acc;
 }
 ```

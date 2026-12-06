@@ -37,10 +37,14 @@ __global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast( // thread_block_cl
     bool is_producer = (warp_id < PRODUCER_WARPS);   // warp_specialized producer
 
     if (is_producer && threadIdx.x % 32 == 0) {
-        // Multicast masks: A tile is shared by all cluster blocks along N,
-        // B tile by all cluster blocks along M (cluster block-layout mapping).
-        uint16_t mcast_mask_A = 0x000F;   // all 4 cluster blocks, for 2x2 cluster
-        uint16_t mcast_mask_B = 0x000F;
+        // Cluster rank = x + 2*y for a 2x2 cluster. A is shared by the two
+        // blocks in the same cluster row (same y); B by the two blocks in the
+        // same cluster column (same x). The mask must name those ranks only.
+        const int bx = blockIdx.x & 1;
+        const int by = blockIdx.y & 1;
+        uint16_t mcast_mask_A = (uint16_t)((1u << (2 * by)) |
+                                           (1u << (2 * by + 1)));
+        uint16_t mcast_mask_B = (uint16_t)((1u << bx) | (1u << (bx + 2)));
 
         for (int s = 0; s < STAGES; s++) mbarrier_init(&bar[s], 1);
 

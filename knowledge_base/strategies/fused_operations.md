@@ -78,6 +78,7 @@ __global__ void fused_scale_bias_relu(float* out, const float* in,
 }
 
 // Example 2: LayerNorm fusion (reduction + element-wise)
+// Launch this single-row example with gridDim.x == 1 and blockDim.x == BLOCK_SIZE.
 template<int BLOCK_SIZE>
 __global__ void fused_layernorm(float* out, const float* in,
                                  const float* gamma, const float* beta,

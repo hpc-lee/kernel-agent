@@ -38,8 +38,8 @@ Warp-level synchronization costs only tens of cycles, far below the hundreds of 
 ```cuda
 // Scenario: intra-warp sum reduction
 // Original: shared memory + __syncthreads (block-level sync is too expensive)
-__shared__ float s_sum[256];
-float reduce_block(float val) {
+__device__ float reduce_block(float val) {
+    __shared__ float s_sum[256];   // one slot per thread (blockDim.x <= 256)
     int tid = threadIdx.x;
     s_sum[tid] = val;
     __syncthreads();  // block-level sync, expensive
@@ -69,6 +69,7 @@ __device__ float reduce_warp(float val) {
 
 // Modern alternative using Cooperative Groups
 #include <cooperative_groups.h>
+#include <cooperative_groups/reduce.h>
 namespace cg = cooperative_groups;
 
 __device__ float reduce_warp_cg(float val) {

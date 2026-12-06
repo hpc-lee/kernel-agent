@@ -16,6 +16,7 @@ This Blackwell mainloop splits the two operand streams across two different asyn
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // sm_100a mixed TMA + cp.async GEMM: A via TMA, B via cp.async, tile 128x128x64, Stages = 4
 // Warp roles: Sched / MainloopLoad (TMA + cp.async) / MMA / EpilogueLoad / Epilogue
 

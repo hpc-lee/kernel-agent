@@ -23,19 +23,20 @@ This is the cp.async variant of the Hopper warp-specialized GEMM, used when TMA 
 __shared__ float sA[STAGES][BLK_M][BLK_K];   // A in native layout, read via ldmatrix
 __shared__ float sB[STAGES][BLK_N][BLK_K];   // B transposed in-place for GMMA
 __shared__ float gmma_sB[STAGES][BLK_N][BLK_K];
-mbarrier bar[STAGES];
+mbarrier bar[STAGES];    // data ready
+mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
 
 // ---------------- PRODUCER ----------------------------------------------------
 void producer_cpasync_loop() {
   int pipe = 0;
   for (int k = 0; k < K_TILES; ++k) {
+    mbarrier_wait(empty[pipe], phase(pipe));                // stage free
     mbarrier_arrive_expect_tx(bar[pipe], 128, tx_bytes);   // 128 threads issue cp.async
     cp_async_copy(sA[pipe], gA + k*BLK_K);                 // 16B per thread, predicated
     cp_async_copy(sB[pipe], gB + k*BLK_K);                 // [cp_async_pipelining]
     cp_async_commit_group();
-    mbarrier_arrive(bar[pipe]);                            // cp.async tracked by barrier
+    // the completion of the cp.async groups supplies bar[pipe]'s tx bytes
     pipe = (pipe + 1) % STAGES;
-    mbarrier_try_wait(bar[pipe], phase(pipe));             // stage free again
   }
 }
 
@@ -55,7 +56,7 @@ void consumer_wgmma_loop() {
       warpgroup_commit_batch();
     }
     warpgroup_wait(2);                     // [wgmma_async] keep 2 batches in flight
-    mbarrier_arrive(bar[st]);              // release stage to producer
+    mbarrier_arrive(empty[st]);            // release stage to producer
     phase(st)++;
   }
 }

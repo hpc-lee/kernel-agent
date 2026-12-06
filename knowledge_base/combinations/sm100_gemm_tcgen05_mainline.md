@@ -16,6 +16,7 @@ This is the Blackwell mainline GEMM: warp specialization is carried one step fur
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // sm_100a GEMM, 128x128x64 tile, Stages = 4, AccumulatorPipelineStageCount = 2
 // Warp roles: Sched(w0), MainloopLoad(w1, one lane), MMA(w2), EpilogueLoad(w3), Epilogue(w4+)
 // [warp_specialization]

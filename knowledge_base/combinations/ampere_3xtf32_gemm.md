@@ -16,6 +16,8 @@
 
 ## Code Example
 ```cuda
+// Pseudocode: tf32 and mma_sync_m16n8k8 stand for the PTX tf32 type and
+// mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 helper.
 // sm_80 3xTF32 warp-level GEMM (per 64x64 warp tile, m16n8k8 mma.sync)
 // tensor_core_precision_tuning: TF32 mode + big/small split for FP32 accuracy
 

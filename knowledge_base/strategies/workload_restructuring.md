@@ -64,7 +64,7 @@ struct ParticleAoS {
     float vx, vy, vz;
     float mass;
 };
-__global__ void aos_kernel(ParticleAoS* particles, int N) {
+__global__ void aos_kernel(ParticleAoS* particles, int N, float dt) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < N) {
         particles[i].x += particles[i].vx * dt;  // non-sequential access
@@ -82,7 +82,7 @@ struct ParticlesSoA {
     float* vz;
     float* mass;
 };
-__global__ void soa_kernel(ParticlesSoA p, int N) {
+__global__ void soa_kernel(ParticlesSoA p, int N, float dt) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < N) {
         p.x[i] += p.vx[i] * dt;  // sequential access
@@ -114,14 +114,22 @@ __global__ void transpose_shared(float* out, const float* in, int M, int N) {
 
 // Example 3: loop order adjustment (sequential inner loop)
 // Bad: the inner loop strides over rows (column access on row-major data)
-for (int i = 0; i < M; i++)
-    for (int j = 0; j < N; j++)  // inner: column access -> non-sequential
-        sum += matrix[j * N + i];
+__device__ float sum_column_major(const float* matrix, int M, int N) {
+    float sum = 0.0f;
+    for (int i = 0; i < M; i++)
+        for (int j = 0; j < N; j++)  // inner: column access -> non-sequential
+            sum += matrix[j * N + i];
+    return sum;
+}
 
 // Good: swapped loop order; the inner loop walks a row sequentially
-for (int i = 0; i < M; i++)
-    for (int j = 0; j < N; j++)  // inner: sequential within a row
-        sum += matrix[i * N + j];
+__device__ float sum_row_major(const float* matrix, int M, int N) {
+    float sum = 0.0f;
+    for (int i = 0; i < M; i++)
+        for (int j = 0; j < N; j++)  // inner: sequential within a row
+            sum += matrix[i * N + j];
+    return sum;
+}
 ```
 
 ## Caveats

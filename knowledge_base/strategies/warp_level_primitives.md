@@ -104,17 +104,18 @@ __device__ float warp_reduce_sum(float val) {
 // Example: warp-level exclusive prefix sum
 __device__ int warp_scan_exclusive(int val) {
     unsigned int mask = 0xffffffff;
+    const int lane = threadIdx.x & 31;
     int result = val;
 
     // Kogge-Stone-style up-shift scan
     #pragma unroll
     for (int i = 1; i < 32; i <<= 1) {
         int n = __shfl_up_sync(mask, result, i);
-        if (lane_id() >= i) result += n;
+        if (lane >= i) result += n;
     }
     // The above is inclusive; convert to exclusive: shift up by one
     result = __shfl_up_sync(mask, result, 1);
-    if (lane_id() == 0) result = 0;
+    if (lane == 0) result = 0;
     return result;
 }
 
@@ -172,20 +173,15 @@ __global__ void early_exit_kernel(const float* data, int N, float threshold) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int mask = 0xffffffff;
 
-    if (i < N) {
-        float val = data[i];
+    // Keep every lane in the vote: out-of-range lanes contribute false.
+    float val = (i < N) ? data[i] : 0.0f;
+    bool above = (i < N) && (val > threshold);
+    bool any_above = __any_sync(mask, above);
+    if (!any_above) return;  // the whole warp exits together, no divergence
 
-        // Check whether the whole warp is below the threshold; if so, skip the
-        // rest together
-        bool above = val > threshold;
-        bool any_above = __any_sync(mask, above);
-        if (!any_above) return;  // the whole warp exits together, no divergence
-
-        // Further computation... (may still diverge, but warps that are entirely
-        // below the threshold were filtered out)
-        if (above) {
-            // handle values above the threshold
-        }
+    // Only the lanes with useful values do the remaining work.
+    if (above) {
+        // handle values above the threshold
     }
 }
 ```

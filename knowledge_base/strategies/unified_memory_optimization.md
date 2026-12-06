@@ -43,6 +43,7 @@ A sensible combination of prefetch + advise brings Unified Memory close to the p
 
 ```cuda
 #include <cuda_runtime.h>
+#include <cstdio>
 
 __global__ void compute_kernel(float* data, int N) {
     int idx = blockIdx.x * 256 + threadIdx.x;
@@ -67,22 +68,20 @@ void unified_memory_optimized(int N) {
 
     // === Optimization 1: access hints ===
     // data is mainly used on the GPU; prefer it to reside there
-    cudaMemLocation gpu_loc = {cudaMemLocationTypeDevice, gpu_id};
-    cudaMemAdvise(data, size, cudaMemAdviseSetPreferredLocation, gpu_loc);
+    cudaMemAdvise(data, size, cudaMemAdviseSetPreferredLocation, gpu_id);
 
     // the GPU will access this data (establish page tables; fewer first-access faults)
-    cudaMemAdvise(data, size, cudaMemAdviseSetAccessedBy, gpu_loc);
+    cudaMemAdvise(data, size, cudaMemAdviseSetAccessedBy, gpu_id);
 
     // === Optimization 2: prefetch to the GPU ===
     // asynchronous prefetch in large contiguous chunks; bandwidth close to cudaMemcpy
-    cudaMemPrefetchAsync(data, size, gpu_loc, 0, stream);
+    cudaMemPrefetchAsync(data, size, gpu_id, stream);
 
     // launch the kernel (same stream; runs after the prefetch completes)
     compute_kernel<<<(N + 255) / 256, 256, 0, stream>>>(data, N);
 
     // === after the compute, if the host needs to read the results, prefetch back ===
-    cudaMemLocation cpu_loc = {cudaMemLocationTypeHost, 0};
-    cudaMemPrefetchAsync(data, size, cpu_loc, 0, stream);
+    cudaMemPrefetchAsync(data, size, cudaCpuDeviceId, stream);
 
     cudaStreamSynchronize(stream);
 

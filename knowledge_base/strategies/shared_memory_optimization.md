@@ -42,19 +42,30 @@ same smem block (see shared_memory_reuse).
 ## Code Example
 
 ```cuda
-// Original: 128x128 tile, ~128KB smem per block, A100 can only host 1 block
-__shared__ float sA[128][BK];    // 128 * BK * 4B
-__shared__ float sB[BK][128];    // BK * 128 * 4B
-// Total smem ~= 128KB (with BK=128)
+#include <cuda_fp16.h>
 
-// Optimized: 64x64 tile + half type, ~16KB per block, A100 can host 8+ blocks
-__shared__ half sA[64][BK_SMALL];    // 64 * 32 * 2B = 4KB
-__shared__ half sB[BK_SMALL][64];    // 32 * 64 * 2B = 4KB
-// Total smem ~= 8KB (with BK=32), occupancy greatly improved
+// Original: 128x128 tile, 128 KB dynamic smem per block; A100 hosts one block.
+constexpr int BM = 128, BN = 128, BK = 128;
+__global__ void before_smem(float* out) {
+    extern __shared__ float smem[];
+    float* sA = smem;                  // BM * BK floats
+    float* sB = smem + BM * BK;        // BK * BN floats
+    out[threadIdx.x] = sA[0] + sB[0];
+}
+// Host: cudaFuncSetAttribute(before_smem,
+//       cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * BM * BK * sizeof(float));
 
-// More aggressive: trim an intermediate buffer used only once
-// Original: __shared__ float scratch[BLOCK];  // debug/intermediate results
-// After: accumulate directly in registers and reduce before writing to global
+// Optimized: 64x64 tile with half operands, 8 KB static smem per block.
+constexpr int BM2 = 64, BN2 = 64, BK2 = 32;
+__global__ void after_smem(float* out) {
+    __shared__ half sA[BM2][BK2];      // 64 * 32 * 2B = 4 KB
+    __shared__ half sB[BK2][BN2];      // 32 * 64 * 2B = 4 KB
+    out[threadIdx.x] = __half2float(sA[0][0]) + __half2float(sB[0][0]);
+}
+
+// More aggressive: trim an intermediate buffer used only once.
+// Before: __shared__ float scratch[BLOCK];  // debug/intermediate results
+// After:  accumulate directly in registers and reduce before writing to global.
 ```
 
 ## Caveats

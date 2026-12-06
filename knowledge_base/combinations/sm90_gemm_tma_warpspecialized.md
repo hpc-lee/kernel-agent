@@ -16,6 +16,7 @@ This is the Hopper mainline GEMM: the CTA is split into producer and consumer wa
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // sm_90a GEMM, 128x128x64 CTA tile (8 warps: 4 producer / 4 consumer), Stages = 4
 // Producer warps (warpgroup 0)                                        [warp_specialization]
 // Consumer warps (warpgroup 1) run wgmma

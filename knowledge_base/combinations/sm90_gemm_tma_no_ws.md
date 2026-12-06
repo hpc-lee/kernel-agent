@@ -16,6 +16,7 @@ This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 thre
 
 ## Code Example
 ```cuda
+// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
 // sm_90a GEMM without warp specialization: 1 warpgroup (128 threads) is
 // producer AND consumer. 128x128x64 tile, Stages = 4, MMA batches in flight = 3
 #define STAGES 4
