@@ -90,6 +90,20 @@ _COMPLEX_CODE_TOKENS = (
     "asm volatile",
     "cudagraph",
 )
+_VENDOR_CODE_TOKENS = (
+    "cutlass",
+    "cute::",
+    "cute/",
+    "cublas",
+    "cudnn",
+    "cusparse",
+    "cufft",
+    "thrust",
+    "cub::",
+)
+# Conceptual/comment-only examples: keep them in the document for humans, but
+# do not spend generation-prompt tokens on them.
+_HIDE_CODE_EXAMPLES = {"tcgen05_blackwell"}
 
 
 class KnowledgeError(ValueError):
@@ -246,16 +260,26 @@ def _generation_excerpt(
     return "\n\n".join(parts)
 
 
-def _needs_code_example(sections: dict[str, str], target_arch: str) -> bool:
+def _needs_code_example(
+    name: str, sections: dict[str, str], target_arch: str
+) -> bool:
     """Whether a Code Example is worth injecting for this document.
 
     Hopper/Blackwell techniques (sm_90+) and code that uses an explicit
-    low-level API get the example; common patterns do not.
+    low-level API get the example; common patterns do not. Vendor calls are
+    excluded (the generation prompt bans those libraries), but vendor names
+    in comments do not disqualify an otherwise native-CUDA example.
     """
+    if name in _HIDE_CODE_EXAMPLES:
+        return False
+    raw = sections.get("Code Example") or ""
+    code = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+    code = re.sub(r"//[^\n]*", "", code).lower()
+    if any(token in code for token in _VENDOR_CODE_TOKENS):
+        return False
     number, _ = _parse_sm(target_arch)
     if number is not None and number >= 90:
         return True
-    code = (sections.get("Code Example") or "").lower()
     return any(token in code for token in _COMPLEX_CODE_TOKENS)
 
 
@@ -350,9 +374,9 @@ class KnowledgeBase:
                     f"got {tuple(sections)}"
                 )
             target_arch = _target_arch(sections.get("Overview", ""))
-            include_code = _needs_code_example(sections, target_arch)
-            generation = _generation_excerpt(sections, include_code)
             name = path.stem
+            include_code = _needs_code_example(name, sections, target_arch)
+            generation = _generation_excerpt(sections, include_code)
             docs[name] = StrategyDoc(
                 name=name,
                 sections=sections,
@@ -386,9 +410,9 @@ class KnowledgeBase:
             if not members:
                 raise KnowledgeError(f"{path.name}: empty members list")
             target_arch = _target_arch(sections.get("Overview", ""))
-            include_code = _needs_code_example(sections, target_arch)
-            generation = _generation_excerpt(sections, include_code)
             name = path.stem
+            include_code = _needs_code_example(name, sections, target_arch)
+            generation = _generation_excerpt(sections, include_code)
             combinations[name] = CombinationDoc(
                 name=name,
                 sections=sections,

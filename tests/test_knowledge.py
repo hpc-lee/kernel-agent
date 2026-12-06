@@ -59,6 +59,21 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(doc.include_code_example)
         self.assertIn("## Code Example", doc.generation_excerpt)
 
+    def test_vendor_code_example_is_not_injected(self):
+        for name in (
+            "tcgen05_blackwell",
+            "tma_swizzle_bank_conflicts",
+        ):
+            with self.subTest(name=name):
+                doc = self.kb.strategy_doc(name)
+                self.assertFalse(doc.include_code_example)
+                self.assertNotIn("## Code Example", doc.generation_excerpt)
+
+    def test_tensor_core_precision_example_is_native_cuda(self):
+        doc = self.kb.strategy_doc("tensor_core_precision_tuning")
+        self.assertTrue(doc.include_code_example)
+        self.assertNotIn("cublas", doc.sections["Code Example"].lower())
+
     def test_routes_and_diagnosis(self):
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.KERNEL)), 17)

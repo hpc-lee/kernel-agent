@@ -102,14 +102,6 @@ __device__ __nv_bfloat162 bf16_fma_vec(
     return __float2bfloat162_rn(__bfloat1622float(a) * __bfloat1622float(b) + c);
 }
 
-// Example 3: FP8 GEMM call (via cuBLAS, sm_89+)
-// cublasStatus_t cublasGemmEx(
-//     handle, CUBLAS_OP_N, CUBLAS_OP_N, N, M, K,
-//     &alpha, B, CUDA_R_8F_E4M3, N, A, CUDA_R_8F_E4M3, K,
-//     &beta, C, CUDA_R_32F, N,
-//     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT
-// );
-
 // Example 4: structured sparsity (2:4 Sparse Tensor Core, sm_80+)
 // Use the nvcuda::wmma::experimental::sparse namespace
 // wmma::fragment<wmma::sparse::matrix_a, 16, 16, 32, half, ...> a_frag;
