@@ -310,6 +310,16 @@ GPU 服务每张卡一个 worker，各自固定 `CUDA_VISIBLE_DEVICES`，从同�
 
 ---
 
+## 统计来源与硬件口径
+
+- 早期历史加速比数字（知识库中引用的 H100/H800 运行）来自 H100；本机验证与当前部署是
+  A40（sm_86）。两类数字不能混为同一来源。
+- `knowledge_base/gpu/h800_*.md` 等 H800 文档是硬件事实参考，不是这些历史统计的来源。
+- 全库只有 `tma_swizzle_bank_conflicts` 的 Target architecture 行同时列出
+  H100/H800/H200（均为 sm_90a）；那是架构兼容性列表，不是统计来源。
+
+---
+
 ## 另记：初始化会回写种子目录
 
 **2026-12-06 最终决策：回写**。`KernelAgent.initialize()` 在种子需要修复时，把修复后
