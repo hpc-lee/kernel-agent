@@ -159,8 +159,6 @@ class Validation:
     shape_bench: dict
     attempt: int
     first_error: str = ""
-    # Card the GPU service used for this e2e measurement (None if unknown).
-    device: Optional[str] = None
 
 
 def _normalize_token(value: str) -> str:
@@ -1118,7 +1116,6 @@ async def repair_until_valid(
                 shape_bench=getattr(evaluator, "last_shape_bench", {}),
                 attempt=attempt,
                 first_error=first_error,
-                device=getattr(evaluator, "last_e2e_device", None),
             )
         except Exception as exc:
             report = extract_error_report(exc)

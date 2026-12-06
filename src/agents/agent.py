@@ -161,7 +161,6 @@ class KernelAgent:
             version=0,
             code=validation.code,
             e2e_ms=validation.e2e_ms,
-            device=validation.device,
             verified=not self.vacuous,
             message="initialization succeeded (seed)",
         )
@@ -173,7 +172,6 @@ class KernelAgent:
             technique=None,
             success=True,
             e2e_ms=validation.e2e_ms,
-            device=validation.device,
             verified=not self.vacuous,
             message="initialization succeeded (seed)",
         )
@@ -719,7 +717,6 @@ class KernelAgent:
                     version=self.version_count,
                     code=validation.code,
                     e2e_ms=validation.e2e_ms,
-                    device=validation.device,
                     verified=not self.vacuous,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
@@ -737,7 +734,6 @@ class KernelAgent:
                         technique=choice.name,
                         success=True,
                         e2e_ms=validation.e2e_ms,
-                        device=validation.device,
                         verified=False,
                         message=(
                             f"step {self.step_count}: WARNING: committed "
@@ -757,7 +753,6 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
-                    device=validation.device,
                     verified=not self.vacuous,
                     message=(
                         f"step {self.step_count}: passed, committed "
@@ -805,7 +800,6 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
-                    device=validation.device,
                     verified=not self.vacuous,
                     message=(
                         f"step {self.step_count}: passed, no commit, "

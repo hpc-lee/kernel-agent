@@ -52,7 +52,6 @@ def log_step(
     message: str,
     retry=None,
     retry_max=None,
-    device=None,
     verified: bool = True,
 ) -> None:
     append_jsonl(
@@ -66,7 +65,6 @@ def log_step(
             "technique": technique,
             "success": success,
             "e2e_ms": e2e_ms,
-            "device": device,
             # Only a measured row has a verification verdict.
             "verified": verified if e2e_ms is not None else None,
             "message": message,
@@ -165,7 +163,6 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
-    device=None,
     verified: bool = True,
 ) -> None:
     append_jsonl(
@@ -178,7 +175,6 @@ def log_version(
             "technique": technique,
             "success": True,
             "e2e_ms": e2e_ms,
-            "device": device,
             "verified": verified,
             "message": message,
         },
@@ -195,7 +191,6 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
-    device=None,
     verified: bool = True,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
@@ -210,7 +205,6 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
-        device=device,
         verified=verified,
     )
     return target

@@ -41,8 +41,7 @@ export COMPILE_SERVER_URL GPU_SERVER_URL
 # one queue and are NOT bound to a particular card. A given operator's V0,
 # candidate and re-measurement can therefore land on different cards, and
 # other jobs may share the card. CONCURRENCY=4 matches the worker count so the
-# regression keeps all four cards busy; the card actually used is recorded per
-# measurement (device field) for post-hoc comparison.
+# regression keeps the service queue busy.
 CONCURRENCY=4
 
 # Fixed regression set: every run uses exactly these four operators.

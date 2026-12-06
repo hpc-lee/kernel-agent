@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.adapters import GpuRunResult
 from src.agents.errors import (
     CompileError,
     ExecutionError,
@@ -333,7 +332,7 @@ class StabilityJudgementTests(unittest.IsolatedAsyncioTestCase):
                 )
 
 
-class EvaluatorDeviceTests(unittest.IsolatedAsyncioTestCase):
+class EvaluatorValidationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         handle = tempfile.NamedTemporaryFile(
             "w", suffix=".cpp", delete=False
@@ -350,23 +349,6 @@ class EvaluatorDeviceTests(unittest.IsolatedAsyncioTestCase):
         handle.close()
         self.addCleanup(Path(handle.name).unlink, missing_ok=True)
         return handle.name
-
-    async def test_validate_records_the_card_that_measured_e2e(self):
-        binary_name = self._binary()
-        stdout = (
-            "passed: 2/2 checks\n"
-            'BENCH_LINE {"key": "s", "e2e_ms": 1.5}\n'
-        )
-        with patch(
-            "src.agents.execution.compile_cu",
-            new=AsyncMock(return_value=binary_name),
-        ), patch(
-            "src.agents.execution.run_gpu_executable",
-            new=AsyncMock(return_value=GpuRunResult(stdout, "", "2")),
-        ):
-            await self.evaluator.compile_and_validate(Path("current.cu"))
-        self.assertEqual(self.evaluator.last_e2e_geomean, 1.5)
-        self.assertEqual(self.evaluator.last_e2e_device, "2")
 
     async def test_failed_validation_removes_the_binary(self):
         binary_name = self._binary()
@@ -396,18 +378,6 @@ class EvaluatorDeviceTests(unittest.IsolatedAsyncioTestCase):
                 await self.evaluator.compile_and_validate(Path("current.cu"))
         self.assertFalse(Path(binary_name).exists())
 
-    async def test_missing_device_on_the_result_leaves_it_unset(self):
-        binary_name = self._binary()
-        stdout = 'passed: 1/1 checks\nBENCH_LINE {"key": "s", "e2e_ms": 1.0}\n'
-        with patch(
-            "src.agents.execution.compile_cu",
-            new=AsyncMock(return_value=binary_name),
-        ), patch(
-            "src.agents.execution.run_gpu_executable",
-            new=AsyncMock(return_value=(stdout, "")),
-        ):
-            await self.evaluator.compile_and_validate(Path("current.cu"))
-        self.assertIsNone(self.evaluator.last_e2e_device)
 
 
 class NarrowFloatTests(unittest.TestCase):

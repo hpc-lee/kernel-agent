@@ -100,8 +100,6 @@ class GpuCommandResult(BaseModel):
     stderr: str | list[str] = []
     success: bool = False
     message: str = None
-    # Worker's CUDA_VISIBLE_DEVICES for this job (None when unknown/unpinned).
-    device: Optional[str] = None
 
 
 class GpuCommandError(Exception):
@@ -338,11 +336,6 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
     while True:
         queue_item = await QUEUE.get()
         completion_future = queue_item[-1]  # Future is always the last item
-        binary_path = queue_item[0]
-        # Effective env (with this worker's pinning) must be visible to the
-        # error paths so a failed job still reports the card it ran on.
-        eff_env_vars: dict = {}
-        gpu_visible: Optional[str] = None
 
         try:
             if len(queue_item) == 7:
@@ -365,7 +358,7 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
                 eff_env_vars["CUDA_VISIBLE_DEVICES"] = gpu_id
             # Ensure TF32 override is stable unless caller requested otherwise.
             eff_env_vars.setdefault("NVIDIA_TF32_OVERRIDE", "0")
-            gpu_visible = eff_env_vars.get("CUDA_VISIBLE_DEVICES")
+            gpu_visible = eff_env_vars.get("CUDA_VISIBLE_DEVICES", "<unset>")
             logger.info(
                 f"[Worker {worker_id}]: Assigned GPU CUDA_VISIBLE_DEVICES={gpu_visible} for binary {binary_path}"
             )
@@ -389,15 +382,17 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
             cleanup_temp_file(binary_path)
 
             completion_future.set_result(
-                GpuCommandResult(
-                    success=True,
-                    stdout=stdout_list,
-                    stderr=stderr_list,
-                    device=gpu_visible,
-                )
+                GpuCommandResult(success=True, stdout=stdout_list, stderr=stderr_list)
             )
 
         except GpuCommandError as e:
+            binary_path = queue_item[0]
+            # Best-effort GPU attribution for failures too
+            gpu_visible = None
+            try:
+                gpu_visible = (env_vars or {}).get("CUDA_VISIBLE_DEVICES")
+            except Exception:
+                gpu_visible = None
             logger.error(
                 f"[Worker {worker_id}]: Error executing binary {binary_path}"
                 f"{' on CUDA_VISIBLE_DEVICES=' + str(gpu_visible) if gpu_visible is not None else ''}: {e.error_message}"
@@ -406,11 +401,7 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
             cleanup_temp_file(binary_path)
 
             completion_future.set_result(
-                GpuCommandResult(
-                    success=False,
-                    message=e.error_message,
-                    device=gpu_visible,
-                )
+                GpuCommandResult(success=False, message=e.error_message)
             )
         except Exception as e:
             logger.error(f"[Worker {worker_id}]: Unexpected error: {str(e)}")
@@ -420,11 +411,7 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
                 cleanup_temp_file(queue_item[0])
 
             completion_future.set_result(
-                GpuCommandResult(
-                    success=False,
-                    message=f"Internal error: {str(e)}",
-                    device=gpu_visible,
-                )
+                GpuCommandResult(success=False, message=f"Internal error: {str(e)}")
             )
         finally:
             QUEUE.task_done()
