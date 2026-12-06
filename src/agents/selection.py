@@ -974,12 +974,9 @@ async def repair_until_valid(
                 technique=technique,
                 success=False,
                 e2e_ms=None,
-                message=(
-                    f"step {step}, retry {attempt}/{max_attempts}: "
-                    f"{error_type}"
-                ),
-                retry=attempt,
-                retry_max=max_attempts,
+                message=f"step {step}: {error_type}",
+                retry=attempt - 1,
+                retry_max=max(0, max_attempts - 1),
             )
             if attempt >= max_attempts:
                 raise
@@ -990,7 +987,8 @@ async def repair_until_valid(
                 )
                 raise
             logger.warning(
-                f"Step {step}, retry {attempt}/{max_attempts} failed: {report}"
+                f"Step {step}: validation failed ({error_type}); "
+                f"requesting repair: {report}"
             )
             pitfalls = kb.match_pitfall(report, kind=failure_kind)
             prompt = build_repair_prompt(

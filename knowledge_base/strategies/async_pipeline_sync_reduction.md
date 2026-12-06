@@ -43,6 +43,8 @@ Source anchor: CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies usin
 5. Combine with `cp.async`: the async copies' completion is tracked by the mbarrier/pipeline
 6. Use a multi-stage pipeline (2-4 stages) to balance latency hiding against resource usage
 7. Note that per-thread waits (e.g., `__pipeline_wait_prior`) do not make other threads' shared memory writes visible; a block-level barrier or an mbarrier-protected stage hand-off is still needed for cross-thread visibility
+8. Multi-stage pipelines can size their shared state with `cuda::pipeline_shared_state<cuda::thread_scope_block, Stages>`; keep 2-4 stages in flight so latency hiding is balanced against shared-memory use
+9. On sm_90+ the same arrive/wait pattern extends to thread clusters and TMA: `cp.async.bulk.tensor` can arrive at an mbarrier automatically when the bulk copy completes, so the consumer waits only on the stage it needs
 
 ## Code Example
 

@@ -1,12 +1,12 @@
 # async_sync_elimination
 
 ## Overview
-- Members (in application order): async_pipeline_sync_reduction -> mbarrier_pipeline_synchronization -> warp_specialization
+- Members (in application order): async_pipeline_sync_reduction -> warp_specialization
 - Target architecture: sm_90a
 - Bottleneck type: synchronization (block-wide barriers serialize the sm_90a pipeline)
 
 ## Principle
-`async_pipeline_sync_reduction` is the goal: replace the `__syncthreads()`-per-stage producer-consumer rendezvous with phase-based synchronization, so only the threads that actually need a tile block on it. `mbarrier_pipeline_synchronization` is the mechanism: arrive/wait phase counters where `cp.async.bulk.tensor` (TMA) can arrive at the mbarrier automatically on completion, so a consumer's `__mbarrier_test_wait` spins only on the data it needs while the producer keeps loading. `warp_specialization` creates the partition that makes this pay: a small producer warpgroup issues bulk copies and arrives, the consumer warpgroups wait on the mbarrier, run tensor-core MMA, and release the stage through a second (empty) barrier set, so producers never block on consumers' compute. The handoff chain per stage is: producer loads stage s and arrives on `ready_bar[s]`; consumer's `test_wait` passes; consumer computes; consumer arrives on `empty_bar[s]`; producer's wait on `empty_bar[s]` passes and the stage is reused. This requires an sm_90a warp-specialized kernel for the TMA-accelerated producer path; the expected arrival counts must match exactly and producers must `arrive_and_drop` on exit or the consumers hang.
+`async_pipeline_sync_reduction` is both the goal and the mechanism: replace the `__syncthreads()`-per-stage producer-consumer rendezvous with mbarrier / `cuda::pipeline` phase counters, so only the threads that actually need a tile block on it. With TMA (`cp.async.bulk.tensor`) the copy can arrive at the mbarrier automatically on completion, so a consumer's `__mbarrier_test_wait` spins only on the data it needs while the producer keeps loading; the strategy document covers both the high-level `cuda::pipeline` API and the low-level mbarrier arrive/wait primitives. `warp_specialization` creates the partition that makes this pay: a small producer warpgroup issues bulk copies and arrives, the consumer warpgroups wait on the mbarrier, run tensor-core MMA, and release the stage through a second (empty) barrier set, so producers never block on consumers' compute. The handoff chain per stage is: producer loads stage s and arrives on `ready_bar[s]`; consumer's `test_wait` passes; consumer computes; consumer arrives on `empty_bar[s]`; producer's wait on `empty_bar[s]` passes and the stage is reused. This requires an sm_90a warp-specialized kernel for the TMA-accelerated producer path; the expected arrival counts must match exactly and producers must `arrive_and_drop` on exit or the consumers hang.
 
 CUTLASS implements the same handoff in `include/cutlass/pipeline/sm90_pipeline.hpp` (`PipelineTmaAsync`, `PipelineAsync`) and `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (producer/consumer warpgroup roles).
 
@@ -26,7 +26,7 @@ __global__ void ws_gemm_pipeline(const half* A, const half* B, float* C,
                                  int M, int N, int K) {
     __shared__ half sA[NUM_STAGES][128][64];
     __shared__ half sB[NUM_STAGES][64][128];
-    // mbarrier_pipeline_synchronization: two barrier sets per stage
+    // async_pipeline_sync_reduction: two barrier sets per stage
     __shared__ __mbarrier_t ready_bar[NUM_STAGES];   // data ready for consumers
     __shared__ __mbarrier_t empty_bar[NUM_STAGES];   // stage free for producers
 
@@ -76,4 +76,4 @@ __global__ void ws_gemm_pipeline(const half* A, const half* B, float* C,
 
 ## References
 - CUTLASS template: include/cutlass/gemm/kernel/sm90_mma_tma_gmma_ss_warpspecialized.hpp (canonical warp-specialized TMA + mbarrier mainloop, referenced by warp_specialization.md)
-- Member strategy docs: strategies/async_pipeline_sync_reduction.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md
+- Member strategy docs: strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md

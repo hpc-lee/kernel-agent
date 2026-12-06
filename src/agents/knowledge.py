@@ -190,6 +190,24 @@ def _parse_sm(value: str) -> tuple[Optional[int], bool]:
     return int(match.group(1)), match.group(2) == "a"
 
 
+def _parse_sm_tokens(value: str) -> list[tuple[int, bool]]:
+    """All ``sm_<number>[a]`` tokens in a Target architecture line.
+
+    A line may list several families (for example
+    ``sm_90a, sm_100a, sm_101a, sm_103a, sm_120a``); taking only the first
+    token would hide the later entries.  Duplicates are removed while order
+    is preserved.
+    """
+    tokens: list[tuple[int, bool]] = []
+    for number, suffix in re.findall(
+        r"sm_(\d+)([a-z]?)", (value or "").lower()
+    ):
+        token = (int(number), suffix == "a")
+        if token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
 def _arch_family(number: int) -> str:
     if number < 90:
         return "pre_hopper"
@@ -202,41 +220,57 @@ def _arch_family(number: int) -> str:
     return "other"
 
 
-def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
-    """Whether a Target architecture line can run on ``gpu_sm``.
-
-    Numeric ``sm_NN`` is not a total order.  ``sm_120`` is consumer
-    Blackwell, not a superset of ``sm_100a``; ``sm_90a`` features (wgmma,
-    setmaxnreg) do not follow the numeric floor to later architectures.  An
-    empty ``gpu_sm`` disables the filter.
-    """
-    target_num, target_a = _parse_sm(gpu_sm)
-    if target_num is None:
-        return True
-    line = (target_arch or "").strip().lower()
-    if not line or line.startswith("all"):
-        return True
-    doc_num, doc_a = _parse_sm(line)
-    if doc_num is None:
-        return True
-    if doc_num > target_num:
+def _arch_token_compatible(
+    doc_number: int,
+    doc_a: bool,
+    target_number: int,
+    target_a: bool,
+) -> bool:
+    """Whether one documented SM token is usable on one target SM."""
+    if doc_number > target_number:
         return False
-    doc_family = _arch_family(doc_num)
-    target_family = _arch_family(target_num)
+    doc_family = _arch_family(doc_number)
+    target_family = _arch_family(target_number)
     if doc_family == "pre_hopper":
         # Generic sm_80/sm_86/sm_89 features remain available on newer SMs.
         return True
     if doc_family == "hopper":
         if doc_a:
-            # wgmma / setmaxnreg are sm_90a-specific.
+            # wgmma features are sm_90a-specific and do not follow the floor.
             return target_family == "hopper" and target_a
         # sm_90+ generic features (TMA, clusters, mbarrier) exist on newer SMs.
         return target_family in ("hopper", "blackwell_dc", "blackwell_consumer")
     if doc_family == "blackwell_dc":
         return target_family == "blackwell_dc" and (not doc_a or target_a)
     if doc_family == "blackwell_consumer":
-        return target_family == "blackwell_consumer"
+        return target_family == "blackwell_consumer" and (not doc_a or target_a)
     return True
+
+
+def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
+    """Whether a Target architecture line can run on ``gpu_sm``.
+
+    Numeric ``sm_NN`` is not a total order.  ``sm_120`` is consumer
+    Blackwell, not a superset of ``sm_100a``; ``sm_90a`` features (wgmma)
+    do not follow the numeric floor to later architectures.  A line may list
+    several compatible tokens (``sm_90a, sm_100a, sm_103a, sm_120a``); the
+    document is usable when any token matches.  An empty ``gpu_sm`` disables
+    the filter.
+    """
+    targets = _parse_sm_tokens(gpu_sm)
+    if not targets:
+        return True
+    line = (target_arch or "").strip().lower()
+    if not line or line.startswith("all"):
+        return True
+    docs = _parse_sm_tokens(line)
+    if not docs:
+        return True
+    return any(
+        _arch_token_compatible(doc_number, doc_a, target_number, target_a)
+        for doc_number, doc_a in docs
+        for target_number, target_a in targets
+    )
 
 
 def _generation_excerpt(
@@ -513,15 +547,29 @@ class KnowledgeBase:
             missing = sorted(technique_names - doc_names)
             extra = sorted(doc_names - technique_names)
             raise KnowledgeError(
-                "strategy docs do not match the 102 techniques: "
+                "strategy docs do not match the techniques in the database: "
                 f"missing={missing[:5]}, extra={extra[:5]}"
             )
+
+        routes_by_technique: dict[str, set[Route]] = {}
+        for bottleneck in self.bottlenecks.values():
+            for technique in bottleneck.techniques:
+                routes_by_technique.setdefault(technique.name, set()).add(
+                    bottleneck.route
+                )
+
         for combination in self._combinations.values():
             unknown = [m for m in combination.members if m not in technique_names]
             if unknown:
                 raise KnowledgeError(
                     f"combination {combination.name}: unknown members {unknown}"
                 )
+            if len(set(combination.members)) != len(combination.members):
+                raise KnowledgeError(
+                    f"combination {combination.name}: duplicate members "
+                    f"{combination.members}"
+                )
+
         mounted = set()
         for bottleneck in self.bottlenecks.values():
             unknown = [
@@ -537,6 +585,24 @@ class KnowledgeBase:
             raise KnowledgeError(
                 f"combinations not mounted under any bottleneck: {unmounted}"
             )
+
+        # A combination is offered inside one route's menu; every member must
+        # therefore also be reachable as a single technique from that route.
+        # This catches launcher-only techniques leaking into kernel recipes
+        # (the old gemm_softmax_fusion / kernel_fusion case).
+        for combination in self._combinations.values():
+            mount_routes = {
+                bottleneck.route
+                for bottleneck in self.bottlenecks.values()
+                if combination.name in bottleneck.combinations
+            }
+            for route in mount_routes:
+                for member in combination.members:
+                    if route not in routes_by_technique.get(member, set()):
+                        raise KnowledgeError(
+                            f"combination {combination.name}: member {member} "
+                            f"is not reachable from the {route.value} route"
+                        )
 
         self._stats = {
             "bottlenecks": len(self.bottlenecks),
@@ -555,11 +621,11 @@ class KnowledgeBase:
             "pitfalls": len(self._pitfalls),
         }
         expected = {
-            "bottlenecks": 19,
-            "optimizations": 139,
-            "unique_techniques": 102,
-            "combination_refs": 38,
-            "strategy_docs": 102,
+            "bottlenecks": 24,
+            "optimizations": 155,
+            "unique_techniques": 99,
+            "combination_refs": 41,
+            "strategy_docs": 99,
             "combination_docs": 30,
             "bind_rules": 1,
             "constraints": 10,

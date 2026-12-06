@@ -2,7 +2,7 @@
 
 ## Overview
 - Members (in application order): tma_async_copy -> cp_async_pipelining -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> tensor_core_precision_tuning
-- Target architecture: sm_100a, sm_101a
+- Target architecture: sm_100a, sm_101a, sm_103a
 - Bottleneck type: compute throughput (Blackwell block-scaled FP8 GEMM; tensor cores and TMEM must be fed continuously)
 
 ## Principle
@@ -11,7 +11,7 @@ Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` bloc
 CUTLASS's reference is `include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp` (`MainloopSm100TmaUmmaWarpSpecializedBlockScaled`), with scale-factor streams and `SmemLayoutSFA/SFB`.
 
 ## Applicable Scenarios
-- the target is sm_100a or sm_101a
+- the target is sm_100a, sm_101a, or sm_103a
 - block-scaled FP8 operands with per-block scale factors
 - TMA and the tcgen05 mainloop are available
 - the problem is large enough to amortize TMEM allocation and scale-factor loads
@@ -55,7 +55,7 @@ void mma_loop() {
 
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
-    pipeline.consumer_wait(st);              // [mbarrier_pipeline_synchronization]
+    pipeline.consumer_wait(st);              // [async_pipeline_sync_reduction]
     accumulator_pipeline.producer_acquire(acc_pipe);   // TMEM buffer empty
 
     // move scale factors smem -> TMEM with UTCCP before the MMAs
@@ -77,5 +77,4 @@ void mma_loop() {
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecializedBlockScaled<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ...>`; four TMA streams A/B/SFA/SFB under one `PipelineTmaUmmaAsync<Stages>` barrier, `SmemLayoutSFA/SFB` with `PIPE = Stages`, `make_utccp_copy(SM100_UTCCP_4x32dp128bit_2cta/1cta)` smem->TMEM, TMEM `tCtSFA/tCtSFB` fragments, `UMMA::ScaleOut`, runtime `a_format_/b_format_`)
 - CUTLASS `include/cutlass/gemm/collective/sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp` (cp.async scale-factor stream variant)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/cp_async_pipelining.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/tensor_core_precision_tuning.md
 - Member strategy docs: strategies/tma_async_copy.md, strategies/cp_async_pipelining.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/tensor_core_precision_tuning.md

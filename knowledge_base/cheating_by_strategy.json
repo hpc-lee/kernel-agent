@@ -50,7 +50,6 @@
     "compression_techniques": "C1, C4",
     "grid_size_optimization": "C2",
     "instruction_reordering": "C3",
-    "kernel_fusion": "C1",
     "launch_bounds_tuning": "C6",
     "memory_compute_overlap_pipeline": "C2",
     "multiple_accumulators": "C1, C9",
@@ -60,6 +59,7 @@
     "shared_memory_reuse": "C2",
     "specialized_instruction_usage": "C2, C6",
     "temporal_locality_optimization": "C2",
-    "thread_coarsening": "C1, C5"
+    "thread_coarsening": "C1, C5",
+    "fused_operations": "C1"
   }
 }

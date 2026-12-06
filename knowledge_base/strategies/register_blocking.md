@@ -51,6 +51,13 @@ Source anchor: CUDA C++ Programming Guide §10.39 "Maximum Number of Registers p
 5. **`#pragma unroll`**: unroll both the inner K loop and the TMxTN multiply-accumulate loop
    to eliminate loop overhead and let the compiler schedule instructions better.
 6. **Write back at the end**: write the TMxTN results to global memory after the loop.
+7. **Size the GEMM subtile hierarchy**: choose a per-warp output subtile (e.g. 16x16 for low
+   register use, 32x32 or 64x32 for higher reuse) and partition a CTA tile such as 128x128
+   among the warps. A warp computing a 64x64 subtile reads only 64 A elements and 64 B
+   elements per K step for 4096 FMAs, so each operand is reused about 64 times.
+8. **Tensor-core variant**: load the A/B fragments for the subtile and issue `mma.sync` for
+   every output position; the register tile is the accumulator fragment. Keep enough
+   independent accumulators in flight to hide MMA latency.
 
 ## Code Example
 

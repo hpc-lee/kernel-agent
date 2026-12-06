@@ -35,7 +35,8 @@ __all__ = [
 ]
 
 # Detail metrics, grouped for prompt rendering: the 30 from ncu_profiling.md
-# plus the FP64 pipe, L2 atomic traffic, and the remaining warp-stall reasons.
+# plus the FP64 pipe, L2 atomic traffic, LSU wavefronts, local-memory spill
+# instructions, fence requests, and the remaining warp-stall reasons.
 # Names and suffixes verified with `ncu --query-metrics` on NCU 2022.3 / A40.
 PROFILE_METRIC_GROUPS = [
     (
@@ -80,6 +81,7 @@ PROFILE_METRIC_GROUPS = [
     (
         "Pipe Utilization",
         [
+            ("smsp__inst_executed.sum", "Warp instructions executed"),
             (
                 "sm__inst_executed_pipe_tensor.avg.pct_of_peak_sustained_active",
                 "Tensor core utilization",
@@ -128,8 +130,28 @@ PROFILE_METRIC_GROUPS = [
                 "Local memory store sectors (register spills)",
             ),
             (
+                "smsp__inst_executed_op_local_ld.sum",
+                "Local load instructions (register spills)",
+            ),
+            (
+                "smsp__inst_executed_op_local_st.sum",
+                "Local store instructions (register spills)",
+            ),
+            (
+                "l1tex__data_pipe_lsu_wavefronts_mem_lg.sum",
+                "LSU global/local wavefronts",
+            ),
+            (
+                "l1tex__data_pipe_lsu_wavefronts_mem_shared.sum",
+                "LSU shared wavefronts",
+            ),
+            (
                 "lts__t_sectors_srcunit_tex_op_atom.sum",
                 "L2 atomic sectors (global atomics)",
+            ),
+            (
+                "lts__t_requests_aperture_device_op_membar.sum",
+                "Device memory barrier requests",
             ),
         ],
     ),

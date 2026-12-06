@@ -1,7 +1,7 @@
 # sm90_gemm_tma_no_ws
 
 ## Overview
-- Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> wgmma_async -> multi_stage_software_pipeline
+- Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> wgmma_async -> multi_stage_software_pipeline
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM without warp specialization; TMA producer and wgmma consumer share warps)
 
@@ -40,7 +40,7 @@ __syncthreads();                                    // pipeline init visible to 
 float acc[M][N];                                    // register accumulator tile
 for (int k = 0; k < K_TILES; ++k) {
   int st = k % STAGES;
-  mbarrier_wait(bar[st], phase(st));                // [mbarrier_pipeline_synchronization]
+  mbarrier_wait(bar[st], phase(st));                // [async_pipeline_sync_reduction]
 
   wgmma_desc dA = smem_desc(sA[st]), dB = smem_desc(sB[st]);
   warpgroup_arrive();                               // start async batch
@@ -64,5 +64,4 @@ warpgroup_wait(0);                                  // drain
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` (CollectiveMma for `MainloopSm90TmaGmma<Stages, ClusterShape, PipelineAsyncMmaStages>`; `ThreadCount = size(TiledMma)`, role `ProducerConsumer`, `K_PIPE_MAX/K_PIPE_MMAS/K_PIPE_TMAS`, prologue TMA count `min(K_PIPE_MAX, k_tile_count)`, `warpgroup_wait<K_PIPE_MMAS>`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/wgmma_async.md, strategies/multi_stage_software_pipeline.md
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/wgmma_async.md, strategies/multi_stage_software_pipeline.md
+- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/wgmma_async.md, strategies/multi_stage_software_pipeline.md

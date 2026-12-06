@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -356,6 +357,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(excluded[2], set())
         self.assertEqual(self.agent.version_count, 2)
         self.assertEqual(self.agent.tried_on_version, {"fused_operations"})
+        entries = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if json.loads(line)["step"] > 0
+        ]
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertEqual(entry["retry"], 0)
+            self.assertEqual(entry["retry_max"], 10)
+            self.assertNotIn("retry", entry["message"].lower())
 
     async def test_valid_candidate_clears_failure_streak_without_commit(self):
         await self._initialize()

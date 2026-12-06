@@ -13,9 +13,7 @@ wgmma / tcgen05 / TMA / cluster / TF32 / inline PTX); common patterns
 (vectorization, tiling, unrolling, occupancy) omit it. If the file is missing,
 the short description from the knowledge base is used as fallback.
 
-Total: 102 strategy documents, matching the 102 techniques
-in the company 19-bottleneck set. A technique shared by several bottlenecks appears
-under each of them in the index.
+Total: 99 strategy documents, matching the 99 techniques in the 24-bottleneck set (22 kernel + 2 launcher). A technique shared by several bottlenecks appears under each of them in the index.
 
 ## Document Template
 
@@ -37,15 +35,16 @@ under each of them in the index.
 
 ## Document Index by Bottleneck Category
 
-### high_level_inefficiency (6)
+### high_level_inefficiency (7)
 - algorithmic_changes.md
 - redundant_computation_elimination.md
 - data_structure_optimizations.md
 - stream_compaction.md
 - redundant_access_elimination.md
 - tensor_core_precision_tuning.md
+- fused_operations.md
 
-### memory_bandwidth_saturated (17)
+### memory_bandwidth_saturated (14)
 - vectorized_memory_access.md
 - memory_coalescing_optimization.md
 - shared_memory_tiling.md
@@ -53,15 +52,12 @@ under each of them in the index.
 - compression_techniques.md
 - tma_async_copy.md
 - redundant_access_elimination.md
-- bank_conflict_padding.md
 - cache_access_hints.md
-- fast_math_optimization.md
 - grid_size_optimization.md
 - mathematical_transformation.md
 - occupancy_memory_codesign.md
 - prefetching_strategies.md
 - resource_balanced_design.md
-- shared_memory_optimization.md
 - tma_swizzle_bank_conflicts.md
 
 ### memory_latency_bound (18)
@@ -73,7 +69,7 @@ under each of them in the index.
 - cp_async_pipelining.md
 - double_buffering.md
 - constant_memory_usage.md
-- mbarrier_pipeline_synchronization.md
+- async_pipeline_sync_reduction.md
 - occupancy_memory_codesign.md
 - hierarchical_tiling.md
 - resource_balanced_design.md
@@ -83,6 +79,12 @@ under each of them in the index.
 - data_layout_transformation.md
 - memory_layout_permutation.md
 - vectorized_memory_access.md
+
+### lsu_wavefront_bound (4)
+- vectorized_memory_access.md
+- memory_coalescing_optimization.md
+- data_layout_transformation.md
+- memory_layout_permutation.md
 
 ### memory_bank_conflicts (5)
 - bank_conflict_padding.md
@@ -104,7 +106,7 @@ under each of them in the index.
 - fast_math_optimization.md
 - specialized_instruction_usage.md
 - SIMD_operations.md
-- register_tiling_gemm.md
+- register_blocking.md
 - warp_tiling.md
 - mma_sync_instructions.md
 - multi_stage_software_pipeline.md
@@ -115,14 +117,18 @@ under each of them in the index.
 - tmem_allocation_tuning.md
 - tma_swizzle_bank_conflicts.md
 
-### instruction_mix_suboptimal (7)
+### instruction_mix_suboptimal (5)
 - instruction_scheduling_optimization.md
 - loop_fusion_optimization.md
 - mathematical_transformation.md
 - loop_unrolling.md
 - integer_arithmetic_optimization.md
-- bank_conflict_padding.md
-- memory_layout_permutation.md
+
+### instruction_cache_bound (4)
+- loop_fusion_optimization.md
+- loop_unrolling.md
+- constant_memory_usage.md
+- read_only_cache_optimization.md
 
 ### thread_divergence_high (4)
 - predicated_execution.md
@@ -139,6 +145,12 @@ under each of them in the index.
 - occupancy_api_tuning.md
 - setmaxnreg_register_reallocation.md
 
+### local_memory_spill (4)
+- spill_elimination.md
+- register_pressure_reduction.md
+- launch_bounds_tuning.md
+- algorithmic_register_reduction.md
+
 ### low_occupancy_shared_memory (6)
 - shared_memory_optimization.md
 - dynamic_shared_memory.md
@@ -147,7 +159,7 @@ under each of them in the index.
 - occupancy_api_tuning.md
 - dynamic_smem_opt_in.md
 
-### insufficient_parallelism (9)
+### insufficient_parallelism (10)
 - thread_coarsening.md
 - persistent_kernels.md
 - grid_size_optimization.md
@@ -157,17 +169,16 @@ under each of them in the index.
 - atomic_optimization.md
 - thread_block_cluster.md
 - workload_balancing.md
+- algorithmic_changes.md
 
-### hybrid_bound (6)
+### hybrid_bound (5)
 - memory_compute_overlap.md
 - adaptive_block_sizing.md
 - algorithmic_optimization.md
 - fused_operations.md
 - SIMD_operations.md
-- bank_conflict_padding.md
 
-### api_overhead_dominant (7)
-- kernel_fusion.md
+### api_overhead_dominant (6)
 - cuda_graphs.md
 - persistent_kernels.md
 - asynchronous_execution.md
@@ -192,16 +203,18 @@ under each of them in the index.
 - warp_level_synchronization.md
 - async_pipeline_sync_reduction.md
 
-### dependency_latency_bound (5)
+### memory_fence_bound (3)
+- reduce_synchronization_frequency.md
+- warp_level_synchronization.md
+- cooperative_groups.md
+
+### dependency_latency_bound (3)
 - multiple_accumulators.md
 - instruction_reordering.md
 - fma_conversion.md
-- bank_conflict_padding.md
-- memory_layout_permutation.md
 
-### shared_memory_bandwidth_saturated (8)
+### shared_memory_bandwidth_saturated (7)
 - data_layout_transformation.md
-- register_tiling_gemm.md
 - thread_coarsening.md
 - double_buffering.md
 - cp_async_pipelining.md
@@ -209,15 +222,18 @@ under each of them in the index.
 - register_blocking.md
 - bank_conflict_padding.md
 
-### l2_bandwidth_saturated (11)
-- register_tiling_gemm.md
+### l2_bandwidth_saturated (8)
 - register_blocking.md
 - shared_memory_reuse.md
 - cache_blocking_algorithms.md
 - memory_layout_permutation.md
 - access_pattern_swizzling.md
-- bank_conflict_padding.md
 - data_layout_transformation.md
 - spill_elimination.md
-- integer_arithmetic_optimization.md
 - tma_async_copy.md
+
+### atomic_contention (4)
+- atomic_optimization.md
+- warp_reduction_pattern.md
+- block_reduction_pattern.md
+- multiple_accumulators.md

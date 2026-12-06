@@ -29,6 +29,8 @@ Common fusion scenarios:
 
 Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`.
 
+Launcher-side note: when the sequence is many short kernels and launch overhead dominates, the same fusion also reduces launch count and graph-node count. The fusion body still lives in the kernel; host code can only capture the already-fused sequence. Pair it with CUDA Graphs and stream-ordered allocation rather than trying to merge kernels from the launcher.
+
 ## Applicable Scenarios
 
 - Multiple small consecutive kernels whose intermediate results are transient and need not be preserved

@@ -620,13 +620,11 @@ class KernelAgent:
                     success=True,
                     e2e_ms=validation.e2e_ms,
                     message=(
-                        f"step {self.step_count}, retry "
-                        f"{validation.attempt}/{selection.MAX_FIX_ATTEMPTS}: "
-                        f"passed, committed V{self.version_count - 1}, "
-                        f"speedup {speedup:.2f}x"
+                        f"step {self.step_count}: passed, committed "
+                        f"V{self.version_count - 1}, speedup {speedup:.2f}x"
                     ),
-                    retry=validation.attempt,
-                    retry_max=selection.MAX_FIX_ATTEMPTS,
+                    retry=validation.attempt - 1,
+                    retry_max=selection.MAX_REPAIR_CALLS,
                 )
             else:
                 lesson = (
@@ -652,12 +650,11 @@ class KernelAgent:
                     success=True,
                     e2e_ms=validation.e2e_ms,
                     message=(
-                        f"step {self.step_count}, retry "
-                        f"{validation.attempt}/{selection.MAX_FIX_ATTEMPTS}: "
-                        f"passed, no commit, speedup {speedup:.2f}x"
+                        f"step {self.step_count}: passed, no commit, "
+                        f"speedup {speedup:.2f}x"
                     ),
-                    retry=validation.attempt,
-                    retry_max=selection.MAX_FIX_ATTEMPTS,
+                    retry=validation.attempt - 1,
+                    retry_max=selection.MAX_REPAIR_CALLS,
                 )
 
             drought = self.step_count - self.last_commit_step

@@ -6,6 +6,7 @@ from src.agents.knowledge import (
     STRATEGY_SECTIONS,
     KnowledgeBase,
     Route,
+    arch_compatible,
 )
 
 
@@ -16,11 +17,11 @@ class KnowledgeLoadTests(unittest.TestCase):
 
     def test_counts(self):
         expected = {
-            "bottlenecks": 19,
-            "optimizations": 139,
-            "unique_techniques": 102,
-            "combination_refs": 38,
-            "strategy_docs": 102,
+            "bottlenecks": 24,
+            "optimizations": 155,
+            "unique_techniques": 99,
+            "combination_refs": 41,
+            "strategy_docs": 99,
             "combination_docs": 30,
             "bind_rules": 1,
             "constraints": 10,
@@ -76,7 +77,7 @@ class KnowledgeLoadTests(unittest.TestCase):
 
     def test_routes_and_diagnosis(self):
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
-        self.assertEqual(len(self.kb.bottlenecks_for_route(Route.KERNEL)), 17)
+        self.assertEqual(len(self.kb.bottlenecks_for_route(Route.KERNEL)), 22)
         self.assertEqual(
             self.kb.bottleneck("thread_divergence_high").diagnosis_method,
             "code+ncu",
@@ -143,6 +144,141 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertNotIn("sm90_gemm_tma_warpspecialized", combos120)
         self.assertNotIn("sm100_gemm_tcgen05_mainline", combos120)
         self.assertIn("sm80_gemm_cpasync_multistage", combos120)
+
+    def test_new_bottleneck_categories(self):
+        expected = {
+            "atomic_contention": {
+                "atomic_optimization",
+                "warp_reduction_pattern",
+                "block_reduction_pattern",
+                "multiple_accumulators",
+            },
+            "lsu_wavefront_bound": {
+                "vectorized_memory_access",
+                "memory_coalescing_optimization",
+                "data_layout_transformation",
+                "memory_layout_permutation",
+            },
+            "instruction_cache_bound": {
+                "loop_fusion_optimization",
+                "loop_unrolling",
+                "constant_memory_usage",
+                "read_only_cache_optimization",
+            },
+            "memory_fence_bound": {
+                "reduce_synchronization_frequency",
+                "warp_level_synchronization",
+                "cooperative_groups",
+            },
+            "local_memory_spill": {
+                "spill_elimination",
+                "register_pressure_reduction",
+                "launch_bounds_tuning",
+                "algorithmic_register_reduction",
+            },
+        }
+        for name, techniques in expected.items():
+            with self.subTest(name=name):
+                bottleneck = self.kb.bottleneck(name)
+                self.assertEqual(
+                    {t.name for t in bottleneck.techniques}, techniques
+                )
+                self.assertEqual(bottleneck.route, Route.KERNEL)
+                self.assertTrue(bottleneck.profiler_signals)
+
+    def test_near_duplicate_strategies_are_merged(self):
+        for name in (
+            "kernel_fusion",
+            "mbarrier_pipeline_synchronization",
+            "register_tiling_gemm",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(self.kb.strategy_doc(name))
+        self.assertIn("C1.", self.kb.match_cheating("fused_operations"))
+
+    def test_combinations_have_unique_members_and_one_route(self):
+        routes_by_technique = {}
+        for bottleneck in self.kb.bottlenecks.values():
+            for technique in bottleneck.techniques:
+                routes_by_technique.setdefault(technique.name, set()).add(
+                    bottleneck.route
+                )
+        for combination in self.kb.all_combinations():
+            with self.subTest(name=combination.name):
+                self.assertEqual(
+                    len(combination.members),
+                    len(set(combination.members)),
+                )
+                mount_routes = {
+                    bottleneck.route
+                    for bottleneck in self.kb.bottlenecks.values()
+                    if combination.name in bottleneck.combinations
+                }
+                self.assertTrue(mount_routes)
+                for route in mount_routes:
+                    for member in combination.members:
+                        self.assertIn(
+                            route,
+                            routes_by_technique.get(member, set()),
+                            f"{combination.name}: {member} not on {route}",
+                        )
+
+    def test_sm103a_and_sm120_compatibility(self):
+        def techniques(sm):
+            return {
+                t.name
+                for t in self.kb.techniques_for(
+                    "compute_throughput_saturated", sm
+                )
+            }
+
+        sm103a = techniques("sm_103a")
+        sm120 = techniques("sm_120")
+        self.assertIn("tcgen05_blackwell", sm103a)
+        self.assertIn("tmem_allocation_tuning", sm103a)
+        self.assertNotIn("wgmma_async", sm103a)
+
+        self.assertNotIn("tcgen05_blackwell", sm120)
+        self.assertNotIn("tmem_allocation_tuning", sm120)
+        self.assertNotIn("wgmma_async", sm120)
+
+        occupancy103 = {
+            t.name
+            for t in self.kb.techniques_for(
+                "low_occupancy_register_pressure", "sm_103a"
+            )
+        }
+        occupancy120 = {
+            t.name
+            for t in self.kb.techniques_for(
+                "low_occupancy_register_pressure", "sm_120"
+            )
+        }
+        self.assertIn("setmaxnreg_register_reallocation", occupancy103)
+        self.assertNotIn("setmaxnreg_register_reallocation", occupancy120)
+
+        combos103 = {
+            c.name
+            for c in self.kb.combinations_for(
+                "compute_throughput_saturated", "sm_103a"
+            )
+        }
+        self.assertIn("sm100_gemm_tcgen05_mainline", combos103)
+        self.assertIn("sm100_gemm_blockscaled_fp8", combos103)
+
+        # A-variant features stay on their own target: sm_120a is not sm_120.
+        self.assertTrue(
+            arch_compatible("sm_90a, sm_100a, sm_103a, sm_120a", "sm_120a")
+        )
+        self.assertFalse(
+            arch_compatible("sm_120a", "sm_120")
+        )
+        self.assertTrue(
+            arch_compatible("sm_100a, sm_101a, sm_103a", "sm_103a")
+        )
+        self.assertFalse(
+            arch_compatible("sm_100a, sm_101a, sm_103a", "sm_120")
+        )
 
 
 class MatcherTests(unittest.TestCase):

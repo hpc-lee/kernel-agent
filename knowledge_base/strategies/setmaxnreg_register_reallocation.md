@@ -1,7 +1,7 @@
 # setmaxnreg_register_reallocation
 
 ## Overview
-- Target architecture: sm_90a+ (H100/H200/B100/B200)
+- Target architecture: sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants)
 - Bottleneck type: occupancy / register resources (warp specialization scenarios)
 
 ## Principle
@@ -99,7 +99,7 @@ specialized_reduce(const float* __restrict__ in,
 
 ## Caveats
 
-- Supported only on sm_90a, sm_100a, sm_101a, sm_120a, etc.; not supported on sm_80/86/90
+- Supported only on sm_90a, sm_100a, sm_101a, sm_103a, sm_120a, etc.; not supported on sm_80/86/90
 - For `.dec`, the current register count must be >= imm-reg-count; for `.inc`, it must be
   <= imm-reg-count; otherwise the behavior is undefined
 - In conditionally executed code, `setmaxnreg` may only be used when all threads in the

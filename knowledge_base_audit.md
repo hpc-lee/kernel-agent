@@ -14,6 +14,16 @@
 > `knowledge_base/reference/` 目录已删除；synergy 和 risk 不再加载或注入 prompt。
 > 唯一保留的强特征是 DRAM saturation BIND 规则，存放于
 > `knowledge_base/bind_rules.json`。本文中关于 synergy/risk/reference 的段落是当时的审计记录。
+>
+> **2026-12-06 落地**：新增 `atomic_contention`、`lsu_wavefront_bound`、
+> `instruction_cache_bound`、`memory_fence_bound`、`local_memory_spill` 五个类别；
+> 合并三对近似重复策略（`kernel_fusion`→`fused_operations`、
+> `mbarrier_pipeline_synchronization`→`async_pipeline_sync_reduction`、
+> `register_tiling_gemm`→`register_blocking`）；组合成员去重；修复
+> `gemm_softmax_fusion` 的跨 route 成员。当前为 24 个瓶颈（22 kernel + 2 launcher）、
+> 99 个唯一技术、155 条单技术引用、41 条组合引用。`sm_103a` / `sm_120` 的
+> 架构过滤已用静态单测验证（无对应硬件，未做真机运行）。本文第 6 节的
+> 102/147/30 是审计时的历史数字。
 
 ---
 

@@ -1,7 +1,7 @@
 # sm90_gemm_cpasync_warpspecialized
 
 ## Overview
-- Members (in application order): cp_async_pipelining -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async
+- Members (in application order): cp_async_pipelining -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM with a cp.async producer and a warp-specialized wgmma consumer)
 
@@ -45,7 +45,7 @@ void consumer_wgmma_loop() {
   float acc[M][N];
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st));     // [mbarrier_pipeline_synchronization]
+    mbarrier_wait(bar[st], phase(st));     // [async_pipeline_sync_reduction]
 
     for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
       ldmatrix(rA[(kb+1) % K_BLOCK_MAX], sA[st], (kb+1) % K_BLOCK_MAX);  // prefetch A
@@ -63,5 +63,4 @@ void consumer_wgmma_loop() {
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_multistage_gmma_rs_warpspecialized.hpp` (CollectiveMma for `MainloopSm90CpAsyncGmmaRmemAWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineAsync<Stages>`, `cpasync_barrier_arrive`, smem->rmem A copy atoms, in-smem B transpose, `warpgroup_wait<2>`)
-- Member strategy docs: strategies/cp_async_pipelining.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md
-- Member strategy docs: strategies/cp_async_pipelining.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md
+- Member strategy docs: strategies/cp_async_pipelining.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md

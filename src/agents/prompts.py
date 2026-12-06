@@ -453,23 +453,27 @@ def _kernel_text(code: str, title: str = "CURRENT KERNEL (complete file)") -> st
 
 
 _NCU_SIGNAL_KEY = (
-    "- lg_throttle high: L1/LSU queue pressure (transaction/wavefront "
-    "inefficiency, not automatically DRAM bandwidth).\n"
+    "- lg_throttle high: LSU/L1 queue pressure. Use lsu_wavefront_bound when "
+    "L1TEX global/local wavefronts or sectors-per-request show transaction "
+    "inefficiency; otherwise consider memory_latency_bound.\n"
     "- mio_throttle high: shared-memory, special-math, or branch queue "
-    "pressure; check bank conflicts and the shared-memory path.\n"
+    "pressure; check bank conflicts and the shared-memory path "
+    "(memory_bank_conflicts or shared_memory_bandwidth_saturated).\n"
     "- math_pipe_throttle high: a math pipe is saturated; "
     "compute_throughput_saturated.\n"
-    "- no_instruction high: instruction fetch / I-cache; if the grid is "
-    "smaller than one wave, insufficient_parallelism is also plausible.\n"
-    "- imc_miss high: constant-cache misses; memory_latency_bound if the hot "
-    "path reads constant memory.\n"
-    "- membar high: memory fences; synchronization_bound.\n"
+    "- no_instruction high: instruction fetch / I-cache; use "
+    "instruction_cache_bound unless the grid is smaller than one wave "
+    "(then insufficient_parallelism is also plausible).\n"
+    "- imc_miss high: constant-cache misses; use instruction_cache_bound when "
+    "the hot path reads __constant__, otherwise memory_latency_bound.\n"
+    "- membar high: device-scope memory fences / cache invalidation; use "
+    "memory_fence_bound, not synchronization_bound (which is a CTA barrier).\n"
     "- drain high: stores pending at kernel exit; memory_bandwidth_saturated "
     "or a tail/wave effect.\n"
     "- branch_resolving high: branch/PC overhead; thread_divergence_high.\n"
-    "- L2 atomic sectors high: atomic contention. There is no dedicated "
-    "category in this run; use the closest memory/serialization category and "
-    "state the atomic evidence in REASON."
+    "- L2 atomic sectors high: atomic contention; use atomic_contention.\n"
+    "- Local memory load/store sectors or instructions high: register spills; "
+    "use local_memory_spill."
 )
 
 

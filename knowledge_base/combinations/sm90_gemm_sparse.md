@@ -1,7 +1,7 @@
 # sm90_gemm_sparse
 
 ## Overview
-- Members (in application order): compression_techniques -> tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async
+- Members (in application order): compression_techniques -> tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper sparse GEMM; metadata and three TMA streams must stay in lockstep)
 
@@ -42,7 +42,7 @@ void consumer_loop() {
   u8 rE[K_BLOCK_MAX][...];                 // metadata fragment per K-block
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st));     // [mbarrier_pipeline_synchronization]
+    mbarrier_wait(bar[st], phase(st));     // [async_pipeline_sync_reduction]
     ld_metadata(rE, sE[st]);               // E smem -> registers for this stage
 
     warpgroup_arrive();
@@ -61,5 +61,4 @@ void consumer_loop() {
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecializedSparse<Stages, ClusterShape, KernelSchedule>`; 3 TMA streams A/E/B under one `PipelineTmaAsync<Stages>` barrier, `make_zip_tensor(tCrA, tErE)` sparse wgmma, `K_PIPE_MMAS` gating)
 - CUTLASS `include/cutlass/gemm/collective/builders/sm90_sparse_config.inl` (`ElementASparsity == 2`, 4-bit metadata per chunk, 2 bits/element FP16/BF16, 4 bits TF32)
-- Member strategy docs: strategies/compression_techniques.md, strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md
-- Member strategy docs: strategies/compression_techniques.md, strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md
+- Member strategy docs: strategies/compression_techniques.md, strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md

@@ -142,8 +142,8 @@
         "description": "Put read-only, uniformly-accessed data in __constant__ memory to exploit the broadcast constant cache"
       },
       {
-        "technique": "mbarrier_pipeline_synchronization",
-        "description": "Sync async copies with mbarrier / cuda::pipeline (sm_80+) phase barriers instead of full-block __syncthreads"
+        "technique": "async_pipeline_sync_reduction",
+        "description": "Replace whole-block __syncthreads with mbarrier / cuda::pipeline phase barriers so waiting is per-stage"
       },
       {
         "technique": "occupancy_memory_codesign",
@@ -188,6 +188,33 @@
       "latency_hiding_upgrade_path",
       "tiled_double_buffered_cpasync",
       "cache_blocking_prefetch"
+    ]
+  },
+  "lsu_wavefront_bound": {
+    "bottleneck_definition": "The LSU/L1 data path issues more wavefronts (transactions) than it can retire: strided, uncoalesced, or vector-inefficient global/local accesses saturate the load-store unit even when DRAM is not saturated",
+    "profiler_signals": "Primary signal: lg_throttle dominant, `l1tex__data_pipe_lsu_wavefronts_mem_lg` (or `l1tex__t_output_wavefronts_pipe_lsu`) high relative to requests, global-load sectors/request above 4, and DRAM throughput below peak. Shared-memory variants show high `l1tex__data_pipe_lsu_wavefronts_mem_shared` with MIO throttle.",
+    "optimizations": [
+      {
+        "technique": "vectorized_memory_access",
+        "description": "Use 128-bit float4/int4 loads and stores so each instruction carries four 32-bit elements and the LSU retires fewer wavefronts per byte"
+      },
+      {
+        "technique": "memory_coalescing_optimization",
+        "description": "Remap thread-to-element assignment so consecutive lanes touch consecutive addresses; each warp then produces the minimum number of 32-byte sectors"
+      },
+      {
+        "technique": "data_layout_transformation",
+        "description": "Store the tensor in the order the kernel traverses it (AoS->SoA, NHWC, transposed tiles) so the hot path becomes contiguous and wavefront-efficient"
+      },
+      {
+        "technique": "memory_layout_permutation",
+        "description": "Permute the logical index order (for example swap row/column ownership) so both operands stream contiguously instead of one side striding"
+      }
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel",
+    "combinations": [
+      "contiguous_tensor_reduction"
     ]
   },
   "memory_bank_conflicts": {
@@ -278,7 +305,7 @@
         "description": "Use packed types half2/float2/float4 with paired intrinsics (__hfma2) for twice the arithmetic per instruction"
       },
       {
-        "technique": "register_tiling_gemm",
+        "technique": "register_blocking",
         "description": "Hold output subtiles (e.g. 128x128 per CTA) in registers to maximize reuse of every loaded operand"
       },
       {
@@ -364,6 +391,31 @@
       "divergence_instruction_balance"
     ]
   },
+  "instruction_cache_bound": {
+    "bottleneck_definition": "Instruction fetch or the constant cache is the limit: a large unrolled hot loop thrashes the I-cache, or constant-memory loads miss, so warps stall waiting for instructions rather than data",
+    "profiler_signals": "Primary signal: `no_instruction` or `imc_miss` dominant; the SASS hot loop is large or deeply unrolled, or the hot path reads `__constant__`; instruction/constant cache hit rates are low. If the grid is smaller than one wave, insufficient_parallelism is also plausible.",
+    "optimizations": [
+      {
+        "technique": "loop_fusion_optimization",
+        "description": "Fuse adjacent loops over the same data so the hot body executes once, shrinking the instruction footprint and removing loop-control instructions"
+      },
+      {
+        "technique": "loop_unrolling",
+        "description": "Unroll only short hot loops; beyond the I-cache capacity, reduce the unroll depth or split the loop so the working set of instructions fits"
+      },
+      {
+        "technique": "constant_memory_usage",
+        "description": "Move small read-only launch-time parameters and lookup tables into `__constant__`, and keep the hot path’s constant footprint small enough to stay resident"
+      },
+      {
+        "technique": "read_only_cache_optimization",
+        "description": "Route read-only data through the read-only/constant path (`__ldg`, `const __restrict__`) so it does not evict instruction or constant-cache lines"
+      }
+    ],
+    "diagnosis_method": "ncu",
+    "route": "kernel",
+    "combinations": []
+  },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
     "profiler_signals": "Primary signal: NCU branch efficiency well below ~100% (diverged branch counters high; heuristic reference below ~80% suggests meaningful divergence) plus low SIMT/lane utilization in hot loops.",
@@ -430,6 +482,31 @@
       "occupancy_codesign",
       "setmaxnreg_ws_reallocation"
     ]
+  },
+  "local_memory_spill": {
+    "bottleneck_definition": "Register pressure spills live values to local memory: the compiler emits local loads/stores, adding LSU traffic and latency; occupancy may also be register-limited",
+    "profiler_signals": "Primary signal: local-memory load/store sectors (`l1tex__t_sectors_pipe_lsu_mem_local_op_ld/st`) nonzero or high, ptxas reports stack frame/spill stores/loads, and lg_throttle/long_scoreboard appear; registers per thread are high and occupancy is register-limited.",
+    "optimizations": [
+      {
+        "technique": "spill_elimination",
+        "description": "Cut live ranges and recompute cheap values instead of keeping them live across the hot loop, so ptxas stops emitting local loads/stores"
+      },
+      {
+        "technique": "register_pressure_reduction",
+        "description": "Shrink per-thread accumulators and temporaries, and reuse registers before adding occupancy"
+      },
+      {
+        "technique": "launch_bounds_tuning",
+        "description": "Set __launch_bounds__/maxrregcount to a register budget that removes spills without collapsing occupancy; verify both ptxas spill counts and achieved occupancy"
+      },
+      {
+        "technique": "algorithmic_register_reduction",
+        "description": "Restructure the algorithm so each thread holds fewer live fragments (smaller tile, split accumulation, recompute indices) instead of forcing the compiler to spill"
+      }
+    ],
+    "diagnosis_method": "code+ncu",
+    "route": "kernel",
+    "combinations": []
   },
   "low_occupancy_shared_memory": {
     "bottleneck_definition": "Per-block shared-memory usage caps the number of resident blocks, leaving SMs underpopulated with warps",
@@ -559,10 +636,6 @@
     "profiler_signals": "GPU idle gaps between kernels (timeline mostly empty or many tiny kernels); total API time comparable to or exceeding GPU busy time; frequent cudaDeviceSynchronize/stream sync; kernels run microseconds each; CUDA Profiler trace shows launch/sync dense.",
     "optimizations": [
       {
-        "technique": "kernel_fusion",
-        "description": "Merge small kernels into one launch so per-launch overhead is paid once"
-      },
-      {
         "technique": "cuda_graphs",
         "description": "Capture launch sequences into CUDA Graphs and replay, removing per-node CPU launch cost"
       },
@@ -671,6 +744,27 @@
       "async_sync_elimination"
     ]
   },
+  "memory_fence_bound": {
+    "bottleneck_definition": "Memory fences or cache invalidation (__threadfence*, membar, grid-wide sync) are on the critical path: warps stall in membar while prior writes become visible, distinct from a CTA barrier",
+    "profiler_signals": "Primary signal: membar stall dominant or high, with __threadfence*/membar.gl or cooperative-groups grid.sync in the hot path; `lts__t_requests_aperture_device_op_membar` is elevated. Distinguish from CTA-barrier waits (synchronization_bound).",
+    "optimizations": [
+      {
+        "technique": "reduce_synchronization_frequency",
+        "description": "Batch or hoist fences so one fence covers several phases; avoid a fence per iteration when the algorithm only needs visibility at a coarser boundary"
+      },
+      {
+        "technique": "warp_level_synchronization",
+        "description": "Use warp-level __syncwarp/shuffles for intra-warp visibility instead of a device-scope fence; keep the weakest memory scope that is correct"
+      },
+      {
+        "technique": "cooperative_groups",
+        "description": "Use a cooperative-groups grid sync only where a grid-wide barrier is truly required; replace per-block device fences with one grid barrier"
+      }
+    ],
+    "diagnosis_method": "code+ncu",
+    "route": "kernel",
+    "combinations": []
+  },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
     "profiler_signals": "NCU: stalled_wait (fixed-latency dependency) the dominant stall with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences. A dominant short_scoreboard stall is NOT this category - it points to shared_memory_bandwidth_saturated or memory_bank_conflicts.",
@@ -699,10 +793,6 @@
       {
         "technique": "data_layout_transformation",
         "description": "Pad or swizzle shared-memory tile layouts so consecutive threads read distinct banks in fewer, wider transactions"
-      },
-      {
-        "technique": "register_tiling_gemm",
-        "description": "Hold tile fragments in registers so shared memory is read once per fragment instead of once per MAC"
       },
       {
         "technique": "thread_coarsening",
@@ -740,10 +830,6 @@
     "profiler_signals": "Primary signal: Memory throughput (SOL) high (~75%+) while DRAM throughput far from peak (<50%, typically 20-30%) and L2 hit rate HIGH (the L2 is busy serving, not missing).",
     "optimizations": [
       {
-        "technique": "register_tiling_gemm",
-        "description": "Hold output subtiles in registers to maximize reuse of every L2-fetched operand: each loaded A/B tile feeds multiple MMA steps, cutting repeated L2 tile re-loads"
-      },
-      {
         "technique": "register_blocking",
         "description": "Hold reused operands in registers across iterations to eliminate repeated L2 fetches of the same data"
       },
@@ -780,6 +866,34 @@
     "route": "kernel",
     "combinations": [
       "tma_multicast_swizzle"
+    ]
+  },
+  "atomic_contention": {
+    "bottleneck_definition": "Atomics on the same address or L2 partition serialize: the L2 atomic unit or the shared-memory atomic path is the throughput limit while ordinary DRAM traffic is below peak",
+    "profiler_signals": "Primary signal: `lts__t_sectors_srcunit_tex_op_atom` (or `lts__t_sectors_op_atom`) high with atomic instructions visible in SASS; long_scoreboard, lg_throttle, or drain stalls appear without DRAM saturation. Shared-memory atomics add `l1tex__data_pipe_lsu_wavefronts_mem_shared_op_atom` and MIO throttle.",
+    "optimizations": [
+      {
+        "technique": "atomic_optimization",
+        "description": "Aggregate per-warp atomic results with __match_any_sync / __ballot, or reduce inside the warp first, so one atomic is issued per warp/address group instead of per lane"
+      },
+      {
+        "technique": "warp_reduction_pattern",
+        "description": "Reduce partial values inside each warp with __shfl_down_sync before touching global or shared atomics, cutting the atomic count by up to 32x"
+      },
+      {
+        "technique": "block_reduction_pattern",
+        "description": "Combine warp partials through shared memory and issue one atomic per block, so the atomic unit sees one update per CTA"
+      },
+      {
+        "technique": "multiple_accumulators",
+        "description": "Keep private per-thread or per-warp accumulators and flush them once at the end; avoids an atomic on every iteration"
+      }
+    ],
+    "diagnosis_method": "code+ncu",
+    "route": "kernel",
+    "combinations": [
+      "splitk_reduction",
+      "streamk_load_balanced"
     ]
   }
 }

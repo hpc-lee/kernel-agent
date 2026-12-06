@@ -1,12 +1,12 @@
 # tcgen05_blackwell
 
 ## Overview
-- Target architecture: sm_100a / sm_101a (Blackwell B100/B200 and later, 5th-generation Tensor Cores)
+- Target architecture: sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores)
 - Bottleneck type: compute throughput (the wgmma mode of 4th-generation Tensor Cores cannot saturate Blackwell peak throughput)
 
 ## Principle
 
-Blackwell (sm_100a) introduces the 5th-generation Tensor Core (tcgen05), a major upgrade of the
+Blackwell datacenter (sm_100a / sm_101a / sm_103a) introduces the 5th-generation Tensor Core (tcgen05), a major upgrade of the
 NVIDIA Tensor Core architecture. Compared with the previous generations (Hopper wgmma mode),
 tcgen05 brings the following key changes:
 

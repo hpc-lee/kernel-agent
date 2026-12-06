@@ -1,7 +1,7 @@
 # sm90_gemm_tma_warpspecialized
 
 ## Overview
-- Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async -> register_tiling_gemm -> tma_swizzle_bank_conflicts
+- Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async -> register_blocking -> tma_swizzle_bank_conflicts
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper warp-specialized TMA GEMM mainloop)
 
@@ -40,9 +40,9 @@ void producer_tma_loop() {
 // ---------------- CONSUMER (warpgroup 1) ---------------------------------------
 void consumer_wgmma_loop() {
   uint64_t phase = 0;
-  float acc[128/32][128/8];                // register tile per thread    [register_tiling_gemm]
+  float acc[128/32][128/8];                // register tile per thread    [register_blocking]
   for (int k = 0; k < K_TILES; ++k) {
-    // [mbarrier_pipeline_synchronization] wait for A and B of stage k
+    // [async_pipeline_sync_reduction] wait for A and B of stage k
     mbarrier_wait(bar[k % STAGES], phase);   // phase flips when TMA tx count reaches 0
 
     wgmma_desc descA = smem_desc(sA[k % STAGES]);   // A/B read from smem descriptors
@@ -63,5 +63,4 @@ void consumer_wgmma_loop() {
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineTmaAsync<Stages>`, `NumProducerThreadEvents = 1`, `K_PIPE_MMAS = 1`, `warpgroup_arrive/commit_batch/wait`, smem rank-3 `PIPE = Stages`)
 - CUTLASS `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (`NumLoadWarpGroups = 1`, `MaxThreadsPerBlock = size(TiledMma) + NumThreadsPerWarpGroup`, `WarpGroupRole {Producer, Consumer}`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_tiling_gemm.md, strategies/tma_swizzle_bank_conflicts.md
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_tiling_gemm.md, strategies/tma_swizzle_bank_conflicts.md
+- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_blocking.md, strategies/tma_swizzle_bank_conflicts.md

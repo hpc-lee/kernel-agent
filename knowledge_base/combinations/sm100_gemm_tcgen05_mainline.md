@@ -1,8 +1,8 @@
 # sm100_gemm_tcgen05_mainline
 
 ## Overview
-- Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> register_tiling_gemm
-- Target architecture: sm_100a, sm_101a
+- Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> register_blocking
+- Target architecture: sm_100a, sm_101a, sm_103a
 - Bottleneck type: compute throughput (Blackwell tcgen05 mainloop; TMEM and tensor-core scheduling limit throughput)
 
 ## Principle
@@ -11,7 +11,7 @@ This is the Blackwell mainline GEMM: warp specialization is carried one step fur
 CUTLASS's reference is `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (`MainloopSm100TmaUmmaWarpSpecialized`), with `PipelineTmaUmmaAsync`, TMEM accumulators, and the accumulator pipeline.
 
 ## Applicable Scenarios
-- the target is sm_100a or sm_101a
+- the target is sm_100a, sm_101a, or sm_103a
 - a GEMM or attention mainloop can use UMMA/tcgen05
 - TMEM allocation and the accumulator pipeline are the limiting resources
 - TMA multicast and the required cluster shapes are available
@@ -46,7 +46,7 @@ void mma_loop() {
   int acc_pipe = 0;
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
-    pipeline.consumer_wait(st);                       // [mbarrier_pipeline_synchronization]
+    pipeline.consumer_wait(st);                       // [async_pipeline_sync_reduction]
     accumulator_pipeline.producer_acquire(acc_pipe);  // wait TMEM buffer empty
 
     tmem_t C = acc[acc_pipe];
@@ -61,11 +61,10 @@ void mma_loop() {
   tcgen05_mma_wait();
 }
 // EpilogueLoad/Epilogue warps then read C from TMEM (tcgen05.ld) and store to gmem;
-// register_tiling_gemm now applies to the A/B operand fragments only, not to C.
+// register_blocking now applies to the A/B operand fragments only, not to C.
 ```
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ClusterShape, ArchTag>`; `PipelineTmaUmmaAsync`, `is_tmem` accumulators, `accumulator_pipeline.producer_acquire`, `UMMA::ScaleOut`, TMA 2SM atoms)
 - CUTLASS `include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp` (`WarpCategory {MMA, Sched, MainloopLoad, EpilogueLoad, Epilogue}`, TMEM allocator + `TmemAllocBarrier`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_tiling_gemm.md
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_tiling_gemm.md
+- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_blocking.md

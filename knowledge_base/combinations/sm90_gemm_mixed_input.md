@@ -1,7 +1,7 @@
 # sm90_gemm_mixed_input
 
 ## Overview
-- Members (in application order): tma_async_copy -> mbarrier_pipeline_synchronization -> warp_specialization -> wgmma_async -> tensor_core_precision_tuning
+- Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async -> tensor_core_precision_tuning
 - Target architecture: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM with mixed input dtypes; dequantization must overlap MMA)
 
@@ -45,7 +45,7 @@ void consumer_loop() {
   float acc[M][N];
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st)); // [mbarrier_pipeline_synchronization]
+    mbarrier_wait(bar[st], phase(st)); // [async_pipeline_sync_reduction]
 
     // prefetch A blocks into registers, dequantize the next block
     for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
@@ -64,5 +64,4 @@ void consumer_loop() {
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` (CollectiveMma for `MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput<Stages, ClusterShape, KernelSchedule>`; per-operand TMA descriptors under one `PipelineTmaAsync<Stages>` barrier, smem->rmem A copy + `dequantize_A_kblock`, `K_BLOCK_MAX >= 4` assert, `warpgroup_wait<min(K_BLOCK_MAX-1,7)>`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/tensor_core_precision_tuning.md
-- Member strategy docs: strategies/tma_async_copy.md, strategies/mbarrier_pipeline_synchronization.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/tensor_core_precision_tuning.md
+- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/tensor_core_precision_tuning.md

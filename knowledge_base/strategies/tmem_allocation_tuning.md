@@ -1,7 +1,7 @@
 # tmem_allocation_tuning
 
 ## Overview
-- Target architecture: sm_100a / sm_101a (Blackwell B100/B200, 5th-generation Tensor Cores + TMEM)
+- Target architecture: sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores + TMEM)
 - Bottleneck type: compute throughput / on-chip storage (TMEM 256 KB/CTA is a scarce resource; poor allocation limits tile size)
 
 ## Principle
