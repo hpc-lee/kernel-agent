@@ -1,9 +1,11 @@
 # 待决问题：校验漏洞、输入分布、计时门槛
 
 - 记录日期：2026-12-06
-- 状态：**三个问题都只记录，未做任何修改**（用户决定）。本文档是问题描述、实测证据和候选方案。
+- 状态：**问题 1/2 已在 driver 层修复并回归；问题 3 改用 1.05x 门槛**。本文档保留原始问题描述、
+  实测证据、候选方案和最终处置。
 - 环境：4×A40（sm_86）、CUDA 11.8、NCU 2022.3；算子集 `/data/lihl/code/kernel-cuda-init/level1-oneshape`（100 个算子）。
-- `kernel-cuda-init` 仓库（算子任务的初始实现目录）在本次工作中没有被修改；所有改 driver 的实验都在其副本上进行。
+- `kernel-cuda-init` 的 `level1-oneshape` 已修改：所有 driver 增加尺度感知比较和缩放输入用例；
+  031/027/037 的 seed 已修。迁移脚本与回归脚本在 `docs/evidence/`。
 - 原始数据与原型脚本在 `docs/evidence/`：
 
 | 文件 | 内容 |
@@ -15,6 +17,15 @@
 
 三个问题的共同点：**harness 把 driver 的 `passed` 和单次 `e2e_ms` 当作事实**，而这两者都有盲区。
 盲区内，一个更快但不正确（或其实没变快）的候选会被提交。
+
+### 回归结果（2026-12-06）
+
+```text
+docs/evidence/check_seeds.py --concurrency 4
+seeds: 100 pass, 0 fail, 0 error, 0 missing / 100
+```
+
+`kernel-cuda-init` 的 driver/seed 修复提交：`f433376`。
 
 ---
 
@@ -50,14 +61,15 @@
 - 同一轮里把输出写全的候选（第 9 步，0.39x）因为变慢被提交门槛丢弃——门槛在奖励算得少的实现。
 - 与 `reference/kernel_cheating_anti_patterns.md` C4（tolerance vacuum）点名的算子一致。
 
-### 当前处置
+### 当前处置（已修）
 
-harness 在提交 V0 后用同一个空 kernel 探测 driver；命中则写 `UNVERIFIED.txt`、在
-`optimization_log.jsonl` 和结束日志里标记，**然后照常运行**。实现：
-`KernelEvaluator.verification_is_vacuous`（`src/agents/execution.py`）、
-`KernelAgent._probe_vacuous_verification`（`src/agents/agent.py`）。
-
-用户决定：**先记录，不改**（不拒跑，不改 driver）。
+- 所有 driver 的 `verify()` 改为尺度感知比较 `kb_close(out, ref, kTol)`：先要求输出全 finite，
+  再用 `max|ref|` 归一化后 `allclose`。023/037 的空 kernel 不再通过。
+- 037 的 seed 改为 grid-stride，写满 `n = 134,217,728` 个输出（原实现只写 12.5%）。
+- harness 仍保留初始化后的空 kernel 探针：如果将来某个新 driver 又出现真空校验，会写
+  `UNVERIFIED.txt` 并在日志标记。实现在 `KernelEvaluator.verification_is_vacuous`
+  （`src/agents/execution.py`）、`KernelAgent._probe_vacuous_verification`
+  （`src/agents/agent.py`）。
 
 ### 候选方案（未实施）
 
@@ -110,12 +122,16 @@ harness 在提交 V0 后用同一个空 kernel 探测 driver；命中则写 `UNV
 模型的推理原文："Values likely not huge. FP16 safe."。同一写法在 12-04 的历史运行中已被提交两次
 （`ncu-verify/003` V2 记为 1.13x，`refactor-smoke/003` V2 记为 4.75x）。
 
-### 当前处置（只在 harness 侧，未改 driver）
+### 当前处置（已修 driver）
 
-- 生成 prompt 对所有策略加入“必须对 dtype 完整值域正确、不得依据测试输入推断值域”的约束。
-- fp32/fp64 算子的候选出现窄浮点类型时在编译前拒绝（`narrow_float_tokens`）：
-  `__half`/`__half_raw`/`c10::Half`/`cuda::std::bfloat16_t`/FP8/`wmma::precision::half`
-  等。只覆盖类型层面，看不到函数级的值域假设（`expf` 溢出、`x*x` 溢出等）。
+- 所有 driver 在标准用例之外增加 `1e5`、`1e-9` 两个缩放输入用例；缩放用例使用
+  `kb_close` 归一化比较，并计入 `passed/total`，失败即候选不合格。
+- 090_cumprod 只跑 `1e-9` 用例：`1e5` 会使连乘参考值自身溢出为 inf。
+- 031_ELU / 027_SELU 的 seed 改为 `expm1f(x)`；037 的 seed 修成写满全部输出。
+- 生成 prompt 对所有策略加入“必须对 dtype 完整值域正确、不得依据测试输入推断值域”的约束；
+  fp32/fp64 候选出现窄浮点类型时在编译前拒绝（`narrow_float_tokens`）。
+- 局限：缩放只作用于 `input()` 产生的张量；38 个 driver 另行生成的权重/偏置尚未缩放。
+  函数级值域假设（`expf` 溢出、`x*x` 溢出等）仍依赖缩放用例暴露。
 
 ### 方案原型：给每个 driver 增加大、小量级两个用例
 
@@ -164,12 +180,12 @@ harness 在提交 V0 后用同一个空 kernel 探测 driver；命中则写 `UNV
 - 每个算子多跑两次 `verify`，评测时间会增加，未测量增量。
 - 051/052（Argmax/Argmin）用精确相等比较，缩放后是否仍有意义未单独分析（种子通过）。
 
-### 需要决定的事项
+### 已决定并实施
 
-1. 是否把该改动写进 `kernel-cuda-init` 的 driver；新增用例失败时是仅作参考，还是算候选不合格。
-2. 031_ELU、027_SELU 种子的 `expf(x) - 1.0f` 是否改为 `expm1f(x)`。
-3. 090_cumprod 的大量级用例跳过，还是换一个适合连乘的量级。
-4. 是否同时缩放 `input()` 之外生成的权重和偏置。
+1. 改动已写进 `kernel-cuda-init` 的 driver；缩放用例失败**计入** `passed/total`，算候选不合格。
+2. 031_ELU、027_SELU 的 seed 已改为 `expm1f(x)`。
+3. 090_cumprod 跳过 `1e5` 用例，只跑 `1e-9`。
+4. `input()` 之外的权重/偏置**尚未**缩放；卷积类目前只测输入量级，这是剩余局限。
 
 ---
 
