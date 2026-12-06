@@ -197,6 +197,7 @@
 | P2-1 | `6145e29` | `compile_and_validate` 失败时 unlink 临时二进制 | 253 |
 | P2-2 | `b15217d` | 运行器默认拒绝覆盖非空实验目录，新增 `--overwrite` | 257 |
 | P2-4 | `2b6f5e5` | 5 篇算子族 playbook（scan/conv/norm/pooling/elementwise），按算子目录名匹配并注入 technique prompt；加载期校验技术名与体积 | 261 |
+| P2-3 | `50a1a72`（kernel-cuda-init） | 100 个 driver 输出毒值覆盖；25 个 reduction-like 算子加 3 个尖峰用例；051/052 哨兵检查；相对+绝对下限由现有 `kb_close` 提供 | 100/100 seeds |
 
 ### 4.2 P0-1 device 功能：**已撤销，无需验收**
 
@@ -284,37 +285,31 @@ GPU 服务是一个整体，device 都不需要。因此 `99fd369` 中的 device
 再加一个同量级的 floor 不解决采样漏洞（采样误差 0.08% 远小于 1% 容差）；
 真正的修法是**覆盖哨兵 + 结构化输入**。
 
-**补丁草案（不改 benchmark，等用户批准）**
+**已执行（用户批准，2026-12-06）**
 
-在 `docs/evidence/` 新增一个迁移脚本（不改现有 driver），对每个 driver：
+迁移脚本 `docs/evidence/harden_outputs.py` 对 100 个 driver 落地（benchmark 提交
+`50a1a72`）：
 
-1. 在 `namespace {` 后注入：
-```cpp
-template <typename T>
-void kb_poison(torch::Tensor& t) {
-    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
-        t.scalar_type() == torch::kFloat64) {
-        t.fill_(std::numeric_limits<double>::quiet_NaN());
-    } else {
-        t.fill_(std::numeric_limits<int64_t>::min());  // 051/052
-    }
-}
-```
-2. `auto out = torch::zeros_like(ref);` → `auto out = torch::empty_like(ref); kb_poison(out);`
-3. 浮点输出沿用 `kb_close`（已检查 finite，未写位置保持 NaN 即失败）；
-   051/052 的 `out.equal(ref)` 在 launch 后增加一行：
-   `if ((out == std::numeric_limits<int64_t>::min()).any().item<bool>()) return false;`
-4. 对 reduction-like 算子再加一个 `verify_spike()` 用例：输入为“周期尖峰”或
-   “随机位置单个大尖峰”，重复 3 次不同相位；失败计入 `passed/total`。
-5. 迁移脚本输出：受影响的 driver 数（预期 100）、被 poison 破坏的 seed 列表
-   （原子累加依赖零初始化的 kernel）、以及每个算子的新增检查数。
+1. 每个 driver 的 `verify()` 输出改为 `torch::empty_like(ref)` + `kb_poison(out)`：
+   浮点填 NaN，051/052 填 INT64_MIN；未写位置保持毒值，`kb_close` 的 `isfinite`
+   直接拒绝。
+2. 051/052 在 `out.equal(ref)` 前增加哨兵检查。
+3. 25 个 reduction-like 算子（norm/loss/pooling/scan/reduction）各加 3 个尖峰用例：
+   每 16 个元素一个尖峰（相位随 trial 变化）+ 每个 trial 一个随机位置的极端尖峰；
+   053_Min 用负尖峰。固定步长抽样会因命中/漏掉尖峰而大幅偏高或偏低，随机抽样在
+   多数 trial 漏掉极端尖峰。
+4. 相对+绝对下限：现有 `kb_close` 已按 `max|ref|` 归一化并带 `atol`，未再加独立 floor。
 
-**为什么不能直接改**：poison 会暴露依赖 `out` 预置 0 的 seed（atomicAdd 归约等），
-可能让部分种子在初始化阶段失败。必须先跑 100 个种子的回归，确认哪些 seed 需要改成
-“自己清零输出”或“写满输出”。这一步需要用户批准后才能在 `kernel-cuda-init` 落地。
+**验证数据**
 
-**回归数据**：真实 GPU 回归（100 驱动 + 18 个错误内核 + 抽样作弊内核）需要 GPU 空闲；
-`fixed-4ops` 结束后补，结果回写这里。
+- 100 seed 回归（`docs/evidence/check_seeds.py --concurrency 4`）：
+  **100 pass / 0 fail / 0 error / 0 missing**，无需修改 seed。
+- 037 抽样作弊（每 16 个取 1 个再 ×16）：原驱动 `4/4` 通过；加固后 `4/7`，
+  三个尖峰用例全部失败（maxdiff 85.38 / 0.71 / 85.38）。
+- 019 ReLU「负值不写、依赖输出预置 0」：原驱动 `4/4` 通过；加固后 `1/4`，
+  未写位置为 NaN 被 `isfinite` 抓住。
+- 注：Fable 提到的「18 个错误内核」fixtures 不在本仓库，未找到对应文件；本次用上述
+  两类代表性作弊内核替代，并跑了完整的 100 seed 回归。
 
 ### 4.5 当前状态与下一步
 
@@ -327,8 +322,9 @@ void kb_poison(torch::Tensor& t) {
 当前只剩：
 
 1. **P0-1**：device 功能与并发注释均已撤销，无遗留改动、无烟测项。
-2. **新回归**：`fixed-4ops` 结束后用新实验名启动（如 `round1-4ops`）；新任务随时可以
-   加入同一个共享服务队列，不需要等旧任务退出。
+2. **P2-3**：已执行并提交（benchmark `50a1a72`），100/100 seeds 通过。
+3. **新回归**：`round1-4ops` 已于 2026-12-06 20:37 启动，与 `fixed-4ops` 并发使用
+   同一个共享服务队列（新实验名，不复用旧目录）。
 
 仍需用户决策/批准：
 
