@@ -369,6 +369,14 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(entry["retry"], 0)
             self.assertEqual(entry["retry_max"], 10)
             self.assertNotIn("retry", entry["message"].lower())
+            self.assertIn("vs seed", entry["message"])
+        versions = [
+            json.loads(line)
+            for line in (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertIn("vs seed", versions[-1]["message"])
 
     async def test_valid_candidate_clears_failure_streak_without_commit(self):
         await self._initialize()

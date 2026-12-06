@@ -579,6 +579,7 @@ class KernelAgent:
             self.technique_fails.pop(choice.name, None)
             committed = False
             speedup = current_e2e / validation.e2e_ms
+            seed_speedup = self.initial_e2e / validation.e2e_ms
             if speedup > COMMIT_SPEEDUP_THRESHOLD:
                 committed = True
                 current_code = validation.code
@@ -604,7 +605,10 @@ class KernelAgent:
                     e2e_ms=validation.e2e_ms,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
-                    message=f"passed, speedup {speedup:.2f}x",
+                    message=(
+                        f"passed, speedup {speedup:.2f}x "
+                        f"({seed_speedup:.2f}x vs seed)"
+                    ),
                 )
                 self.version_count += 1
                 self.agent_logger.info(
@@ -621,7 +625,8 @@ class KernelAgent:
                     e2e_ms=validation.e2e_ms,
                     message=(
                         f"step {self.step_count}: passed, committed "
-                        f"V{self.version_count - 1}, speedup {speedup:.2f}x"
+                        f"V{self.version_count - 1}, speedup {speedup:.2f}x "
+                        f"({seed_speedup:.2f}x vs seed)"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -651,7 +656,8 @@ class KernelAgent:
                     e2e_ms=validation.e2e_ms,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
-                        f"speedup {speedup:.2f}x"
+                        f"speedup {speedup:.2f}x "
+                        f"({seed_speedup:.2f}x vs seed)"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
