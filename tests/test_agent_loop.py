@@ -917,6 +917,33 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(measure.await_count, 1)
 
+    async def test_committed_version_is_profiled_once(self):
+        """Early stop and the next step share the new version's profile."""
+        await self._initialize()
+        self.agent.num_iterations = 2
+        measure = AsyncMock(return_value=measurement())
+        stop = AsyncMock(return_value=False)
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        validations = [
+            validation("c1", 0.5),    # commit; early stop re-profiles
+            validation("c2", 0.995),  # no commit, no early stop at drought 1
+        ]
+        with patch("src.agents.agent.config.EARLY_STOP_MIN_STEPS", 1):
+            patches = self._loop_patches(
+                choose, validations, measure=measure, stop=stop
+            )
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                await self.agent.run()
+        stop.assert_awaited_once()
+        # one profile for V0, one for the committed version (shared by the
+        # early-stop question and step 2)
+        self.assertEqual(measure.await_count, 2)
+
     async def test_stops_when_every_category_is_closed(self):
         """A saturated kernel ends the run instead of idling to the last step."""
         await self._initialize()

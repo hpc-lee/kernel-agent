@@ -291,9 +291,9 @@ class KernelAgent:
     ) -> bool:
         """Ask whether the current kernel is at its practical ceiling.
 
-        A newly committed version is re-profiled (its profile is new); after a
-        step with no commit the step's own measurement already describes the
-        current code and is reused.
+        The caller passes the measurement: after a commit it comes from the
+        shared cache (so the next step reuses it); after a step with no commit
+        the step's own measurement already describes the current code.
         """
         try:
             if measurement is None:
@@ -358,12 +358,13 @@ class KernelAgent:
                 time.monotonic() + step_budget if step_budget > 0 else None
             )
 
-            code_key = hashlib.sha256(
-                current_code.encode("utf-8")
-            ).hexdigest()
-
             async def measure(force_kernel: bool = False):
-                key = code_key + (":kernel" if force_kernel else "")
+                # Key on the current code at call time, not on a snapshot from
+                # the start of the step: after a commit this closure must
+                # profile the committed version and let the next step reuse it.
+                key = hashlib.sha256(
+                    current_code.encode("utf-8")
+                ).hexdigest() + (":kernel" if force_kernel else "")
                 if key not in measurement_cache:
                     measurement_cache[key] = await selection.measure_and_route(
                         current_code=current_code,
@@ -823,7 +824,11 @@ class KernelAgent:
                     # next step would repeat the same question. Re-ask only
                     # once the drought has doubled (4, 8, 16, ...).
                     self.next_drought_ask = drought * 2
-                probe = None if committed else measurement
+                # After a commit the profile belongs to the new version; take
+                # it here and put it in the cache the next step reads. With no
+                # commit the step's own measurement already describes the
+                # current code.
+                probe = await measure() if committed else measurement
                 if await self._check_early_stop(
                     current_code,
                     current_e2e,
