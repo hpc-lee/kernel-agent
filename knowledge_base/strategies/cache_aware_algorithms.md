@@ -125,7 +125,7 @@ __global__ void transpose_tiled(float* out, const float* in, int N) {
     // Read shared column-wise (transposed), write output row-wise (contiguous)
     for (int i = 0; i < TILE; i += blockDim.y) {
         if (by + tx < N && bx + ty + i < N)
-            out[(bx + ty + i) * N + by + tx] = tile[ty + i][tx];
+            out[(bx + ty + i) * N + by + tx] = tile[tx][ty + i];
     }
 }
 ```

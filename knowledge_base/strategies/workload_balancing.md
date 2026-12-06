@@ -52,7 +52,7 @@ Load-balancing optimizations include:
 
 ```cuda
 // Scheme 1: dynamic assignment (one atomic per block, not per thread)
-__device__ int g_next_block = 0;   // reset with cudaMemsetToSymbol before launch
+__device__ int g_next_block = 0;   // reset with cudaMemcpyToSymbol(g_next_block, &zero, sizeof(int)) before launch
 
 __global__ void dynamic_workload_kernel(const float* in, float* out,
                                         int num_blocks, int n) {

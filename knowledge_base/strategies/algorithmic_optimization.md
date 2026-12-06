@@ -61,9 +61,19 @@ __global__ void conv1d_f2k3(const float* __restrict__ x,
     int out_len = n - k + 1;               // k == 3
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     int out0 = 2 * t;
-    if (out0 + 1 >= out_len || t + 3 >= n) return;
 
-    float d[4] = {x[t], x[t + 1], x[t + 2], x[t + 3]};
+    // Odd output length: the last element has no partner. Compute it with
+    // the direct 3-tap convolution; the F(2,3) tile produces pairs.
+    if (out0 + 1 >= out_len) {
+        if (out0 < out_len && out0 + 2 < n)
+            y[out0] = x[out0] * w[0] + x[out0 + 1] * w[1] + x[out0 + 2] * w[2];
+        return;
+    }
+    // The 4-wide window starts at this pair's first output index; adjacent
+    // pairs use overlapping windows, not the next input element.
+    if (out0 + 3 >= n) return;
+
+    float d[4] = {x[out0], x[out0 + 1], x[out0 + 2], x[out0 + 3]};
     float g[3] = {w[0], w[1], w[2]};
     float r[2];
     winograd_f2k3(d, g, r);

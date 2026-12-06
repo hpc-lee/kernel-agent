@@ -60,9 +60,9 @@ __global__ void grid_stride_kernel(float* data, int N) {
 
 // === Plan B: main kernel + separate tail handling ===
 __global__ void main_kernel(float* data, int N) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    // process only the regular portion (N is aligned to block_size * grid_size)
-    if (idx < N) {
+    // Grid-stride: the regular portion may exceed one full thread wave.
+    for (int idx = blockIdx.x * blockDim.x + threadIdx.x;
+         idx < N; idx += gridDim.x * blockDim.x) {
         data[idx] = data[idx] * 2.0f + 1.0f;
     }
 }
@@ -79,26 +79,34 @@ void launch_with_tail(float* data, int N) {
     // the main kernel handles the bulk (grid-stride or single pass)
     main_kernel<<<grid_size, block_size>>>(data, main_N);
 
-    // handle the tail separately with 1 block
+    // handle the tail separately; cap the block at the device limit so a
+    // large tail still launches (one block cannot exceed 1024 threads)
     if (tail_N > 0) {
-        main_kernel<<<1, ((tail_N + 31) / 32) * 32>>>(data + main_N, tail_N);
+        int tail_block = ((tail_N + 31) / 32) * 32;
+        if (tail_block > 1024) tail_block = 1024;
+        int tail_grid = (tail_N + tail_block - 1) / tail_block;
+        main_kernel<<<tail_grid, tail_block>>>(data + main_N, tail_N);
     }
 }
 
 // === Plan C: block-level dynamic scheduling (atomic counter) ===
 __global__ void dynamic_schedule_kernel(float* data, int N, int* work_counter) {
-    // each thread dynamically fetches the next work unit
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_threads = gridDim.x * blockDim.x;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    __shared__ int s_base[32];  // one claim per warp (<= 32 warps/block)
 
-    // atomically claim work units (granularity: one packet of 64 elements)
+    // A warp claims one packet of 64 elements and its lanes consume all of
+    // them; a per-thread claim would leave 63/64 of each packet untouched.
     while (true) {
-        int base = atomicAdd(work_counter, 64);  // claim 64 elements per fetch
+        if (lane == 0) s_base[warp] = atomicAdd(work_counter, 64);
+        __syncwarp();
+        const int base = s_base[warp];
         if (base >= N) break;
-        int end = min(base + 64, N);
-        for (int i = base + (idx & 63); i < end; i += 64) {
+        const int end = min(base + 64, N);
+        for (int i = base + lane; i < end; i += 32) {
             data[i] *= 2.0f;
         }
+        __syncwarp();
     }
 }
 ```

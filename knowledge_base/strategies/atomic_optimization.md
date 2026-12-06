@@ -72,9 +72,16 @@ __global__ void histogram_kernel(float* hist, const float* data, int N,
 
     for (int i = idx; i < N; i += stride) {
         int bin = (int)((data[i] - min_val) / bin_width);
+        // Keep every lane in the warp-wide collective. Out-of-range lanes
+        // contribute a zero increment to bin 0 instead of skipping the
+        // match/shuffle, which would make the full-mask intrinsics undefined.
+        float* addr = &hist[0];
+        float add = 0.0f;
         if (bin >= 0 && bin < NUM_BINS) {
-            warp_aggregated_atomic_add(&hist[bin], 1.0f);
+            addr = &hist[bin];
+            add = 1.0f;
         }
+        warp_aggregated_atomic_add(addr, add);
     }
 }
 ```

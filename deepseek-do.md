@@ -443,3 +443,53 @@ Fable 原文要求「先出方案与影响面，不要直接改」；用户 2026
 **限制**：本轮是编译 + 静态审查，没有把所有示例搬到 GPU 上跑数值对比；
 `fragment`/`arch_skipped` 的示例仍需后续逐篇补全或用 sm_90+ 机器做运行验证。
 `round1-4ops` 仍在共享队列中运行，尚未出最终报告。
+
+### 4.9 Code Example GPU 运行验证（2026-12-06）
+
+用户要求把 Code Example 真正放到 GPU 上执行。新增
+`docs/evidence/runtime/`：
+
+- `run_examples.py`：提取每篇 Code Example，拼接逐篇驱动（分配输入、按注释给定
+  launch 配置、CPU 参考实现、`maxdiff` 比对），编译为 sm_86 可执行文件后提交到
+  共享 GPU 服务（localhost:2002，不绕过队列）。
+- `harnesses.py`：每篇的 `main()` 驱动；`common.py` 是公共头文件与报告宏。
+- `summarize.py`：合并编译状态与运行结果，生成
+  `code_examples_runtime_summary.{json,md}`。
+
+结果（A40 / sm_86，共享 GPU 队列）：**75 篇运行通过，0 失败**；其余为
+**30 fragment / 24 arch_skipped / 4 snippet / 1 resource_skipped**（共 134 篇）。
+`adaptive_block_sizing`、`shared_memory_blocking`、`cooperative_groups` 三篇
+被编译脚本保守地按 `sm_90+` 文本跳过，但示例本身只用 sm_86 特性，已手工加入
+allowlist 并实际运行通过。`shared_memory_optimization` 的 before 内核需要
+2×128×128×4 = 128 KiB 动态共享内存，超过 A40 单 block 99 KiB 的 opt-in 上限，
+因此整篇标记 resource_skipped（after 内核单独可跑，但不能验证 before/after 对比）。
+
+运行验证抓到并修复的真实示例错误：
+
+1. `algorithmic_optimization`：Winograd F(2,3) 的 4 点窗口从 `t` 开始，却把结果写到
+   `y[2t]`；相邻输出对必须从 `x[2t]` 开始。原来只有第一对输出正确。
+2. `cache_aware_algorithms`：转置读共享内存写成 `tile[ty+i][tx]`（与写入相同），
+   没有取转置；改为 `tile[tx][ty+i]`。
+3. `tail_effect_mitigation`：
+   - Plan B 的尾部启动线程数 `((tail_N+31)/32)*32` 可超过 1024，已按 device 上限
+     截断并拆成多 block；
+   - Plan B 的 `main_kernel` 原为单次索引，`main_N` 超过一个 wave 时覆盖不全，改为
+     grid-stride；
+   - Plan C 每个线程 `atomicAdd` 领取 64 元素，却只写 `base + (idx & 63)` 一个元素，
+     实际只处理 1/64；改为一个 warp 领取一个 packet、32 个 lane 消费全部 64 个元素。
+4. `atomic_optimization`：histogram 在 bin 越界时跳过 warp 集合操作，导致
+   `__match_any_sync(full)` / `__shfl_sync(full)` 在非全 lane 参与时语义未定义；
+   改为所有 lane 都参与，越界 lane 向 bin 0 贡献 0。新增越界数据子测试验证。
+5. `cooperative_groups`：Poisson Jacobi 在同一个 iteration 内先读邻居、后原地写
+   `u[idx]`，块间存在读写竞争；在“读完”和“写回”之间增加一次 `grid.sync()`。
+6. `workload_balancing`：注释推荐的 `cudaMemsetToSymbol` 在 CUDA Runtime 中不存在；
+   改为 `cudaMemcpyToSymbol(g_next_block, &zero, sizeof(int))`。
+
+其余 2 个失败是驱动自身问题，不是示例错误：`read_only_cache_optimization` 与
+`texture_memory_usage` 的 `constant_cache`/`ldg_demo` 启动线程数少于 N，
+补足 grid 后通过；`workload_balancing` 的 balanced stencil 参考实现误用了已覆盖的
+输出缓冲，修正参考实现后通过。
+
+限制：fragment 本身不是完整程序；24 篇 sm_90+ 示例在 A40 上无法执行，仍停留在
+编译/静态审查；4 篇 snippet 只有 driver 调用，缺少 kernel 定义。运行验证只覆盖
+功能正确性（与 CPU 参考对比），不覆盖性能或 NCU 指标。

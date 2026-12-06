@@ -1,0 +1,1087 @@
+{
+  "counts": {
+    "fragment": 30,
+    "pass": 75,
+    "arch_skipped": 24,
+    "snippet": 4,
+    "resource_skipped": 1
+  },
+  "total": 134,
+  "examples": [
+    {
+      "kind": "combination",
+      "name": "ampere_3xtf32_gemm",
+      "target_arch": "sm_80",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "api_overhead_stack",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "combination",
+      "name": "async_sync_elimination",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "cache_blocking_prefetch",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "combination",
+      "name": "cluster_coordination",
+      "target_arch": "sm_90",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "contiguous_tensor_reduction",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "combination",
+      "name": "dead_work_elimination",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "divergence_instruction_balance",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "combination",
+      "name": "fence_light_sync",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "combination",
+      "name": "gemm_softmax_fusion",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "instruction_footprint_trim",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "combination",
+      "name": "latency_chain_break",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.47
+    },
+    {
+      "kind": "combination",
+      "name": "latency_hiding_upgrade_path",
+      "target_arch": "sm_80",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "memory_compute_overlap_pipeline",
+      "target_arch": "sm_80",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "occupancy_codesign",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.42
+    },
+    {
+      "kind": "combination",
+      "name": "pcie_transfer_pipeline",
+      "target_arch": "all",
+      "compile_status": "snippet",
+      "runtime_status": "snippet",
+      "reason": "the Code Example only shows driver-side calls; the kernels and launch context it references are not defined"
+    },
+    {
+      "kind": "combination",
+      "name": "setmaxnreg_ws_reallocation",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "shared_memory_tiled_swizzle",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "sm100_gemm_blockscaled_fp8",
+      "target_arch": "sm_100a, sm_101a, sm_103a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm100_gemm_mixed_tma_cpasync",
+      "target_arch": "sm_100a, sm_101a, sm_103a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm100_gemm_tcgen05_mainline",
+      "target_arch": "sm_100a, sm_101a, sm_103a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm80_gemm_cpasync_multistage",
+      "target_arch": "sm_80+ (Ampere and newer; cp.async hardware instructions require sm_80)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_gemm_cpasync_warpspecialized",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_gemm_mixed_input",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_gemm_sparse",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_gemm_tma_no_ws",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_gemm_tma_warpspecialized",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "sm90_persistent_ws_rasterized",
+      "target_arch": "sm_90a",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "spill_free_kernel",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "combination",
+      "name": "splitk_reduction",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "streamk_load_balanced",
+      "target_arch": "all",
+      "compile_status": "snippet",
+      "runtime_status": "snippet",
+      "reason": "the Code Example only shows driver-side calls; the kernels and launch context it references are not defined"
+    },
+    {
+      "kind": "combination",
+      "name": "tiled_double_buffered_cpasync",
+      "target_arch": "sm_80",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "combination",
+      "name": "tma_multicast_swizzle",
+      "target_arch": "sm_90",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "combination",
+      "name": "two_stage_reduction",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "combination",
+      "name": "wave_quantization_fix",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "SIMD_operations",
+      "target_arch": "sm_53+ (half2 vector arithmetic, e.g., `__hfma2`); sm_80+ best for BF16 and overall performance",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "access_pattern_swizzling",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.44
+    },
+    {
+      "kind": "strategy",
+      "name": "adaptive_block_sizing",
+      "target_arch": "all (occupancy APIs require CUDA 6.5+; cluster-aware sizing requires sm_90+)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.86,
+      "note": "the compile verifier skipped this document conservatively; it was added to the sm_86 allowlist and compiled/run on the GPU"
+    },
+    {
+      "kind": "strategy",
+      "name": "algorithmic_changes",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.45
+    },
+    {
+      "kind": "strategy",
+      "name": "algorithmic_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "algorithmic_register_reduction",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "async_pipeline_sync_reduction",
+      "target_arch": "sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.57
+    },
+    {
+      "kind": "strategy",
+      "name": "asynchronous_execution",
+      "target_arch": "all",
+      "compile_status": "snippet",
+      "runtime_status": "snippet",
+      "reason": "the Code Example only shows driver-side calls; the kernels and launch context it references are not defined"
+    },
+    {
+      "kind": "strategy",
+      "name": "atomic_optimization",
+      "target_arch": "sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.54
+    },
+    {
+      "kind": "strategy",
+      "name": "bank_conflict_padding",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.44
+    },
+    {
+      "kind": "strategy",
+      "name": "block_reduction_pattern",
+      "target_arch": "all (the warp shuffle optimization requires sm_30+)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.52
+    },
+    {
+      "kind": "strategy",
+      "name": "block_size_adaptation",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "branch_reduction_techniques",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.55
+    },
+    {
+      "kind": "strategy",
+      "name": "broadcast_optimization",
+      "target_arch": "all (mechanisms differ slightly by architecture)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "cache_access_hints",
+      "target_arch": "sm_70+ (Volta and later; some features available on sm_35+)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "cache_aware_algorithms",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "cache_blocking_algorithms",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "cluster_geometry_tuning",
+      "target_arch": "sm_90+ (Thread Block Clusters)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "compression_techniques",
+      "target_arch": "all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "constant_memory_usage",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "cooperative_groups",
+      "target_arch": "sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters",
+      "compile_status": "arch_skipped",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49,
+      "note": "the compile verifier skipped this document conservatively; it was added to the sm_86 allowlist and compiled/run on the GPU"
+    },
+    {
+      "kind": "strategy",
+      "name": "cp_async_pipelining",
+      "target_arch": "sm_80+ (cp.async hardware-accelerated instructions)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.66
+    },
+    {
+      "kind": "strategy",
+      "name": "cuda_graphs",
+      "target_arch": "all (introduced in CUDA 10.0; mature in CUDA 11+)",
+      "compile_status": "snippet",
+      "runtime_status": "snippet",
+      "reason": "the Code Example only shows driver-side calls; the kernels and launch context it references are not defined"
+    },
+    {
+      "kind": "strategy",
+      "name": "data_compression",
+      "target_arch": "all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "data_layout_transformation",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.54
+    },
+    {
+      "kind": "strategy",
+      "name": "data_structure_optimizations",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.57
+    },
+    {
+      "kind": "strategy",
+      "name": "double_buffering",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "dynamic_parallelism",
+      "target_arch": "sm_35+ (CDP1); sm_90+ (improved CDP2)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the partition body is a fragment (`...`) and CDP needs -rdc=true; the compile gate also matched the sm_90+ text that refers to CDP2"
+    },
+    {
+      "kind": "strategy",
+      "name": "dynamic_shared_memory",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "dynamic_smem_opt_in",
+      "target_arch": "sm_70+ (Volta and later)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "fast_math_optimization",
+      "target_arch": "all (all architectures provide fast math instructions, but the exact instruction set varies by architecture)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "fma_conversion",
+      "target_arch": "all (FMA instructions supported since Fermi, sm_20)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "fused_operations",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "grid_size_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "grid_wave_alignment",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "hierarchical_tiling",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.98
+    },
+    {
+      "kind": "strategy",
+      "name": "instruction_level_parallelism",
+      "target_arch": "all (all architectures benefit; deeper-pipelined architectures benefit more)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "instruction_reordering",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "instruction_scheduling_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "integer_arithmetic_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.52
+    },
+    {
+      "kind": "strategy",
+      "name": "l2_cache_persistence",
+      "target_arch": "sm_80+ (Ampere and newer; some features available since sm_70)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "launch_bounds_tuning",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "loop_fusion_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.55
+    },
+    {
+      "kind": "strategy",
+      "name": "loop_unrolling",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "mathematical_transformation",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.53
+    },
+    {
+      "kind": "strategy",
+      "name": "memory_coalescing_optimization",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "memory_compute_overlap",
+      "target_arch": "sm_80+ (hardware-accelerated `cp.async`); all (software pipelining)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "strategy",
+      "name": "memory_layout_permutation",
+      "target_arch": "all (TMA swizzle modes are architecture-specific; the layout concept is universal)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.5
+    },
+    {
+      "kind": "strategy",
+      "name": "mma_sync_instructions",
+      "target_arch": "sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.47
+    },
+    {
+      "kind": "strategy",
+      "name": "multi_stage_software_pipeline",
+      "target_arch": "sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.72
+    },
+    {
+      "kind": "strategy",
+      "name": "multiple_accumulators",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "occupancy_api_tuning",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "occupancy_memory_codesign",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "persistent_kernels",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "pipeline_parallelism",
+      "target_arch": "all (requires a device with asyncEngineCount >= 1)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "predicated_execution",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.47
+    },
+    {
+      "kind": "strategy",
+      "name": "prefetching_strategies",
+      "target_arch": "all (software prefetch); sm_80+ has hardware-accelerated cp.async",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.67
+    },
+    {
+      "kind": "strategy",
+      "name": "programmatic_dependent_launch",
+      "target_arch": "sm_90+ (Hopper / H100 / H200 / B100 / B200)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "read_only_cache_optimization",
+      "target_arch": "sm_35+ (Kepler and later, for the read-only cache path; the `__ldg`",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "reduce_synchronization_frequency",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "redundant_access_elimination",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.54
+    },
+    {
+      "kind": "strategy",
+      "name": "redundant_computation_elimination",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "strategy",
+      "name": "register_blocking",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 3.0
+    },
+    {
+      "kind": "strategy",
+      "name": "register_pressure_reduction",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "resource_balanced_design",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "setmaxnreg_register_reallocation",
+      "target_arch": "sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "shared_memory_blocking",
+      "target_arch": "all (dynamic shared memory above 48 KB requires opt-in on all archs; TMA-based blocking is sm_90+)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.5,
+      "note": "the compile verifier skipped this document conservatively; it was added to the sm_86 allowlist and compiled/run on the GPU"
+    },
+    {
+      "kind": "strategy",
+      "name": "shared_memory_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "resource_skipped",
+      "reason": "before_smem needs 2*128*128*4 = 128 KiB dynamic smem; the A40 per-block opt-in limit is 99 KiB, so the before/after pair cannot run on this GPU"
+    },
+    {
+      "kind": "strategy",
+      "name": "shared_memory_reuse",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "shared_memory_tiling",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.48
+    },
+    {
+      "kind": "strategy",
+      "name": "specialized_instruction_usage",
+      "target_arch": "all (bit operations available on all architectures; some special instructions have a minimum architecture)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.53
+    },
+    {
+      "kind": "strategy",
+      "name": "spill_elimination",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "stream_compaction",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.47
+    },
+    {
+      "kind": "strategy",
+      "name": "stream_ordered_allocation",
+      "target_arch": "all (introduced in CUDA 11.2+)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "tail_effect_mitigation",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "tcgen05_blackwell",
+      "target_arch": "sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "temporal_locality_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.56
+    },
+    {
+      "kind": "strategy",
+      "name": "tensor_core_precision_tuning",
+      "target_arch": "sm_70+ (Tensor Core precision support expands across architectures; sm_80+ has the richest set)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "tensor_core_utilization",
+      "target_arch": "sm_70+ (Volta and later all have Tensor Cores)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.5
+    },
+    {
+      "kind": "strategy",
+      "name": "texture_memory_usage",
+      "target_arch": "all (texture capabilities vary slightly across generations)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.5
+    },
+    {
+      "kind": "strategy",
+      "name": "thread_block_cluster",
+      "target_arch": "sm_90+ (Hopper / H100 / H200 / B100 / B200)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "thread_coarsening",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "tma_async_copy",
+      "target_arch": "sm_90+ (Hopper's Tensor Memory Accelerator)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "tma_swizzle_bank_conflicts",
+      "target_arch": "sm_90+ (Hopper / H100 Tensor Memory Accelerator)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "tmem_allocation_tuning",
+      "target_arch": "sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores + TMEM)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "transfer_optimization",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "unified_memory_optimization",
+      "target_arch": "all (full Unified Memory support requires the device properties in Programming Guide §24.1.1, e.g., pageableMemoryAccess = 1, typically Pascal sm_60+ on 64-bit Linux; other platforms support managed memory with reduced features)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "strategy",
+      "name": "variable_scoping_optimization",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.49
+    },
+    {
+      "kind": "strategy",
+      "name": "vectorized_memory_access",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.46
+    },
+    {
+      "kind": "strategy",
+      "name": "warp_level_primitives",
+      "target_arch": "sm_50+ (warp shuffle supported since sm_50; the `*_sync` variants must be used on sm_70+)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.53
+    },
+    {
+      "kind": "strategy",
+      "name": "warp_level_synchronization",
+      "target_arch": "sm_5.0+ for warp shuffle functions (Programming Guide §10.22); on Volta (sm_70) and later, Independent Thread Scheduling makes explicit `_sync` variants and `__syncwarp()` mandatory; Cooperative Groups requires CUDA 9+",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.52
+    },
+    {
+      "kind": "strategy",
+      "name": "warp_reduction_pattern",
+      "target_arch": "sm_50+ (`__shfl_down_sync` requires compute capability 5.0 and above)",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.47
+    },
+    {
+      "kind": "strategy",
+      "name": "warp_specialization",
+      "target_arch": "sm_90+ (Hopper and Blackwell, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "warp_tiling",
+      "target_arch": "all (warp tiling is a general hierarchical tiling technique for GEMM/convolution)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "wgmma_async",
+      "target_arch": "sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)",
+      "compile_status": "arch_skipped",
+      "runtime_status": "arch_skipped",
+      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+    },
+    {
+      "kind": "strategy",
+      "name": "work_distribution_optimization",
+      "target_arch": "all",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    },
+    {
+      "kind": "strategy",
+      "name": "workload_balancing",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.51
+    },
+    {
+      "kind": "strategy",
+      "name": "workload_restructuring",
+      "target_arch": "all",
+      "compile_status": "compiled",
+      "runtime_status": "pass",
+      "runtime_seconds": 2.58
+    },
+    {
+      "kind": "strategy",
+      "name": "zero_copy_memory",
+      "target_arch": "all (the device must support mapped page-locked memory, i.e., `cudaDeviceProp.canMapHostMemory == 1`)",
+      "compile_status": "fragment",
+      "runtime_status": "fragment",
+      "reason": "the Code Example is intentionally incomplete (pseudocode / ... markers), not an executable program"
+    }
+  ]
+}

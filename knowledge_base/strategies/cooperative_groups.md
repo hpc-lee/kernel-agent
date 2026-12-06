@@ -55,13 +55,17 @@ __global__ void poisson_iter(float* u, const float* f, int N, float h, int max_i
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
 
     for (int iter = 0; iter < max_iters; iter++) {
-        // Compute the new value
-        if (idx > 0 && idx < N-1) {
-            float new_u = (u[idx-1] + u[idx+1] + h*h*f[idx]) * 0.5f;
-            u[idx] = new_u;
+        // Jacobi update: read the current u, but do not write it until every
+        // block has finished reading. Without the first grid.sync(), a fast
+        // block can overwrite a neighbor value that a slow block still needs.
+        float new_u = 0.0f;
+        const bool interior = (idx > 0 && idx < N-1);
+        if (interior) {
+            new_u = (u[idx-1] + u[idx+1] + h*h*f[idx]) * 0.5f;
         }
-        // Grid-level synchronization: ensure all blocks finish this iteration
-        grid.sync();
+        grid.sync();                 // all reads of the current u are done
+        if (interior) u[idx] = new_u;
+        grid.sync();                 // writes visible to the next iteration
     }
 }
 

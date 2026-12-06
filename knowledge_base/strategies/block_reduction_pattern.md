@@ -53,7 +53,9 @@ __device__ float block_reduce_sum(float val, __shared__ float* sdata) {
     int tid = threadIdx.x;
     int warp_id = tid / 32;
     int lane_id = tid % 32;
-    int num_warps = BLOCK_SIZE / 32;
+    // Use the actual block size: a 256-thread launch must not read the
+    // uninitialized slots of a 1024-thread reduction.
+    int num_warps = blockDim.x / 32;
 
     // Phase 1: reduce within each warp
     val = warp_reduce_sum(val);

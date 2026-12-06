@@ -2,11 +2,11 @@
 {"kind": "strategy", "name": "access_pattern_swizzling", "target_arch": "all", "lines": 49, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "adaptive_block_sizing", "target_arch": "all (occupancy APIs require CUDA 6.5+; cluster-aware sizing requires sm_90+)", "lines": 49, "status": "arch_skipped"}
 {"kind": "strategy", "name": "algorithmic_changes", "target_arch": "all", "lines": 22, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "strategy", "name": "algorithmic_optimization", "target_arch": "all", "lines": 34, "status": "compiled", "only_missing_identifiers": false, "errors": []}
+{"kind": "strategy", "name": "algorithmic_optimization", "target_arch": "all", "lines": 36, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "algorithmic_register_reduction", "target_arch": "all", "lines": 23, "status": "fragment"}
 {"kind": "strategy", "name": "async_pipeline_sync_reduction", "target_arch": "sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation)", "lines": 39, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "strategy", "name": "asynchronous_execution", "target_arch": "all", "lines": 75, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_yhwscx2e/example.cu(35): error: identifier \"grid\" is undefined", "/tmp/ka_codecheck_yhwscx2e/example.cu(35): error: identifier \"block\" is undefined", "/tmp/ka_codecheck_yhwscx2e/example.cu(35): error: identifier \"my_kernel\" is undefined", "/tmp/ka_codecheck_yhwscx2e/example.cu(61): error: identifier \"grid\" is undefined", "/tmp/ka_codecheck_yhwscx2e/example.cu(61): error: identifier \"block\" is undefined", "/tmp/ka_codecheck_yhwscx2e/example.cu(61): error: identifier \"kernel_a\" is undefined"]}
-{"kind": "strategy", "name": "atomic_optimization", "target_arch": "sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)", "lines": 35, "status": "compiled", "only_missing_identifiers": false, "errors": []}
+{"kind": "strategy", "name": "asynchronous_execution", "target_arch": "all", "lines": 75, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_xyk_x0fq/example.cu(35): error: identifier \"grid\" is undefined", "/tmp/ka_codecheck_xyk_x0fq/example.cu(35): error: identifier \"block\" is undefined", "/tmp/ka_codecheck_xyk_x0fq/example.cu(35): error: identifier \"my_kernel\" is undefined", "/tmp/ka_codecheck_xyk_x0fq/example.cu(61): error: identifier \"grid\" is undefined", "/tmp/ka_codecheck_xyk_x0fq/example.cu(61): error: identifier \"block\" is undefined", "/tmp/ka_codecheck_xyk_x0fq/example.cu(61): error: identifier \"kernel_a\" is undefined"]}
+{"kind": "strategy", "name": "atomic_optimization", "target_arch": "sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)", "lines": 42, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "bank_conflict_padding", "target_arch": "all", "lines": 38, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "block_reduction_pattern", "target_arch": "all (the warp shuffle optimization requires sm_30+)", "lines": 57, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "block_size_adaptation", "target_arch": "all", "lines": 53, "status": "fragment"}
@@ -18,9 +18,9 @@
 {"kind": "strategy", "name": "cluster_geometry_tuning", "target_arch": "sm_90+ (Thread Block Clusters)", "lines": 57, "status": "arch_skipped"}
 {"kind": "strategy", "name": "compression_techniques", "target_arch": "all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements)", "lines": 27, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "constant_memory_usage", "target_arch": "all", "lines": 59, "status": "fragment"}
-{"kind": "strategy", "name": "cooperative_groups", "target_arch": "sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters", "lines": 35, "status": "arch_skipped"}
+{"kind": "strategy", "name": "cooperative_groups", "target_arch": "sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters", "lines": 39, "status": "arch_skipped"}
 {"kind": "strategy", "name": "cp_async_pipelining", "target_arch": "sm_80+ (cp.async hardware-accelerated instructions)", "lines": 77, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "strategy", "name": "cuda_graphs", "target_arch": "all (introduced in CUDA 10.0; mature in CUDA 11+)", "lines": 55, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_9j2skitz/example.cu(25): error: identifier \"kernel_a\" is undefined", "/tmp/ka_codecheck_9j2skitz/example.cu(26): error: identifier \"kernel_b\" is undefined", "/tmp/ka_codecheck_9j2skitz/example.cu(27): error: identifier \"kernel_c\" is undefined", "/tmp/ka_codecheck_9j2skitz/example.cu(60): error: identifier \"cudaGraphExecKernelNodeGetParams\" is undefined"]}
+{"kind": "strategy", "name": "cuda_graphs", "target_arch": "all (introduced in CUDA 10.0; mature in CUDA 11+)", "lines": 55, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_e4adpvqj/example.cu(25): error: identifier \"kernel_a\" is undefined", "/tmp/ka_codecheck_e4adpvqj/example.cu(26): error: identifier \"kernel_b\" is undefined", "/tmp/ka_codecheck_e4adpvqj/example.cu(27): error: identifier \"kernel_c\" is undefined", "/tmp/ka_codecheck_e4adpvqj/example.cu(60): error: identifier \"cudaGraphExecKernelNodeGetParams\" is undefined"]}
 {"kind": "strategy", "name": "data_compression", "target_arch": "all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores)", "lines": 27, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "data_layout_transformation", "target_arch": "all", "lines": 53, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "data_structure_optimizations", "target_arch": "all", "lines": 36, "status": "compiled", "only_missing_identifiers": false, "errors": []}
@@ -30,7 +30,7 @@
 {"kind": "strategy", "name": "dynamic_smem_opt_in", "target_arch": "sm_70+ (Volta and later)", "lines": 60, "status": "fragment"}
 {"kind": "strategy", "name": "fast_math_optimization", "target_arch": "all (all architectures provide fast math instructions, but the exact instruction set varies by architecture)", "lines": 34, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "fma_conversion", "target_arch": "all (FMA instructions supported since Fermi, sm_20)", "lines": 63, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "strategy", "name": "fused_operations", "target_arch": "all", "lines": 85, "status": "compiled", "only_missing_identifiers": false, "errors": []}
+{"kind": "strategy", "name": "fused_operations", "target_arch": "all", "lines": 86, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "grid_size_optimization", "target_arch": "all", "lines": 36, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "grid_wave_alignment", "target_arch": "all", "lines": 62, "status": "fragment"}
 {"kind": "strategy", "name": "hierarchical_tiling", "target_arch": "all", "lines": 73, "status": "compiled", "only_missing_identifiers": false, "errors": []}
@@ -48,7 +48,7 @@
 {"kind": "strategy", "name": "memory_layout_permutation", "target_arch": "all (TMA swizzle modes are architecture-specific; the layout concept is universal)", "lines": 41, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "mma_sync_instructions", "target_arch": "sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set)", "lines": 56, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "multi_stage_software_pipeline", "target_arch": "sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software", "lines": 86, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "strategy", "name": "multiple_accumulators", "target_arch": "all", "lines": 72, "status": "fragment"}
+{"kind": "strategy", "name": "multiple_accumulators", "target_arch": "all", "lines": 73, "status": "fragment"}
 {"kind": "strategy", "name": "occupancy_api_tuning", "target_arch": "all", "lines": 48, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "occupancy_memory_codesign", "target_arch": "all", "lines": 66, "status": "fragment"}
 {"kind": "strategy", "name": "persistent_kernels", "target_arch": "all", "lines": 62, "status": "fragment"}
@@ -72,7 +72,7 @@
 {"kind": "strategy", "name": "spill_elimination", "target_arch": "all", "lines": 114, "status": "fragment"}
 {"kind": "strategy", "name": "stream_compaction", "target_arch": "all", "lines": 41, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "stream_ordered_allocation", "target_arch": "all (introduced in CUDA 11.2+)", "lines": 61, "status": "fragment"}
-{"kind": "strategy", "name": "tail_effect_mitigation", "target_arch": "all", "lines": 57, "status": "compiled", "only_missing_identifiers": false, "errors": []}
+{"kind": "strategy", "name": "tail_effect_mitigation", "target_arch": "all", "lines": 65, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "tcgen05_blackwell", "target_arch": "sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores)", "lines": 59, "status": "arch_skipped"}
 {"kind": "strategy", "name": "temporal_locality_optimization", "target_arch": "all", "lines": 69, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "strategy", "name": "tensor_core_precision_tuning", "target_arch": "sm_70+ (Tensor Core precision support expands across architectures; sm_80+ has the richest set)", "lines": 35, "status": "compiled", "only_missing_identifiers": false, "errors": []}
@@ -108,11 +108,11 @@
 {"kind": "combination", "name": "fence_light_sync", "target_arch": "all", "lines": 46, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "combination", "name": "gemm_softmax_fusion", "target_arch": "all", "lines": 43, "status": "fragment"}
 {"kind": "combination", "name": "instruction_footprint_trim", "target_arch": "all", "lines": 34, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "combination", "name": "latency_chain_break", "target_arch": "all", "lines": 37, "status": "compiled", "only_missing_identifiers": false, "errors": []}
+{"kind": "combination", "name": "latency_chain_break", "target_arch": "all", "lines": 38, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "combination", "name": "latency_hiding_upgrade_path", "target_arch": "sm_80", "lines": 51, "status": "fragment"}
 {"kind": "combination", "name": "memory_compute_overlap_pipeline", "target_arch": "sm_80", "lines": 55, "status": "fragment"}
 {"kind": "combination", "name": "occupancy_codesign", "target_arch": "all", "lines": 18, "status": "compiled", "only_missing_identifiers": false, "errors": []}
-{"kind": "combination", "name": "pcie_transfer_pipeline", "target_arch": "all", "lines": 39, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_mjf8_i84/example.cu(43): error: identifier \"process_batch\" is undefined"]}
+{"kind": "combination", "name": "pcie_transfer_pipeline", "target_arch": "all", "lines": 39, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_qqytg2km/example.cu(43): error: identifier \"process_batch\" is undefined"]}
 {"kind": "combination", "name": "setmaxnreg_ws_reallocation", "target_arch": "sm_90a", "lines": 51, "status": "arch_skipped"}
 {"kind": "combination", "name": "shared_memory_tiled_swizzle", "target_arch": "all", "lines": 5, "status": "fragment"}
 {"kind": "combination", "name": "sm100_gemm_blockscaled_fp8", "target_arch": "sm_100a, sm_101a, sm_103a", "lines": 55, "status": "arch_skipped"}
@@ -127,7 +127,7 @@
 {"kind": "combination", "name": "sm90_persistent_ws_rasterized", "target_arch": "sm_90a", "lines": 44, "status": "arch_skipped"}
 {"kind": "combination", "name": "spill_free_kernel", "target_arch": "all", "lines": 28, "status": "compiled", "only_missing_identifiers": false, "errors": []}
 {"kind": "combination", "name": "splitk_reduction", "target_arch": "all", "lines": 42, "status": "fragment"}
-{"kind": "combination", "name": "streamk_load_balanced", "target_arch": "all", "lines": 38, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_nsnj8fku/example.cu(31): error: identifier \"WorkTile\" is undefined", "/tmp/ka_codecheck_nsnj8fku/example.cu(31): error: identifier \"BLK_K\" is undefined", "/tmp/ka_codecheck_nsnj8fku/example.cu(31): error: identifier \"assign_streamk_work\" is undefined", "/tmp/ka_codecheck_nsnj8fku/example.cu(34): error: identifier \"sA\" is undefined", "/tmp/ka_codecheck_nsnj8fku/example.cu(34): error: identifier \"sB\" is undefined", "/tmp/ka_codecheck_nsnj8fku/example.cu(34): error: identifier \"load_tile\" is undefined"]}
+{"kind": "combination", "name": "streamk_load_balanced", "target_arch": "all", "lines": 38, "status": "snippet", "only_missing_identifiers": true, "errors": ["/tmp/ka_codecheck_ij04m8kd/example.cu(31): error: identifier \"WorkTile\" is undefined", "/tmp/ka_codecheck_ij04m8kd/example.cu(31): error: identifier \"BLK_K\" is undefined", "/tmp/ka_codecheck_ij04m8kd/example.cu(31): error: identifier \"assign_streamk_work\" is undefined", "/tmp/ka_codecheck_ij04m8kd/example.cu(34): error: identifier \"sA\" is undefined", "/tmp/ka_codecheck_ij04m8kd/example.cu(34): error: identifier \"sB\" is undefined", "/tmp/ka_codecheck_ij04m8kd/example.cu(34): error: identifier \"load_tile\" is undefined"]}
 {"kind": "combination", "name": "tiled_double_buffered_cpasync", "target_arch": "sm_80", "lines": 47, "status": "fragment"}
 {"kind": "combination", "name": "tma_multicast_swizzle", "target_arch": "sm_90", "lines": 50, "status": "arch_skipped"}
 {"kind": "combination", "name": "two_stage_reduction", "target_arch": "all", "lines": 42, "status": "compiled", "only_missing_identifiers": false, "errors": []}
