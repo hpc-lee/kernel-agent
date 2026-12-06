@@ -51,6 +51,7 @@ HARD CONSTRAINTS:
 - Do not modify the driver or the test harness.
 - Preserve the exact input/output dtype, accumulation precision, and tolerance defined by driver.cpp; do not assume fp32 or a fixed tolerance.
 - The kernel must stay correct over the dtype's FULL value range, not just the values this driver happens to generate. Do not infer an input range or distribution from the test inputs.
+- Do not take shortcuts that pass the tolerance without computing the function for arbitrary values: expected-value constants, sampling/subsampling of reduction inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work to a private stream outside the timed window.
 - fp32 harness: fp16/fp8 have a narrower exponent range and overflow/underflow outside fp32's range; bf16 keeps fp32's exponent but has only 7 mantissa bits, so it cannot guarantee the harness tolerance for every finite input. This agent rejects fp16/bf16/fp8 operands here. Keep the harness dtype.
 - fp64 harness: fp16/bf16/fp8/tf32 all have a narrower exponent range than fp64; keep fp64.
 - fp32 tensor-core path: TF32 keeps fp32's exponent but loses mantissa bits, so it is allowed only if it meets the harness tolerance over the full value range. A compensated hi/lo TF32 split (the '3xTF32' big/small form: hi=TF32(x), lo=TF32(x-hi), three MMAs) is one valid way to recover precision; use the TF32 tensor-core ISA available on the target GPU (mma.sync on sm_80+, wgmma on sm_90a, tcgen05 on sm_100+) and verify tolerance.
