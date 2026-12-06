@@ -480,14 +480,14 @@ class KernelAgent:
                     # A budget/empty-reply fault says nothing about whether
                     # the direction itself is workable; end this step only.
                     self.direction_failures = 0
-                    stop_text = selection.repair_stop_text(exc)
+                    stop_text = selection.repair_stop_text(exc, "direction")
                     artifacts.log_error(
                         self.folder,
                         step=self.step_count,
                         attempt=None,
                         stage="direction_llm",
                         error_kind="llm",
-                        error_type=classify_error(exc),
+                        error_type=selection.direction_error_type(exc),
                         raw_error=str(exc),
                         report=report,
                         code=current_code,
@@ -512,8 +512,8 @@ class KernelAgent:
                     step=self.step_count,
                     attempt=None,
                     stage="direction",
-                    error_kind=classify_failure(exc).value,
-                    error_type=classify_error(exc),
+                    error_kind="direction",
+                    error_type=selection.direction_error_type(exc),
                     raw_error=str(exc),
                     report=report,
                     code=current_code,

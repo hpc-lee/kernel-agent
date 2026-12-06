@@ -509,6 +509,35 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.direction_failures, 0)
         self.assertEqual(self.agent.version_count, 2)
 
+    async def test_direction_llm_fault_is_not_a_compile_error(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        empty = NoResponseError("empty answer")
+        empty.kb_stop = "empty-response"
+        patches = self._loop_patches(AsyncMock(return_value=choice()), [])
+        diagnose = AsyncMock(side_effect=[empty])
+        with patches[0], patch(
+            "src.agents.selection.diagnose", new=diagnose
+        ), patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        event = json.loads(
+            (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertEqual(event["stage"], "direction_llm")
+        self.assertNotIn("COMPILATION", event["error_type"])
+        self.assertIn("DIRECTION", event["error_type"])
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if json.loads(line)["step"] == 1
+        ]
+        self.assertIn("no direction chosen", rows[-1]["message"])
+        self.assertNotIn("repair", rows[-1]["message"])
+
     async def test_failed_step_logs_the_real_stop_reason_and_repair_count(self):
         """Through the real repair loop: three identical errors, two repairs."""
         from tests.test_selection import FakeChat, FakeEvaluator

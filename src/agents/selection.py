@@ -334,12 +334,43 @@ def stopped_on_llm_fault(exc: BaseException) -> bool:
     )
 
 
+def direction_error_type(exc: BaseException) -> str:
+    """Human-readable failure type for the diagnosis/technique phase.
+
+    That phase never compiles a candidate, so reusing the candidate error
+    classifier would label an LLM timeout as a compilation error.
+    """
+    stop = getattr(exc, "kb_stop", "")
+    if stop == "step-budget":
+        return (
+            "LLM DIRECTION REQUEST TIMED OUT "
+            "(the step's LLM budget was exhausted)"
+        )
+    if stop == "empty-response":
+        return "LLM DIRECTION REQUEST RETURNED NO ANSWER"
+    if stop in ("llm-error", "parse-error"):
+        return "LLM DIRECTION REQUEST FAILED"
+    return f"DIRECTION SELECTION FAILED ({type(exc).__name__})"
+
+
 def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
     """One clause describing how a generate/repair failure ended.
 
     The repair loop can stop for four different reasons, not only when the
     budget runs out, so the log must not claim exhaustion unconditionally.
     """
+    if phase == "direction":
+        stop = getattr(exc, "kb_stop", "")
+        if stop == "step-budget":
+            return (
+                "no direction chosen: the step's LLM time budget was "
+                "exhausted"
+            )
+        if stop == "empty-response":
+            return "no direction chosen: the LLM answer was empty"
+        if stop in ("llm-error", "parse-error"):
+            return "no direction chosen: the LLM direction request failed"
+        return "no direction chosen: the direction request failed"
     if phase == "generate":
         if getattr(exc, "kb_stop", "") == "step-budget":
             return (

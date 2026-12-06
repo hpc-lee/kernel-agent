@@ -9,6 +9,7 @@ from src.agents.errors import CompileError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
+    direction_error_type,
     repair_stop_text,
     Diagnosis,
     Measurement,
@@ -1260,6 +1261,24 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("generation failed", text)
         self.assertNotIn("attempt", text)
         self.assertNotIn("budget", text)
+
+    def test_direction_phase_is_not_labelled_as_a_compile_or_repair_failure(self):
+        empty = NoResponseError("empty")
+        empty.kb_stop = "empty-response"
+        text = repair_stop_text(empty, phase="direction")
+        self.assertIn("no direction chosen", text)
+        self.assertIn("empty", text)
+        self.assertNotIn("repair", text)
+        self.assertNotIn("COMPILATION", direction_error_type(empty))
+
+        budget = NoResponseError("budget")
+        budget.kb_stop = "step-budget"
+        self.assertIn("budget", repair_stop_text(budget, phase="direction"))
+        self.assertIn("TIMED OUT", direction_error_type(budget))
+
+        # A non-LLM direction error (for example a failed NCU profile) must
+        # not inherit the candidate compiler wording either.
+        self.assertIn("DIRECTION SELECTION FAILED", direction_error_type(NcuError("x")))
 
     async def test_exhausts_budget(self):
         chat = FakeChat(["```cuda\nfixed;\n```", "```cuda\nfixed2;\n```"])
