@@ -234,15 +234,30 @@ def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
 
 
 def _generation_excerpt(text: str) -> str:
-    """Return the document from its first generation section onward."""
+    """Generation sections, ending before ``References``.
+
+    References are provenance for humans; they are not implementation
+    guidance and are kept out of the model prompt.
+    """
     lines = text.splitlines()
+    start = None
     for i, line in enumerate(lines):
         match = re.match(r"^##\s+(.+?)\s*$", line)
         if match and match.group(1).strip().lower() in GENERATION_STARTS:
-            excerpt = "\n".join(lines[i:]).strip()
-            if excerpt:
-                return excerpt
-    raise KnowledgeError("document has no generation section")
+            start = i
+            break
+    if start is None:
+        raise KnowledgeError("document has no generation section")
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        match = re.match(r"^##\s+(.+?)\s*$", lines[i])
+        if match and match.group(1).strip().lower() == "references":
+            end = i
+            break
+    excerpt = "\n".join(lines[start:end]).strip()
+    if not excerpt:
+        raise KnowledgeError("document has no generation section")
+    return excerpt
 
 
 class KnowledgeBase:

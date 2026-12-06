@@ -38,6 +38,8 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertEqual(tuple(doc.sections), STRATEGY_SECTIONS)
         self.assertTrue(doc.generation_excerpt.startswith("## Principle"))
         self.assertIn("Implementation Notes", doc.generation_excerpt)
+        self.assertTrue(doc.sections["References"])
+        self.assertNotIn("## References", doc.generation_excerpt)
 
     def test_combination_document_shape(self):
         combo = self.kb.combination_doc("sm80_gemm_cpasync_multistage")
@@ -46,6 +48,8 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIn("cp_async_pipelining", combo.members)
         self.assertTrue(combo.generation_excerpt.startswith("## Principle"))
         self.assertIn("Code Example", combo.generation_excerpt)
+        self.assertTrue(combo.sections["References"])
+        self.assertNotIn("## References", combo.generation_excerpt)
 
     def test_routes_and_diagnosis(self):
         self.assertEqual(len(self.kb.bottlenecks_for_route(Route.LAUNCHER)), 2)
