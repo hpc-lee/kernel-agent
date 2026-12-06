@@ -231,7 +231,10 @@ class KernelAgent:
             commits = self.bottleneck_commits.get(name, 0)
             lines.append(f"- {name}: diagnosed {attempts} times, committed {commits}")
         if self.lessons:
-            lines.append("Failed candidates on this operator (do not repeat):")
+            lines.append(
+                "Candidates already tried on this code version without a "
+                "commit (each line says why):"
+            )
             lines.extend(f"- {lesson}" for lesson in self.lessons[-6:])
         return "\n".join(lines)
 
@@ -637,10 +640,24 @@ class KernelAgent:
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
             else:
-                lesson = (
-                    f"step {self.step_count} {choice.name}: correct but "
-                    f"{speedup:.2f}x (not committed)"
-                )
+                if speedup > 1.0:
+                    # Correct and measured faster, but under the gate. That
+                    # is not a failed direction - though a single timing this
+                    # close to 1.0x can also be run-to-run noise, so say only
+                    # what was measured and leave the direction open.
+                    lesson = (
+                        f"step {self.step_count} {choice.name}: correct, "
+                        f"measured {speedup:.2f}x faster, below the "
+                        f"{COMMIT_SPEEDUP_THRESHOLD:g}x commit gate so not "
+                        "committed - a small gain or timing noise; this "
+                        "direction is not ruled out"
+                    )
+                else:
+                    lesson = (
+                        f"step {self.step_count} {choice.name}: correct but "
+                        f"slower ({speedup:.2f}x), not committed - do not "
+                        "repeat"
+                    )
                 if validation.first_error:
                     lesson += (
                         "; its first attempt failed with "

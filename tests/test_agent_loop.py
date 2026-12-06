@@ -378,6 +378,74 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIn("vs seed", versions[-1]["message"])
 
+    async def _lessons_after(self, e2e_values):
+        """Run one non-committing step per value; return the diagnosis history."""
+        await self._initialize()
+        self.agent.num_iterations = len(e2e_values)
+        names = [t.name for t in self.kb.techniques_for("high_level_inefficiency")]
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice(n, "single", "", "g")
+                for n in names[: len(e2e_values)]
+            ]
+        )
+        validations = [validation(f"c{i}", v) for i, v in enumerate(e2e_values)]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        return self.agent._diagnosis_history()
+
+    async def test_faster_but_below_gate_is_not_labelled_a_failure(self):
+        """A correct, faster candidate under the gate is progress, not a dead end.
+
+        Regression: every uncommitted candidate was listed under "Failed
+        candidates ... (do not repeat)". With the gate at 1.05x that also
+        covered real 2-5% gains and steered the model away from a direction
+        that was working.
+        """
+        # incumbent e2e is 1.0: 0.97 -> 1.03x faster, below the 1.05x gate
+        history = await self._lessons_after([0.97])
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertNotIn("Failed candidates", history)
+        self.assertNotIn("do not repeat", history)
+        self.assertIn("1.03x", history)
+        self.assertIn("faster", history)
+        self.assertIn("1.05x", history)
+        # one timing near 1.0x is not proof: the text must not claim more
+        self.assertIn("timing noise", history)
+        self.assertIn("not ruled out", history)
+        self.assertNotIn("direction helps", history)
+
+    async def test_slower_candidate_is_reported_as_slower(self):
+        history = await self._lessons_after([1.25])  # 0.80x
+        self.assertIn("0.80x", history)
+        self.assertIn("slower", history)
+        self.assertNotIn("faster but", history)
+
+    async def test_lesson_gate_follows_the_configured_threshold(self):
+        with patch("src.agents.agent.COMMIT_SPEEDUP_THRESHOLD", 1.10), patch(
+            "src.agents.agent.config.COMMIT_SPEEDUP_THRESHOLD", 1.10
+        ):
+            history = await self._lessons_after([0.93])  # 1.075x, under 1.10
+        self.assertEqual(self.agent.version_count, 1)
+        self.assertIn("1.1x", history)
+        self.assertNotIn("1.05x", history)
+
+    async def test_validation_failure_lesson_is_kept_distinct(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice("algorithmic_changes", "single", "", "g")
+        )
+        patches = self._loop_patches(
+            choose, [RuntimeError("FAIL N=2048 offset=0 maxdiff=3.1")]
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        history = self.agent._diagnosis_history()
+        self.assertIn("never passed validation", history)
+        self.assertNotIn("faster", history)
+
     async def test_valid_candidate_clears_failure_streak_without_commit(self):
         await self._initialize()
         self.agent.num_iterations = 1
