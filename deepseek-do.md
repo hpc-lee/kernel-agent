@@ -319,22 +319,37 @@ Fable 原文要求「先出方案与影响面，不要直接改」；用户 2026
 
 ### 4.5 当前状态与下一步
 
-`fixed-4ops` 仍在跑（003 第 9/30 步；021/089 第 5 步早停，050 第 7 步完成）。
+`fixed-4ops` 已于 20:55 结束（exit 0）。最终结果：
+
+- 003_BMM：V5，1.764816 ms，6.87x vs seed，第 13 步早停；
+- 050_conv：V4，0.178576 ms，5.80x vs seed，第 7 步早停；
+- 021_Sigmoid：无提交，1.92 ms，0.97x vs seed，第 5 步早停；
+- 089_cumsum：无提交，0.968688 ms，7.05x vs seed，第 5 步早停。
 
 用户 2026-12-06 明确：
 - 不关注具体哪张卡执行，GPU 服务是一个整体，device 功能不需要 → device 代码已整体撤销；
 - 同型号卡执行同一份代码基本一致、差异不会很大 → P1-4 计时测量取消，脚本已删除。
 
-当前只剩：
+当前状态：
 
 1. **P0-1**：device 功能与并发注释均已撤销，无遗留改动、无烟测项。
 2. **P2-3**：已执行并提交（benchmark `50a1a72`），100/100 seeds 通过。
-3. **新回归**：`round1-4ops` 已于 2026-12-06 20:37 启动，与 `fixed-4ops` 并发使用
-   同一个共享服务队列（新实验名，不复用旧目录）。
+3. **新回归**：`round1-4ops` 正在进行，和 `fixed-4ops` 共用同一个共享服务队列；等它结束后
+   按 Fable 协议补最终报告。
 
-仍需用户决策/批准：
+### 4.6 知识库 Code Example 去 vendor 化（用户要求，2026-12-06）
 
-- **P2-3 驱动加固**：只读分析已完成（容差漏洞成立，抽样 1/16 可通过），补丁草案已写；
-  **未修改 `kernel-cuda-init`**。需要用户批准后才能在该仓库落地并跑 100 种子回归。
+扫描 99 篇策略 + 30 篇组合：Code Example 里真正调用 vendor 库的只有 2 篇。
 
-本轮代码（P0/P1/P2）已全部完成并通过全量单测（255 项）。
+- `tma_swizzle_bank_conflicts`：CuTe/CUTLASS → 纯 CUDA（`cuTensorMapEncodeTiled` +
+  `CU_TENSOR_MAP_SWIZZLE_128B` + inline PTX 的 mbarrier / `cp.async.bulk.tensor`）；
+  Implementation Notes/Caveats/Runtime Pitfalls 里“用 CuTe 包装”的表述改为纯 CUDA；
+  该文档现在满足注入条件（`include_code_example=True`）。
+- `work_distribution_optimization`：Thrust 排序 → 纯 CUDA 两遍计数排序（atomic 计数 +
+  exclusive 前缀和 + scatter）；顺手修正了示例里非法的 `__device__ static` 计数器；
+  Implementation Notes 中 thrust/cub 的建议改为 CUDA atomic/前缀和。该文档属于通用模式，
+  仍不满足注入条件，但文件本身已无 vendor 调用。
+
+新增语料级测试 `test_code_examples_are_native_cuda`：任何策略/组合的 Code Example
+（去掉注释后）出现 vendor token 即失败。全量单测 **257 项通过**，`validate_knowledge.py`
+计数不变（策略 99、组合 30）。

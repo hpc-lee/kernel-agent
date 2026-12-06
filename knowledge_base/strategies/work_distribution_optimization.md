@@ -52,9 +52,10 @@ Main strategies:
 
 1. **Data sorting / bucketing**:
 
-   - Sort by a category key with `thrust::sort_by_key`
-   - Or use `thrust::copy_if` / `cub::DeviceSelect` to build one compact array per category
-     (an extension of stream compaction)
+   - Two-pass counting sort: count each category with `atomicAdd`, build an exclusive prefix sum
+     for the per-category offsets, then scatter each element into its bucket
+   - Or use a warp/block ballot + scan stream compaction (see `stream_compaction`) to build one
+     compact array per category
    - The bucketing key can be the category label, an estimated workload, the access pattern, etc.
 
 2. **Splitting kernels by category**:
@@ -85,36 +86,41 @@ Main strategies:
    - Each thread takes one task from the pool, processes it, then takes the next
    - Suits fine-grained, high-volume tasks with uneven workloads
 
-5. **Compute per-bucket start offsets after bucketing**: use `thrust::reduce_by_key` or
-   `cub::DeviceReduce::ReduceByKey` to count the elements of each category, then a prefix sum
-   for the start offsets.
+5. **Compute per-bucket start offsets after bucketing**: count each category with an atomic
+   histogram (or a parallel reduction), then an exclusive prefix sum for the start offsets.
 
 ## Code Example
 
 ```cuda
-#include <thrust/device_vector.h>
-#include <thrust/sort.h>
-#include <thrust/sequence.h>
-#include <thrust/scan.h>
+#include <cuda_runtime.h>
 
-// Example 1: sort by category + unified kernel (less divergence)
-// Scenario: each element has a type label; different types take different code paths
-struct TypeAndValue {
-    int type;
-    float value;
-};
-
-// Before sorting: types are randomly distributed; a warp sees all types, severe divergence
-// After sorting: elements of the same type are contiguous; each warp sees one type,
-// almost no divergence
-
-void sort_by_type(thrust::device_vector<int>& d_types,
-                  thrust::device_vector<float>& d_values) {
-    // sort with type as the key, values follow
-    // in practice use a zip_iterator or pair
-    thrust::stable_sort_by_key(d_types.begin(), d_types.end(),
-                                d_values.begin());
+// Example 1: bucket by category with a two-pass counting sort (pure CUDA).
+// Pass 1 counts the categories; the host builds the exclusive offsets for the
+// small category set; pass 2 scatters each element into its bucket. After
+// this, one category is contiguous and a warp follows a single path.
+__global__ void count_categories(const int* __restrict__ types,
+                                 int* __restrict__ counts, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) atomicAdd(&counts[types[i]], 1);
 }
+
+__global__ void scatter_categories(const int* __restrict__ types,
+                                   const float* __restrict__ values,
+                                   int* __restrict__ offsets,
+                                   int* __restrict__ sorted_types,
+                                   float* __restrict__ sorted_values, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        const int t = types[i];
+        const int pos = atomicAdd(&offsets[t], 1);  // reserve the slot once
+        sorted_types[pos] = t;
+        sorted_values[pos] = values[i];
+    }
+}
+
+// Host: zero d_counts, launch count_categories, copy the counts back, build
+// the exclusive prefix sum h_offsets[k+1], copy the first k entries into
+// d_offsets, then launch scatter_categories. k is the category count.
 
 // Example 2: bucketing by category + dedicated kernels (max efficiency)
 // Assume 3 categories; call 3 dedicated kernels
@@ -162,15 +168,14 @@ void dispatch_by_type(const float* d_all_data, const int* d_types, int N,
 }
 
 // Example 3: dynamic task scheduling (global atomic counter)
+__device__ int g_task_counter = 0;  // reset with cudaMemsetToSymbol before launch
+
 __global__ void dynamic_dispatch_kernel(float* out, const float* in,
                                         const int* task_indices,
                                         int num_tasks, int N) {
-    // global task counter
-    __device__ static int global_task_counter = 0;
-
     // each thread takes a task, processes it, then takes the next
     while (true) {
-        int task_id = atomicAdd(&global_task_counter, 1);
+        int task_id = atomicAdd(&g_task_counter, 1);
         if (task_id >= num_tasks) break;
 
         int idx = task_indices[task_id];
@@ -180,8 +185,7 @@ __global__ void dynamic_dispatch_kernel(float* out, const float* in,
             out[idx] = v * 2.0f + 1.0f;
         }
     }
-    // Note: reset the counter before each kernel launch
-    // (cudaMemset, or the first thread of the kernel)
+    // Note: reset g_task_counter with cudaMemsetToSymbol before each launch.
 }
 
 // Example 4: warp-level task assignment (each warp handles one task type)

@@ -1,4 +1,6 @@
+import re
 import unittest
+from pathlib import Path
 
 from src.agents.errors import FailureKind
 from src.agents.knowledge import (
@@ -6,6 +8,9 @@ from src.agents.knowledge import (
     STRATEGY_SECTIONS,
     KnowledgeBase,
     Route,
+    _needs_code_example,
+    _parse_sections,
+    _VENDOR_CODE_TOKENS,
     arch_compatible,
 )
 
@@ -83,15 +88,31 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(doc.include_code_example)
         self.assertIn("## Code Example", doc.generation_excerpt)
 
+    def test_hidden_code_example_is_not_injected(self):
+        doc = self.kb.strategy_doc("tcgen05_blackwell")
+        self.assertFalse(doc.include_code_example)
+        self.assertNotIn("## Code Example", doc.generation_excerpt)
+
     def test_vendor_code_example_is_not_injected(self):
-        for name in (
-            "tcgen05_blackwell",
-            "tma_swizzle_bank_conflicts",
-        ):
-            with self.subTest(name=name):
-                doc = self.kb.strategy_doc(name)
-                self.assertFalse(doc.include_code_example)
-                self.assertNotIn("## Code Example", doc.generation_excerpt)
+        sections = {
+            "Overview": "Target architecture: sm_90",
+            "Code Example": "```cuda\ncublasSgemm(...);\n```",
+        }
+        self.assertFalse(
+            _needs_code_example("synthetic_vendor", sections, "sm_90")
+        )
+
+    def test_code_examples_are_native_cuda(self):
+        for directory in ("strategies", "combinations"):
+            for path in sorted((Path(self.kb.root) / directory).glob("*.md")):
+                if path.name.lower() == "readme.md":
+                    continue
+                sections = _parse_sections(path.read_text(encoding="utf-8"))
+                code = sections.get("Code Example") or ""
+                code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+                code = re.sub(r"//[^\n]*", "", code).lower()
+                for token in _VENDOR_CODE_TOKENS:
+                    self.assertNotIn(token, code, f"{path.name}: {token}")
 
     def test_tensor_core_precision_example_is_native_cuda(self):
         doc = self.kb.strategy_doc("tensor_core_precision_tuning")
