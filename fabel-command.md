@@ -35,17 +35,19 @@
 
 其中 021/089 的早停 prompt 已经包含 `Commit gate: ... 1.05x` 和
 `RECENT EXPERIMENTS ON THIS VERSION` 里 4–5 条未提交候选的实测值——这是 `b232928` 的现场验证。
-**这轮回归的数字只能当功能烟测**：GPU 是共享服务（见 P0-1），4 个并发算子不独占卡，
-1.05 门槛附近的提交不能据此下结论。
+这轮数字可以直接用来判断修改效果；同型号卡、同环境下执行同一份代码耗时一致，
+不把卡号当作变量（见 §1）。
 
-## 1. 环境事实（用户已明确，纠正我之前的错误理解）
+## 1. 环境事实（用户已明确）
 
-- GPU 是**共享服务**：4 张 A40 由 GPU server 的 4 个 worker 调度，任务不绑定固定卡；
-  一个算子的 V0、候选、复测可能落在不同卡上，其他任务也可能同时使用同一张卡。
+- GPU 是**共享服务**：4 张 A40 由 GPU server 的 worker 统一调度，任务提交到共享队列，
+  不按“一个任务一张卡”分配。
+- **卡号不是变量**：同型号卡、同环境下执行同一份代码，耗时基本一致、性能一致；
+  除非卡故障，不存在卡间差异问题。因此不记录卡号、不做卡间计时对比（用户裁定）。
 - 我之前在 `scripts/run_kernel_agent.sh` 里写的注释 “four concurrent operators use four
-  cards and never share one” 是错的，必须改。
-- 已知量级：同卡重复测量 p95 ≈ 1.031、卷积类 5–7%；不同卡之间 001 差异最大约 1.8%
-  （见 `docs/open_issues.md` 与 `knowledge_base_audit.md §9.9`）。1.05 门槛对这两项都不宽裕。
+  cards and never share one” 是错的，已由执行侧删除（`7aa0480`）。
+- 剩下的计时不确定性只是同一环境内的重复测量波动（`knowledge_base_audit.md §9.9`：p95 ≈ 1.031，
+  卷积类 5–7%）。这不是本轮的修改任务，只用于解释门槛附近的提交。
 
 ## 2. 任务清单
 
@@ -53,24 +55,13 @@
 `Co-Authored-By: Claude Code <noreply@anthropic.com>`；跑全量单测并报告数量；不提交 `.env`。
 若某条与代码现状冲突，先在 `deepseek-do.md` 说明证据，不要硬做。
 
-### P0-1 并发注释与“测量卡号”落盘
+### P0-1 共享服务的注释（已撤销卡号部分，用户裁定）
 
-- 位置：`scripts/run_kernel_agent.sh:36-40`；`src/servers/gpu.py`（`GpuCommandResult`、
-  `gpu_worker`）；`src/agents/adapters.py::run_gpu_executable`；`src/agents/execution.py`、
-  `src/agents/profiling.py` 的调用点。
-- 现状：注释声称一卡一算子；GPU server 每个 worker 用 `CUDA_VISIBLE_DEVICES` 绑一张卡
-  （`gpu.py:351-360`），但响应里不带卡号，客户端无从知道某次 e2e 是在哪张卡上测的。
-- 要求：
-  1. 把注释改成事实：共享服务、任务不绑卡、并发数 = 算子数，卡号需要记录以便事后核对。
-  2. `GpuCommandResult` 增加 `device`（worker 实际使用的 `CUDA_VISIBLE_DEVICES`），
-     `/gpu/binary` 返回；客户端把它带到 `KernelEvaluator.last_e2e_*` 或 `Validation`。
-  3. `optimization_log.jsonl` 与 `versions.jsonl` 的相应行增加 `device` 字段（e2e 测量行）。
-  4. 修 `gpu.py:393` 的错误日志：异常分支读的是请求里的 `env_vars`，应读 `eff_env_vars`，
-     否则报错时丢失真实卡号。
-- 验收：跑 1 个算子 2 步的烟测，`optimization_log.jsonl` 每行都有 `device`，且与
-  `/tmp/kernel_agent/gpu_server.log` 中该 job 的 worker 卡号一致。
-- 测试：`GpuCommandResult` 序列化含 `device`；一个 mock 测试断言 e2e 行写入 `device`。
-- 注意：**先不要**实现“每个算子固定一张卡”。等 E-1 的数据出来再决定（见 P1-4）。
+- 结论：**不记录卡号、不把卡号写进日志、不做卡间计时实验**。同型号卡同环境性能一致，
+  卡号不构成变量。
+- 已完成：并发注释已由执行侧删除（`7aa0480`）；此前加入的 device 追踪已整体撤销
+  （`25b1ae6`），`optimization_log`/`versions.jsonl` 恢复为不含 device。
+- 保留要求：脚本注释与实际调度一致（共享队列、并发数 = 算子数），不要再写“一卡一算子”。
 
 ### P0-2 空 LLM 回复不得静默回退
 
@@ -141,17 +132,11 @@
   重复剖析”的计数测试。
 - 测试：新增 1 个 + 修正相关断言。
 
-### P1-4 计时噪声与跨卡差异实验（数据任务，先不改门槛）
+### P1-4（已删除）计时噪声与卡间差异实验
 
-- 目标：在共享 GPU 的真实约束下量化 1.05 门槛的余量，为“是否需要边缘候选复测”提供依据。
-- 做法（独立脚本，不接入 agent）：选 003/021/050/089 的 **当前 V0**，对每个算子：
-  1. 同一张卡上重复测 40 次（CUDA_VISIBLE_DEVICES 固定），记录 p50/p90/p95/max；
-  2. 4 张卡各测 10 次，记录卡间差异；
-  3. 并发 4 个算子时的同卡 vs 独占时差异（模拟回归条件）。
-- 交付：`docs/evidence/timing_shared_gpu_<date>.jsonl` + `docs/open_issues.md` 一节，
-  给出：同卡 p95、跨卡最大差、并发影响，以及“1.05 是否够、边缘候选是否必须复测”的结论。
-- 约束：这是测量，不改 `COMMIT_SPEEDUP_THRESHOLD`；任何门槛改动需我和用户确认。
-- 验收：数据文件可复现（脚本 + 种子），结论写进 `deepseek-do.md`。
+- 用户裁定：同型号卡、同环境、同一份代码耗时一致，性能保证一致；卡间差异不存在，
+  不做该实验。此前的独立测量脚本已由执行侧删除。
+- 重复测量波动（audit §9.9）只作为解释门槛附近提交的背景，不单列任务、不改门槛。
 
 ### P1-5 `tried_on_version` 的加入时机
 
@@ -206,12 +191,12 @@
 
 ## 3. 实施顺序与实验协议
 
-1. 先做 P0-1/P0-2/P0-3，再做 P1-1/P1-2/P1-3/P1-5，P1-4 可与实现并行（只读测量）。
+1. 先做 P0-2/P0-3，再做 P1-1/P1-2/P1-3/P1-5、P2-1/P2-2/P2-4；P0-1 的卡号部分已撤销。
 2. 每完成一个 P0/P1，跑全量单测；累计到一轮结束再提交一次回归实验（新实验名，
    不要复用 `fixed-4ops`）。
 3. 新回归仍用 `scripts/run_kernel_agent.sh` 的四个算子、30 步、并发 = 算子数；报告：
    每算子 V0/每次提交（相对前版与相对 seed 的加速比）、门槛判定、早停轮次与原因、
-   每步耗时（GPU 侧 vs LLM 侧）、`device` 是否变化、任何 fallback/LLM 故障。
+   每步耗时（GPU 侧 vs LLM 侧）、任何 fallback/LLM 故障。
 4. 实验与耗时命令一律后台跑，读日志确认进度；不要阻塞会话。
 
 ## 4. DeepSeek 回复格式（写进 `deepseek-do.md`）
