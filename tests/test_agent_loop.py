@@ -189,12 +189,15 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()
         ]
-        self.assertTrue(
-            any(
-                "WARNING: committed V1 is UNVERIFIED" in row["message"]
-                for row in rows
-            )
-        )
+        measured = [
+            row
+            for row in rows
+            if row["step"] == 1 and row["e2e_ms"] is not None
+        ]
+        self.assertEqual(len(measured), 1)
+        self.assertIn("committed V1", measured[0]["message"])
+        self.assertIn("UNVERIFIED", measured[0]["message"])
+        self.assertFalse(measured[0]["verified"])
 
     async def test_sound_verification_leaves_no_marker(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(

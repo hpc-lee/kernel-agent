@@ -551,6 +551,14 @@ class KernelAgent:
                     f"Step {self.step_count}: {fallback_reason}; "
                     "continued with the deterministic choice."
                 )
+            # Keep the warning on the commit row itself: a separate row would
+            # duplicate the measurement in the per-step statistics.
+            vacuity_note = (
+                "; WARNING: UNVERIFIED (vacuous driver), "
+                "the speedup is not a real gain"
+                if self.vacuous
+                else ""
+            )
             if choice is None:
                 # Nothing new under this category; it is excluded from the
                 # next diagnosis (see _excluded_bottlenecks).
@@ -737,21 +745,6 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
-                if self.vacuous:
-                    artifacts.log_step(
-                        self.folder,
-                        step=self.step_count,
-                        bottleneck=diagnosis.bottleneck,
-                        technique=choice.name,
-                        success=True,
-                        e2e_ms=validation.e2e_ms,
-                        verified=False,
-                        message=(
-                            f"step {self.step_count}: WARNING: committed "
-                            f"V{self.version_count - 1} is UNVERIFIED "
-                            "(vacuous driver); its speedup is not a real gain"
-                        ),
-                    )
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
                     f"{validation.e2e_ms:.6f} ms e2e "
@@ -769,6 +762,7 @@ class KernelAgent:
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
+                        f"{vacuity_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
