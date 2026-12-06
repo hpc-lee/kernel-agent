@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import time
@@ -162,6 +163,47 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         deadline = repair.await_args.kwargs["deadline"]
         self.assertGreaterEqual(deadline, before + 60.0)
         self.assertLessEqual(deadline, after + 60.0)
+
+    async def test_initialize_timeout_reports_the_budget_reason(self):
+        timeout = NoResponseError("seed repair did not finish")
+        timeout.kb_stop = "step-budget"
+        with patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(side_effect=timeout),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "LLM time budget"):
+                await self.agent.initialize()
+
+    async def test_step_budget_starts_after_gpu_work(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        observed = {}
+
+        async def measure(*args, **kwargs):
+            await asyncio.sleep(0.05)  # stand-in for GPU/NCU work
+            return measurement()
+
+        async def diagnose(*args, **kwargs):
+            observed["deadline"] = kwargs["deadline"]
+            return diagnosis()
+
+        started = time.monotonic()
+        with patch.object(config, "STEP_LLM_BUDGET_S", 60.0), patch(
+            "src.agents.selection.measure_and_route", new=measure
+        ), patch("src.agents.selection.diagnose", new=diagnose), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+
+        # An eager clock would start at `started` and expire 50 ms sooner.
+        self.assertGreaterEqual(observed["deadline"], started + 60.0 + 0.04)
 
     async def test_vacuous_verification_is_flagged_not_hidden(self):
         """A driver that accepts an empty kernel must be reported loudly."""
