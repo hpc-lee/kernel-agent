@@ -465,6 +465,19 @@ class KernelAgent:
                 continue
 
             self.direction_failures = 0
+            # A deterministic fallback (no usable LLM answer) must be visible
+            # on this step's row, not only in error_events.jsonl.
+            fallback_note = ""
+            fallback_reason = (
+                diagnosis.fallback
+                or (choice.fallback if choice is not None else "")
+            )
+            if fallback_reason:
+                fallback_note = f"; fallback: {fallback_reason}"
+                self.agent_logger.warning(
+                    f"Step {self.step_count}: {fallback_reason}; "
+                    "continued with the deterministic choice."
+                )
             if choice is None:
                 # Nothing new under this category; it is excluded from the
                 # next diagnosis (see _excluded_bottlenecks).
@@ -484,7 +497,7 @@ class KernelAgent:
                     e2e_ms=None,
                     message=(
                         f"step {self.step_count}: no untried strategy under "
-                        f"{diagnosis.bottleneck}"
+                        f"{diagnosis.bottleneck}{fallback_note}"
                     ),
                 )
                 continue
@@ -547,7 +560,11 @@ class KernelAgent:
                         self.folder,
                         step=self.step_count,
                         attempt=None,
-                        stage="generate",
+                        stage=(
+                            "generate_llm"
+                            if getattr(exc, "kb_stop", "") == "empty-response"
+                            else "generate"
+                        ),
                         error_kind=classify_failure(exc).value,
                         error_type=classify_error(exc),
                         raw_error=str(exc),
@@ -583,6 +600,7 @@ class KernelAgent:
                     e2e_ms=None,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
+                        f"{fallback_note}"
                     ),
                     # ``retry`` counts repairs, like every other row: n
                     # validations means n - 1 repairs.
@@ -655,7 +673,7 @@ class KernelAgent:
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
-                        f"({seed_speedup:.2f}x vs seed)"
+                        f"({seed_speedup:.2f}x vs seed){fallback_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -703,7 +721,7 @@ class KernelAgent:
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "
                         f"< {COMMIT_SPEEDUP_THRESHOLD:g}x gate "
-                        f"({seed_speedup:.2f}x vs seed)"
+                        f"({seed_speedup:.2f}x vs seed){fallback_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,

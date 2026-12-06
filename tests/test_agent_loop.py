@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from src.agents.agent import COMMIT_SPEEDUP_THRESHOLD, KernelAgent
 from src.agents.errors import FeedbackError
 from src.agents.knowledge import KnowledgeBase, Route
+from src.agents.llm import NoResponseError
 from src.agents.selection import (
     Diagnosis,
     Measurement,
@@ -350,6 +351,57 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("repair attempts", row["message"])
         self.assertEqual(self.agent.lessons[-1].count("generation failed"), 1)
         self.assertNotIn("never passed validation", self.agent.lessons[-1])
+
+    async def test_diagnosis_fallback_is_marked_on_the_step_row(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        fallback = diagnosis()
+        fallback.fallback = "no LLM answer"
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=fallback),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="candidate"),
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.99)),
+        ):
+            await self.agent.run()
+        row = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ][-1]
+        self.assertIn("fallback: no LLM answer", row["message"])
+
+    async def test_empty_generation_continues_without_a_technique_failure(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        empty = NoResponseError("empty answer")
+        empty.kb_stop = "empty-response"
+        patches = self._loop_patches(
+            AsyncMock(return_value=choice()),
+            [validation("candidate", 0.5)],
+        )
+        generate = AsyncMock(side_effect=[empty, "candidate"])
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.technique_fails, {})
+        event = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(event["stage"], "generate_llm")
+        self.assertEqual(self.agent.version_count, 2)
 
     async def test_failed_step_logs_the_real_stop_reason_and_repair_count(self):
         """Through the real repair loop: three identical errors, two repairs."""

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from src.agents.llm import (
     ChatModel,
     LLMResponse,
+    NoResponseError,
     OpenAIChatModel,
     ParseError,
     _reasoning_text,
@@ -305,7 +306,20 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 
-    async def test_returns_empty_after_max_truncations(self):
+    async def test_empty_answer_with_a_normal_finish_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chat = OpenAIChatModel(model="m", trace_dir=Path(tmp))
+            with patch(
+                "src.agents.llm.llm_request_retry",
+                new=AsyncMock(return_value=self._response("", "thought", "stop")),
+            ):
+                with self.assertRaises(NoResponseError) as ctx:
+                    await chat.complete("prompt", step=1, purpose="generate")
+        self.assertEqual(
+            getattr(ctx.exception, "kb_stop", ""), "empty-response"
+        )
+
+    async def test_raises_no_response_after_max_truncations(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chat = OpenAIChatModel(model="m", trace_dir=root)
@@ -317,11 +331,14 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
             with patch("src.agents.llm.llm_request_retry", new=mock):
-                text = await chat.complete(
-                    "prompt", step=1, purpose="diagnose"
-                )
+                with self.assertRaises(NoResponseError) as ctx:
+                    await chat.complete(
+                        "prompt", step=1, purpose="diagnose"
+                    )
 
-            self.assertEqual(text, "")
+            self.assertEqual(
+                getattr(ctx.exception, "kb_stop", ""), "empty-response"
+            )
             self.assertEqual(mock.await_count, attempts)
             self.assertTrue(
                 (

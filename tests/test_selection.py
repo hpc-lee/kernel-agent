@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from src.agents.errors import CompileError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
+from src.agents.llm import NoResponseError
 from src.agents.selection import (
     repair_stop_text,
     Diagnosis,
@@ -396,6 +397,30 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(chat.calls, [])
 
+    async def test_empty_answer_is_a_logged_fallback(self):
+        chat = FakeChat([""])
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(result.fallback, "no LLM answer")
+        # The deterministic first category is still usable.
+        self.assertEqual(
+            result.bottleneck,
+            self.kb.bottlenecks_for_route(Route.KERNEL)[0].name,
+        )
+        event = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(event["stage"], "diagnose_llm")
+
     async def test_unknown_falls_back_to_first(self):
         chat = FakeChat(["SELECTED_BOTTLENECK: not_a_category\nREASON: x"])
         result = await diagnose(
@@ -539,6 +564,27 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choice.name, "algorithmic_changes")
         self.assertEqual(choice.kind, "single")
         self.assertIn("Implementation Notes", choice.generation_excerpt)
+
+    async def test_empty_answer_falls_back_and_is_marked(self):
+        chat = FakeChat([""])
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.fallback, "no LLM answer")
+        event = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(event["stage"], "technique_llm")
 
     async def test_previous_technique_excluded(self):
         chat = FakeChat(
@@ -753,6 +799,28 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, "int x;\n")
         self.assertEqual(chat.calls, ["generate"])
         self.assertEqual(chat.steps, [(1, "generate", None)])
+
+    async def test_empty_answer_raises_a_tagged_no_response(self):
+        chat = FakeChat([""])
+        with self.assertRaises(NoResponseError) as ctx:
+            await generate(
+                kb=self.kb,
+                chat=chat,
+                diagnosis=diagnosis(),
+                measurement=measurement(),
+                choice=TechniqueChoice(
+                    "algorithmic_changes", "single", "", "do it"
+                ),
+                code="old",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(
+            getattr(ctx.exception, "kb_stop", ""), "empty-response"
+        )
 
     async def test_one_format_retry(self):
         chat = FakeChat(["no code", "```cuda\nint y;\n```"])

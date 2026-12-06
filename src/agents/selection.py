@@ -22,6 +22,7 @@ from .execution import (
 from .knowledge import KnowledgeBase, Route
 from .llm import (
     ChatModel,
+    NoResponseError,
     ParseError,
     parse_block,
     parse_code_fence,
@@ -84,6 +85,20 @@ TECHNIQUE_FAILURE_LIMIT = 2
 BOTTLENECK_SWITCH_LIMIT = 3
 # Identical consecutive error reports tolerated inside one repair loop.
 REPEAT_ERROR_LIMIT = 2
+EMPTY_RESPONSE_FALLBACK = "no LLM answer"
+
+
+def _require_answer(text: str, purpose: str) -> str:
+    """Treat an empty LLM reply as a fault, not as a silent fallback.
+
+    The real client already raises NoResponseError; this also covers fakes and
+    any transport that returns text without content.
+    """
+    if not (text or "").strip():
+        exc = NoResponseError(f"LLM {purpose} response was empty")
+        exc.kb_stop = "empty-response"
+        raise exc
+    return text
 
 
 @dataclass
@@ -110,6 +125,8 @@ class Diagnosis:
     evidence: str
     ncu_summary: str
     target_kernel: Optional[str] = None
+    # Set when the choice came from a deterministic fallback, not the model.
+    fallback: str = ""
 
 
 @dataclass
@@ -118,6 +135,8 @@ class TechniqueChoice:
     kind: str
     reason: str
     generation_excerpt: str
+    # Set when the choice came from a deterministic fallback, not the model.
+    fallback: str = ""
 
 
 @dataclass
@@ -257,14 +276,20 @@ _REPAIR_STOP_TEXT = {
     "budget": "the repair budget was used up",
     "repeated-error": "it kept failing with the same error",
     "llm-error": "the repair request itself failed",
+    "empty-response": "the repair reply was empty",
     "parse-error": "the repair reply contained no code block",
 }
 
 
 def tag_repair_stop(exc: BaseException, attempts: int, reason: str) -> None:
-    """Record on the exception why the repair loop stopped, for the log."""
+    """Record on the exception why the repair loop stopped, for the log.
+
+    An LLM reply that was empty or fully truncated already carries a more
+    specific tag; keep it instead of overwriting it with the generic one.
+    """
     exc.kb_attempts = attempts
-    exc.kb_stop = reason
+    if not getattr(exc, "kb_stop", ""):
+        exc.kb_stop = reason
 
 
 def stopped_on_llm_fault(exc: BaseException) -> bool:
@@ -273,7 +298,11 @@ def stopped_on_llm_fault(exc: BaseException) -> bool:
     The candidate then never got its repairs, so the stop says nothing about
     whether the technique can be made to work.
     """
-    return getattr(exc, "kb_stop", "") in ("llm-error", "parse-error")
+    return getattr(exc, "kb_stop", "") in (
+        "llm-error",
+        "parse-error",
+        "empty-response",
+    )
 
 
 def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
@@ -537,8 +566,19 @@ async def diagnose(
     )
     try:
         text = await chat.complete(prompt.text, step=step, purpose="diagnose")
+        _require_answer(text, "diagnosis")
     except Exception as exc:
         logger.warning(f"LLM bottleneck selection failed: {exc}")
+        artifacts.log_error(
+            folder,
+            step=step,
+            attempt=None,
+            stage="diagnose_llm",
+            error_kind="llm",
+            error_type="LLM diagnosis request failed or returned no answer",
+            raw_error=str(exc),
+            report=extract_error_report(exc),
+        )
         return Diagnosis(
             bottleneck=names[0],
             route=measurement.route,
@@ -547,6 +587,7 @@ async def diagnose(
             evidence=measurement.evidence,
             ncu_summary=measurement.ncu_summary,
             target_kernel=target_default,
+            fallback=EMPTY_RESPONSE_FALLBACK,
         )
 
     selected = parse_field(text, "SELECTED_BOTTLENECK") or parse_field(
@@ -684,13 +725,26 @@ async def choose_technique(
         combinations=combinations,
     )
 
+    fallback = ""
     try:
         text = await chat.complete(
             prompt.text, step=step, purpose="technique"
         )
+        _require_answer(text, "technique")
     except Exception as exc:
         logger.warning(f"LLM technique selection failed: {exc}")
+        artifacts.log_error(
+            folder,
+            step=step,
+            attempt=None,
+            stage="technique_llm",
+            error_kind="llm",
+            error_type="LLM technique request failed or returned no answer",
+            raw_error=str(exc),
+            report=extract_error_report(exc),
+        )
         text = ""
+        fallback = EMPTY_RESPONSE_FALLBACK
 
     reason = parse_field(text, "REASON") or ""
     selected = parse_field(text, "SELECTED_OPTIMIZATION")
@@ -732,6 +786,7 @@ async def choose_technique(
             generation_excerpt=(
                 doc.generation_excerpt if doc else description
             ),
+            fallback=fallback,
         )
 
     combination_name = match_name(
@@ -746,6 +801,7 @@ async def choose_technique(
             generation_excerpt=(
                 doc.generation_excerpt if doc else ""
             ),
+            fallback=fallback,
         )
 
     logger.warning(
@@ -772,6 +828,7 @@ async def choose_technique(
         kind=kind,
         reason=reason,
         generation_excerpt=(doc.generation_excerpt if doc else fallback_desc),
+        fallback=fallback,
     )
 
 
@@ -808,6 +865,7 @@ async def generate(
         commit_rule=commit_rule,
     )
     text = await chat.complete(prompt.text, step=step, purpose="generate")
+    _require_answer(text, "generation")
     try:
         return parse_code_fence(text)
     except ParseError:
@@ -822,6 +880,7 @@ async def generate(
         driver_code=driver_code,
     )
     text = await chat.complete(reformat.text, step=step, purpose="reformat")
+    _require_answer(text, "reformat")
     try:
         return parse_code_fence(text)
     except ParseError as exc:

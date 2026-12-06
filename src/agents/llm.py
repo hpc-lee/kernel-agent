@@ -282,14 +282,25 @@ class OpenAIChatModel:
             )
             truncation = _truncation_type(finish_reason, text)
             if truncation is None:
-                return "".join(answer_parts) + text
+                answer = "".join(answer_parts) + text
+                if not answer.strip():
+                    self._warn(
+                        f"LLM call {base_call_id} returned an empty answer"
+                    )
+                    raise _no_response_error(
+                        f"LLM call {base_call_id} returned an empty answer"
+                    )
+                return answer
 
             if round_index >= max_attempts:
                 self._warn(
                     f"LLM call {base_call_id} hit the output limit on all "
-                    f"{max_attempts} attempts; returning empty response"
+                    f"{max_attempts} attempts; no usable answer was produced"
                 )
-                return ""
+                raise _no_response_error(
+                    f"LLM call {base_call_id} produced no usable answer "
+                    f"after {max_attempts} truncated attempts"
+                )
 
             if truncation == "answer":
                 answer_parts.append(text)
@@ -305,7 +316,9 @@ class OpenAIChatModel:
                 f"({round_index}/{max_attempts})"
             )
 
-        return ""
+        raise _no_response_error(
+            f"LLM call {base_call_id} produced no usable answer"
+        )
 
     @staticmethod
     def _purpose_slug(purpose: str) -> str:
@@ -385,6 +398,13 @@ class OpenAIChatModel:
 
 class NoResponseError(Exception):
     pass
+
+
+def _no_response_error(message: str) -> NoResponseError:
+    """An LLM call that produced no usable text (empty or fully truncated)."""
+    exc = NoResponseError(message)
+    exc.kb_stop = "empty-response"
+    return exc
 
 
 def _retryable_llm_error(e: Exception) -> bool:
