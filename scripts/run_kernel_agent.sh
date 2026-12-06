@@ -10,7 +10,11 @@ echo "=========================================="
 echo "KernelAgent Single-Shape Optimization"
 echo "=========================================="
 
-EXPERIMENT_NAME="fixed-4ops"
+# Default regression name. Override it for a new round, e.g.
+#   EXPERIMENT_NAME=round1-4ops ./scripts/run_kernel_agent.sh
+# The runner refuses to replace an existing experiment unless --overwrite is
+# passed to run_optimization.py.
+EXPERIMENT_NAME="${EXPERIMENT_NAME:-fixed-4ops}"
 
 # Gateway model name (sent in the API request).
 export MODEL=deepseek-flash
