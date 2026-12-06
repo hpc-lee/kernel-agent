@@ -64,6 +64,7 @@ __all__ = [
     "bare_launcher",
     "menu_entries",
     "repair_stop_text",
+    "stopped_on_llm_fault",
 ]
 
 LAUNCHER_ROUTE_SHARE = 0.20
@@ -252,6 +253,15 @@ def tag_repair_stop(exc: BaseException, attempts: int, reason: str) -> None:
     """Record on the exception why the repair loop stopped, for the log."""
     exc.kb_attempts = attempts
     exc.kb_stop = reason
+
+
+def stopped_on_llm_fault(exc: BaseException) -> bool:
+    """True when the repair loop ended because the LLM reply was unusable.
+
+    The candidate then never got its repairs, so the stop says nothing about
+    whether the technique can be made to work.
+    """
+    return getattr(exc, "kb_stop", "") in ("llm-error", "parse-error")
 
 
 def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:

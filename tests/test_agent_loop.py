@@ -533,6 +533,63 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("speedup 1.049x", row["message"])
         self.assertIn("< 1.05x gate", row["message"])
 
+    async def _one_real_repair_step(self, evaluator, chat):
+        """One step through the real repair loop; returns the agent's fail map."""
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.evaluator = evaluator
+        self.agent.chat = chat
+        patches = self._loop_patches(
+            AsyncMock(return_value=TechniqueChoice("algorithmic_changes", "single", "", "g")),
+            [],
+        )
+        with patches[0], patches[1], patches[2], patches[3], patch(
+            "src.agents.selection.lint_cu", new=AsyncMock()
+        ), patches[5]:
+            await self.agent.run()
+        return dict(self.agent.technique_fails)
+
+    async def test_repair_interrupted_by_the_llm_is_not_a_technique_failure(self):
+        """An LLM fault during repair says nothing about the technique.
+
+        Two gateway hiccups would otherwise blacklist a technique whose
+        candidate was validated once and never properly repaired.
+        """
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        # the repair reply has no code block (also what a truncated reply yields)
+        fails = await self._one_real_repair_step(
+            FakeEvaluator(fail_times=99), FakeChat(["sorry, no code"])
+        )
+        self.assertEqual(fails, {})
+
+    async def test_failed_repair_request_is_not_a_technique_failure(self):
+        from tests.test_selection import FakeEvaluator
+
+        chat = AsyncMock()
+        chat.complete.side_effect = RuntimeError("Exceeded max retries")
+        fails = await self._one_real_repair_step(FakeEvaluator(fail_times=99), chat)
+        self.assertEqual(fails, {})
+
+    async def test_genuine_repair_failures_still_count(self):
+        """Budget used up and a repeated error are real technique failures."""
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        fence = ["```cuda\nfixed;\n```"] * 10
+        fails = await self._one_real_repair_step(
+            FakeEvaluator(fail_times=99, same_error=True), FakeChat(list(fence))
+        )
+        self.assertEqual(fails, {"algorithmic_changes": 1})
+
+    async def test_exhausted_budget_counts_as_a_technique_failure(self):
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        fence = ["```cuda\nfixed;\n```"] * 10
+        fails = await self._one_real_repair_step(
+            FakeEvaluator(fail_times=99, same_error=False), FakeChat(list(fence))
+        )
+        self.assertEqual(fails, {"algorithmic_changes": 1})
+
     async def test_valid_candidate_clears_failure_streak_without_commit(self):
         await self._initialize()
         self.agent.num_iterations = 1

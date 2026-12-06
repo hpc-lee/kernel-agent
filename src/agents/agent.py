@@ -546,9 +546,13 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                     )
-                if step_phase != "generate":
+                if step_phase != "generate" and not selection.stopped_on_llm_fault(
+                    exc
+                ):
                     # A generation/format failure is an LLM fault, not a
-                    # strike against the technique's validity. Only failed
+                    # strike against the technique's validity, and so is a
+                    # repair cut short by a failed or code-less reply. Only a
+                    # candidate that got its repairs and still failed
                     # validation counts toward the blacklist.
                     self.technique_fails[choice.name] = (
                         self.technique_fails.get(choice.name, 0) + 1
