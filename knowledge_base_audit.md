@@ -457,7 +457,7 @@ shared_memory_tiled_swizzle
 
 ### 8.3 组合策略
 
-- 原实现按“任一成员交集”挂载，113 条引用（论文 26 条），一个 GEMM recipe 会出现在 5-7 个
+- 原实现按“任一成员交集”挂载，112 条引用（论文 26 条），一个 GEMM recipe 会出现在 5-7 个
   不相关瓶颈下。改为在 `optimization_database.json` 里按各组合 Overview 自述的瓶颈**显式挂载**：
   36 条引用、30 个组合全部可达（`two_stage_reduction` 同时挂在 `high_level_inefficiency` 与
   `insufficient_parallelism`，前者是 12-04 跑出 2.17x 的那条路）。
