@@ -303,6 +303,12 @@ class KernelAgent:
                 version_count=self.version_count,
                 step=self.step_count,
                 steps_since_commit=self.step_count - self.last_commit_step,
+                # The ceiling judgement needs the gate and what the recent
+                # uncommitted candidates measured, not only the drought length.
+                commit_gate=COMMIT_SPEEDUP_THRESHOLD,
+                recent_results="\n".join(
+                    f"- {lesson}" for lesson in self.lessons[-6:]
+                ),
                 logger=self.agent_logger,
             )
         except Exception as exc:

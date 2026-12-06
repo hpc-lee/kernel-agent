@@ -1205,8 +1205,16 @@ def build_early_stop_prompt(
     step: int,
     ncu_kernels: tuple[str, ...] = (),
     steps_since_commit: int = 0,
+    commit_gate: float | None = None,
+    recent_results: str = "",
 ) -> Prompt:
     """Decide whether the current kernel is at its practical ceiling."""
+    if commit_gate is None:
+        from ..config import config
+
+        commit_gate = float(
+            getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
+        )
     speedup = initial_e2e / current_e2e if current_e2e > 0 else 0.0
     targets = ", ".join(ncu_kernels) if ncu_kernels else "unknown"
     gpu_text = _select_markdown_sections(
@@ -1228,7 +1236,20 @@ def build_early_stop_prompt(
             f"- Committed versions: {version_count}\n"
             f"- Optimization step: {step}\n"
             f"- Steps since the last commit: {steps_since_commit}\n"
+            f"- Commit gate: a candidate is committed only when it is more "
+            f"than {commit_gate:g}x faster than the current version\n"
             f"- Profiled kernels: {targets}",
+        ),
+        _section(
+            "RECENT EXPERIMENTS ON THIS VERSION",
+            (
+                "Candidates from the latest steps that were correct but did "
+                "not clear the commit gate, so the code was not replaced (a "
+                "small measured gain can be a slow direction or timing "
+                "noise):\n" + recent_results
+            )
+            if recent_results
+            else "",
         ),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
@@ -1374,11 +1395,12 @@ def build_repair_prompt(
             _section(
                 "DRIVER OUTPUT FORMAT",
                 "The driver reports numerical failures as:\n"
-                "FAIL <key> dist=<n> <tag> maxdiff=<x>\n"
-                "failed: N/M checks\n"
-                "`key` identifies the shape, `dist` and `tag` identify the "
-                "failing check, and `maxdiff` is the maximum absolute "
-                "difference for that check.",
+                "FAIL <case> maxdiff=<x>\n"
+                "failed: <passed>/<total> checks\n"
+                "`case` identifies the shape and check that failed and "
+                "`maxdiff` is its maximum absolute difference. In the "
+                "summary line the first number is the count of checks that "
+                "PASSED, so `failed: 1/4` means three checks failed.",
             )
         )
     sections.extend(

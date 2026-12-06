@@ -219,6 +219,16 @@ def bare_launcher(code: str) -> bool:
     # A helper called from the launch path can hide cudaMalloc/stream setup.
     # Only a single launch plus harmless error/print calls is "bare".
     calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", body))
+    # ``const dim3 grid(...)`` / ``const dim3 block(...)`` construct the launch
+    # configuration; the initializer looks like a call but is a declaration.
+    # Every seed in level1-oneshape uses this form.
+    declared = set(
+        re.findall(
+            r"\b(?:dim3|unsigned|u?int\d*_t|size_t|auto|float|double|int"
+            r"|long|short|char|bool)\s+([A-Za-z_]\w*)\s*[=({\[,;]",
+            body,
+        )
+    )
     allowed = {
         "cudaGetLastError",
         "cudaPeekAtLastError",
@@ -238,7 +248,7 @@ def bare_launcher(code: str) -> bool:
         "const_cast",
         "dynamic_cast",
     }
-    return not (calls - allowed)
+    return not (calls - allowed - declared)
 
 
 _REPAIR_STOP_TEXT = {
@@ -829,6 +839,8 @@ async def should_stop_early(
     step: int,
     logger,
     steps_since_commit: int = 0,
+    commit_gate: float | None = None,
+    recent_results: str = "",
 ) -> bool:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
@@ -850,6 +862,8 @@ async def should_stop_early(
         step=step,
         ncu_kernels=measurement.ncu_kernels,
         steps_since_commit=steps_since_commit,
+        commit_gate=commit_gate,
+        recent_results=recent_results,
     )
     try:
         text = await chat.complete(

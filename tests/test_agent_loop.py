@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.agent import KernelAgent
+from src.agents.agent import COMMIT_SPEEDUP_THRESHOLD, KernelAgent
 from src.agents.errors import FeedbackError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.selection import (
@@ -798,6 +798,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # the unchanged code's measurement is reused, not re-profiled
         self.assertEqual(measure.await_count, 1)
         self.assertEqual(stop.await_args.kwargs["steps_since_commit"], 2)
+        # the model is told what the uncommitted steps measured, not only
+        # how many there were
+        self.assertIn("step 1", stop.await_args.kwargs["recent_results"])
+        self.assertEqual(
+            stop.await_args.kwargs["commit_gate"],
+            COMMIT_SPEEDUP_THRESHOLD,
+        )
 
     async def test_declined_early_stop_is_not_re_asked_every_step(self):
         """Unchanged code gets the same answer; re-ask only as the drought doubles.

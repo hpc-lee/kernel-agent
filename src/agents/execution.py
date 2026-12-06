@@ -401,8 +401,21 @@ def classify_error(error) -> str:
     return _ERROR_TYPE_TEXT[classify_failure(error)]
 
 
+_FAIL_LEGACY = re.compile(
+    r"FAIL\s+(\S+)\s+dist=(\S+)\s+(\S+)\s+maxdiff=(\S+)", re.I
+)
+_FAIL_DESCRIPTOR = re.compile(r"FAIL\s+(.*?)\s*maxdiff=", re.I)
+_FAIL_MAXDIFF = re.compile(r"maxdiff=(\S+)", re.I)
+
+
 def numerics_diagnostics(error_msg: str) -> str:
-    """Mismatch count, failing keys/tags, maxdiff range, first mismatch."""
+    """Passed/failed counts, failing cases, maxdiff range, first mismatch.
+
+    Every driver prints ``failed: <passed>/<total> checks``, where the first
+    number is the count that PASSED, plus one ``FAIL <case> maxdiff=<x>`` line
+    per failing check. Echoing the driver's wording said "0/2 checks failed"
+    when both checks failed, so both counts are labelled explicitly.
+    """
     text = error_msg or ""
     match = re.search(r"failed:\s*(\d+)\s*/\s*(\d+)", text)
     fail_lines = [
@@ -418,37 +431,43 @@ def numerics_diagnostics(error_msg: str) -> str:
 
     bits = []
     if match:
-        bits.append(f"{match.group(1)}/{match.group(2)} checks failed")
+        passed, total = int(match.group(1)), int(match.group(2))
+        if total > 0 and 0 <= passed <= total:
+            bits.append(f"{passed}/{total} checks passed, {total - passed} failed")
+        else:
+            bits.append(f"{len(fail_lines) or len(summary_lines)} failing check lines")
     elif fail_lines or summary_lines:
         bits.append(f"{len(fail_lines) or len(summary_lines)} failing check lines")
 
-    keys: list[str] = []
+    cases: list[str] = []
     tags: list[str] = []
     maxdiffs: list[float] = []
     for line in fail_lines:
-        parsed = re.match(
-            r"FAIL\s+(\S+)\s+dist=(\S+)\s+(\S+)\s+maxdiff=(\S+)",
-            line,
-            re.I,
-        )
-        if not parsed:
-            continue
-        key, _dist, tag, maxdiff = parsed.groups()
-        keys.append(key.strip(","))
-        tags.append(tag.strip(","))
+        maxdiff = None
+        legacy = _FAIL_LEGACY.match(line)
+        if legacy:
+            key, _dist, tag, maxdiff = legacy.groups()
+            cases.append(key.strip(","))
+            tags.append(tag.strip(","))
+        else:
+            descriptor = _FAIL_DESCRIPTOR.match(line)
+            if descriptor and descriptor.group(1).strip():
+                cases.append(descriptor.group(1).strip())
+            raw = _FAIL_MAXDIFF.search(line)
+            maxdiff = raw.group(1) if raw else None
         try:
-            value = float(maxdiff)
+            value = float(maxdiff) if maxdiff else None
         except ValueError:
             continue
-        if math.isfinite(value):
+        if value is not None and math.isfinite(value):
             maxdiffs.append(value)
 
-    if keys:
-        unique_keys = sorted(set(keys))
-        shown = ", ".join(unique_keys[:5])
-        if len(unique_keys) > 5:
+    if cases:
+        unique_cases = list(dict.fromkeys(cases))
+        shown = ", ".join(unique_cases[:5])
+        if len(unique_cases) > 5:
             shown += ", ..."
-        bits.append(f"keys=[{shown}]")
+        bits.append(f"cases=[{shown}]")
     if tags:
         unique_tags = sorted(set(tags))
         shown = ", ".join(unique_tags[:5])

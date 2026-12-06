@@ -238,8 +238,9 @@ class RepairGuidanceTests(unittest.TestCase):
         )
 
     def test_numerics_diagnostics(self):
+        # every driver prints the number of checks that PASSED
         text = numerics_diagnostics("FAIL a\nFAIL b\nfailed: 3/18")
-        self.assertIn("3/18 checks failed", text)
+        self.assertIn("3/18 checks passed, 15 failed", text)
         self.assertIn("first mismatch: FAIL a", text)
 
     def test_numerics_diagnostics_driver_format(self):
@@ -249,11 +250,28 @@ class RepairGuidanceTests(unittest.TestCase):
             "FAIL 002 dist=0 fp32 maxdiff=0.25\n"
             "failed: 3/10 checks\n"
         )
-        self.assertIn("3/10 checks failed", text)
-        self.assertIn("keys=[001, 002]", text)
+        self.assertIn("3/10 checks passed, 7 failed", text)
+        self.assertIn("cases=[001, 002]", text)
         self.assertIn("tags=[fp16, fp32]", text)
         self.assertIn("maxdiff min=0.125 max=0.5", text)
         self.assertIn("first mismatch: FAIL 001", text)
+
+    def test_numerics_diagnostics_current_driver_format(self):
+        """The hardened drivers print the case inline and maxdiff last."""
+        text = numerics_diagnostics(
+            "FAIL N=2048 offset=0 maxdiff=1553.16\n"
+            "FAIL N=2048 offset=10 maxdiff=5.16486e+07\n"
+            "failed: 0/2 checks\n"
+        )
+        self.assertIn("0/2 checks passed, 2 failed", text)
+        self.assertIn("cases=[N=2048 offset=0, N=2048 offset=10]", text)
+        self.assertIn("maxdiff min=1553.16 max=5.16486e+07", text)
+
+    def test_numerics_diagnostics_all_wrong_is_not_reported_as_none(self):
+        """`failed: 0/1` used to be echoed as "0/1 checks failed" - the inverse."""
+        text = numerics_diagnostics("FAIL x maxdiff=1e9\nfailed: 0/1 checks")
+        self.assertIn("0/1 checks passed, 1 failed", text)
+        self.assertNotIn("0/1 checks failed", text)
 
 
 class _DummyLogger:

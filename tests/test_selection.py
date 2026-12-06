@@ -112,6 +112,43 @@ class BareLauncherTests(unittest.TestCase):
         )
         self.assertFalse(bare_launcher(code))
 
+    def test_launch_config_declarations_are_not_host_work(self):
+        """`const dim3 grid(...)` is a launch-config constructor, not a call.
+
+        Every seed in level1-oneshape declares grid/block this way, so treating
+        the declaration as an unknown call made the check unusable (93/100
+        seeds "not bare").
+        """
+        code = (
+            "void launch_gpu_implementation(void* output, void* X, int64_t n) {\n"
+            "    constexpr int THREADS = 256;\n"
+            "    const dim3 grid(static_cast<unsigned>((n + THREADS - 1) / THREADS));\n"
+            "    const dim3 block(THREADS);\n"
+            "    sigmoid_kernel<<<grid, block>>>(\n"
+            "        static_cast<const float*>(X),\n"
+            "        static_cast<float*>(output), n);\n"
+            "    cudaGetLastError();\n"
+            "}\n"
+        )
+        self.assertTrue(bare_launcher(code))
+
+    def test_real_seed_is_bare(self):
+        seed = Path(
+            "/data/lihl/code/kernel-cuda-init/level1-oneshape/021_Sigmoid/init.cu"
+        )
+        if not seed.exists():
+            self.skipTest("operator repository not present")
+        self.assertTrue(bare_launcher(seed.read_text()))
+
+    def test_two_launches_are_not_bare(self):
+        code = (
+            "void launch_gpu_implementation(float* x, int n) {\n"
+            "    kernel<<<1, 32>>>(x, n);\n"
+            "    kernel<<<1, 32>>>(x, n);\n"
+            "}\n"
+        )
+        self.assertFalse(bare_launcher(code))
+
 
 class MatchNameTests(unittest.TestCase):
     def test_variants(self):
