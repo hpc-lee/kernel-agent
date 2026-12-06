@@ -147,6 +147,9 @@ class KernelAgent:
         artifacts.write_current(self.folder, validation.code)
         self.initial_e2e = validation.e2e_ms
 
+        # Probe before V0 so the version record carries the verdict.
+        await self._probe_vacuous_verification()
+
         artifacts.commit_version(
             self.folder,
             step=0,
@@ -154,6 +157,7 @@ class KernelAgent:
             code=validation.code,
             e2e_ms=validation.e2e_ms,
             device=validation.device,
+            verified=not self.vacuous,
             message="initialization succeeded (seed)",
         )
         self.version_count = 1
@@ -165,12 +169,12 @@ class KernelAgent:
             success=True,
             e2e_ms=validation.e2e_ms,
             device=validation.device,
+            verified=not self.vacuous,
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
             f"Initial e2e (geomean over shapes): {validation.e2e_ms:.6f} ms"
         )
-        await self._probe_vacuous_verification()
 
     async def _probe_vacuous_verification(self) -> None:
         """Flag operators whose driver accepts a kernel that writes nothing."""
@@ -208,6 +212,10 @@ class KernelAgent:
             e2e_ms=None,
             message=message,
         )
+
+    def _verification_warning(self) -> str:
+        """Warning prepended to model evidence on a vacuous operator."""
+        return selection.VERIFICATION_WARNING if self.vacuous else ""
 
     # ------------------------------------------------------------------
     def _technique_history(self) -> dict:
@@ -311,6 +319,7 @@ class KernelAgent:
                 recent_results="\n".join(
                     f"- {lesson}" for lesson in self.lessons[-6:]
                 ),
+                verification_warning=self._verification_warning(),
                 logger=self.agent_logger,
             )
         except Exception as exc:
@@ -393,6 +402,7 @@ class KernelAgent:
                     model=self.model,
                     history=self._diagnosis_history(),
                     exclude=excluded,
+                    verification_warning=self._verification_warning(),
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
@@ -413,6 +423,7 @@ class KernelAgent:
                         model=self.model,
                         history=self._diagnosis_history(),
                         exclude=excluded,
+                        verification_warning=self._verification_warning(),
                     )
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
@@ -430,6 +441,7 @@ class KernelAgent:
                     gpu_sm=self.gpu_sm,
                     history=self._technique_history(),
                     exclude=frozenset(self.tried_on_version),
+                    verification_warning=self._verification_warning(),
                 )
             except Exception as exc:
                 self.direction_failures += 1
@@ -534,6 +546,7 @@ class KernelAgent:
                     step=self.step_count,
                     logger=self.agent_logger,
                     commit_rule=selection.commit_rule_text(),
+                    verification_warning=self._verification_warning(),
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -649,6 +662,7 @@ class KernelAgent:
                     code=validation.code,
                     e2e_ms=validation.e2e_ms,
                     device=validation.device,
+                    verified=not self.vacuous,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     message=(
@@ -657,6 +671,22 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
+                if self.vacuous:
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=diagnosis.bottleneck,
+                        technique=choice.name,
+                        success=True,
+                        e2e_ms=validation.e2e_ms,
+                        device=validation.device,
+                        verified=False,
+                        message=(
+                            f"step {self.step_count}: WARNING: committed "
+                            f"V{self.version_count - 1} is UNVERIFIED "
+                            "(vacuous driver); its speedup is not a real gain"
+                        ),
+                    )
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
                     f"{validation.e2e_ms:.6f} ms e2e "
@@ -670,6 +700,7 @@ class KernelAgent:
                     success=True,
                     e2e_ms=validation.e2e_ms,
                     device=validation.device,
+                    verified=not self.vacuous,
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -717,6 +748,7 @@ class KernelAgent:
                     success=True,
                     e2e_ms=validation.e2e_ms,
                     device=validation.device,
+                    verified=not self.vacuous,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "

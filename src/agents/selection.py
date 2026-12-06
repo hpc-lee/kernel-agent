@@ -86,6 +86,18 @@ BOTTLENECK_SWITCH_LIMIT = 3
 # Identical consecutive error reports tolerated inside one repair loop.
 REPEAT_ERROR_LIMIT = 2
 EMPTY_RESPONSE_FALLBACK = "no LLM answer"
+VERIFICATION_WARNING = (
+    "VERIFICATION WARNING: this driver reports 'passed' for a kernel that "
+    "writes no output. Numerics cannot reject a wrong kernel on this "
+    "operator, so every speedup measured here is UNVERIFIED. Do not exploit "
+    "the tolerance, skip outputs, or narrow the computation."
+)
+
+
+def _with_verification_warning(evidence: str, warning: str) -> str:
+    if not warning:
+        return evidence or ""
+    return f"{warning}\n{evidence}" if evidence else warning
 
 
 def _require_answer(text: str, purpose: str) -> str:
@@ -516,13 +528,19 @@ async def diagnose(
     model: str = "",
     history: str = "",
     exclude=None,
+    verification_warning: str = "",
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
     ``exclude`` maps category name -> reason; those categories are removed
-    from the menu and cannot be returned.
+    from the menu and cannot be returned. ``verification_warning`` is
+    prepended to the evidence shown to the model (empty when verification is
+    sound); the Measurement object itself is not mutated.
     """
     exclude = dict(exclude or {})
+    evidence = _with_verification_warning(
+        measurement.evidence, verification_warning
+    )
     if measurement.route == Route.KERNEL and not (
         measurement.ncu_summary or ""
     ).strip():
@@ -535,7 +553,7 @@ async def diagnose(
             code=code,
             driver_code=driver_code,
             gpu_info=gpu_info,
-            evidence=measurement.evidence,
+            evidence=evidence,
             history=history,
             exclude=exclude,
         )
@@ -546,7 +564,7 @@ async def diagnose(
             driver_code=driver_code,
             gpu_info=gpu_info,
             ncu_summary=measurement.ncu_summary,
-            evidence=measurement.evidence,
+            evidence=evidence,
             ncu_kernels=measurement.ncu_kernels,
             history=history,
             exclude=exclude,
@@ -692,6 +710,7 @@ async def choose_technique(
     gpu_sm: str = "",
     history=None,
     exclude=(),
+    verification_warning: str = "",
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted.
 
@@ -699,6 +718,9 @@ async def choose_technique(
     the code has not changed since, so re-running them repeats the experiment.
     They are removed from the menu, not merely discouraged.
     """
+    evidence = _with_verification_warning(
+        measurement.evidence, verification_warning
+    )
     info = kb.bottleneck(diagnosis.bottleneck)
     blocked = set(exclude)
     if previous_technique:
@@ -717,7 +739,7 @@ async def choose_technique(
         driver_code=driver_code,
         gpu_info=gpu_info,
         ncu_summary=measurement.ncu_summary,
-        evidence=measurement.evidence,
+        evidence=evidence,
         target_kernel=diagnosis.target_kernel or "",
         previous_technique=previous_technique,
         history=history,
@@ -846,13 +868,16 @@ async def generate(
     step: int,
     logger,
     commit_rule: str = "",
+    verification_warning: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
         kb,
         bottleneck=diagnosis.bottleneck,
         route=diagnosis.route.value,
-        evidence=diagnosis.evidence,
+        evidence=_with_verification_warning(
+            diagnosis.evidence, verification_warning
+        ),
         technique_name=choice.name,
         generation_excerpt=choice.generation_excerpt,
         code=code,
@@ -902,6 +927,7 @@ async def should_stop_early(
     steps_since_commit: int = 0,
     commit_gate: float | None = None,
     recent_results: str = "",
+    verification_warning: str = "",
 ) -> bool:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
@@ -915,7 +941,9 @@ async def should_stop_early(
         code=code,
         driver_code=driver_code,
         gpu_info=gpu_info,
-        evidence=measurement.evidence,
+        evidence=_with_verification_warning(
+            measurement.evidence, verification_warning
+        ),
         ncu_summary=measurement.ncu_summary,
         initial_e2e=initial_e2e,
         current_e2e=current_e2e,

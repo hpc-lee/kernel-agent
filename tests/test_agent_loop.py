@@ -180,6 +180,59 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("UNVERIFIED", marker.read_text(encoding="utf-8"))
         log = (self.folder / "optimization_log.jsonl").read_text(encoding="utf-8")
         self.assertIn("VACUOUS VERIFICATION", log)
+        v0 = json.loads(
+            (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertFalse(v0["verified"])
+
+    async def test_vacuous_operator_warns_the_model_and_marks_the_commit(self):
+        self.agent.evaluator.verification_is_vacuous = AsyncMock(
+            return_value=True
+        )
+        await self._initialize()
+        self.agent.num_iterations = 1
+        generate = AsyncMock(return_value="candidate")
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(return_value=measurement()),
+        ), patch(
+            "src.agents.selection.diagnose",
+            new=AsyncMock(return_value=diagnosis()),
+        ), patch(
+            "src.agents.selection.choose_technique",
+            new=AsyncMock(return_value=choice()),
+        ), patch(
+            "src.agents.selection.generate", new=generate
+        ), patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(return_value=validation("candidate", 0.5)),
+        ):
+            await self.agent.run()
+        self.assertIn(
+            "VERIFICATION WARNING",
+            generate.await_args.kwargs["verification_warning"],
+        )
+        version_row = json.loads(
+            (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertEqual(version_row["version"], 1)
+        self.assertFalse(version_row["verified"])
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertTrue(
+            any(
+                "WARNING: committed V1 is UNVERIFIED" in row["message"]
+                for row in rows
+            )
+        )
 
     async def test_sound_verification_leaves_no_marker(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(

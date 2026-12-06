@@ -42,10 +42,12 @@ class FakeChat:
         self.responses = list(responses)
         self.calls = []
         self.steps = []
+        self.prompts = []
 
     async def complete(self, prompt, *, step=None, purpose="", attempt=None):
         self.calls.append(purpose)
         self.steps.append((step, purpose, attempt))
+        self.prompts.append(prompt)
         return self.responses.pop(0)
 
 
@@ -799,6 +801,47 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, "int x;\n")
         self.assertEqual(chat.calls, ["generate"])
         self.assertEqual(chat.steps, [(1, "generate", None)])
+
+    async def test_verification_warning_reaches_the_generation_prompt(self):
+        chat = FakeChat(["```cuda\nint x;\n```"])
+        await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            choice=TechniqueChoice(
+                "algorithmic_changes", "single", "", "do it"
+            ),
+            code="old",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+            verification_warning="VERIFICATION WARNING: unverified operator",
+        )
+        self.assertIn(
+            "VERIFICATION WARNING: unverified operator", chat.prompts[0]
+        )
+
+    async def test_no_warning_when_verification_is_sound(self):
+        chat = FakeChat(["```cuda\nint x;\n```"])
+        await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            choice=TechniqueChoice(
+                "algorithmic_changes", "single", "", "do it"
+            ),
+            code="old",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertNotIn("VERIFICATION WARNING", chat.prompts[0])
 
     async def test_empty_answer_raises_a_tagged_no_response(self):
         chat = FakeChat([""])
