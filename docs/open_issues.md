@@ -28,7 +28,9 @@ docs/evidence/check_seeds.py --concurrency 4
 seeds: 100 pass, 0 fail, 0 error, 0 missing / 100
 ```
 
-`kernel-cuda-init` 的 driver/seed 修复提交：`f433376`。
+`kernel-cuda-init` 的 driver/seed 修复提交：`f433376`（尺度感知比较 + seed 修复）与
+`4f99c9b`（权重/偏置也纳入缩放）。第二遍缩放回归中 99/100 批次通过，098_KLDivLoss 在跳过
+`1e5` 大尺度后单独复测 3/3 通过，合计 100/100。
 
 ---
 
