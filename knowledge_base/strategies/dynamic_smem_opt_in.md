@@ -26,8 +26,6 @@ In addition, `cudaFuncAttributePreferredSharedMemoryCarveout` sets the preferred
 (percentage or enum value): when shared memory demand is high, the hardware reserves more for smem
 and less for L1.
 
-Source anchor: CUDA C++ Programming Guide §20.6.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/gemm.h`.
-
 ## Applicable Scenarios
 
 - The kernel needs more than 48 KB of shared memory per block (large-tile GEMM, large-patch image
@@ -152,3 +150,4 @@ void setup_large_tile_gemm(float* C_d, const float* A_d, const float* B_d,
 - CUDA Runtime API: `cudaFuncSetAttribute`
 - CUDA Runtime API: `cudaFuncAttributeMaxDynamicSharedMemorySize`
 - CUDA Runtime API: `cudaFuncAttributePreferredSharedMemoryCarveout`
+- Source anchor: CUDA C++ Programming Guide §20.6.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/gemm.h`.

@@ -23,8 +23,6 @@ Ideal state: reducing the usage of any single resource cannot meaningfully incre
 because the others are already saturated. In this state hardware resource utilization is
 maximized.
 
-Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.
-
 ## Applicable Scenarios
 
 - NCU shows one resource severely limiting occupancy while another is idle
@@ -149,3 +147,4 @@ void analyze_kernel_resources(void* kernel, int block_size) {
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - PTX ISA: `.maxnreg`, `.maxntid`, `.minnctapersm` performance-tuning directives
 - Nsight Compute: occupancy-related metrics
+- Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.

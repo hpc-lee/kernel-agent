@@ -21,8 +21,6 @@ On newer architectures (Kepler and later), for **read-only, sequential global me
 simpler to use. Texture memory wins mainly in: irregular accesses with 2D/3D spatial locality,
 hardware interpolation, and boundary handling.
 
-Source anchor: CUDA C++ Programming Guide §6.2.14 "Texture Memory".
-
 ## Applicable Scenarios
 
 - **Image/video processing**: pixel-level operations with neighborhood access (convolution,
@@ -153,3 +151,4 @@ __global__ void ldg_demo(float* out, const float* __restrict__ in, int N) {
 - CUDA C++ Programming Guide §6.2.14.2 "Surface Memory"
 - CUDA Runtime API: `cudaCreateTextureObject`, `cudaBindTexture2D`
 - CUDA C++ Best Practices Guide §10.2.5 "Texture Memory"
+- Source anchor: CUDA C++ Programming Guide §6.2.14 "Texture Memory".

@@ -20,8 +20,6 @@ Common reuse approaches:
 - **Trade-off in double/multi buffering**: reducing the number of pipeline stages (3->2) saves
   1/3 of the smem but weakens latency hiding; weigh the trade-off
 
-Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - The kernel has multiple compute stages, each using its own shared memory buffer, but the
@@ -112,3 +110,4 @@ __global__ void transform_then_reduce(const float* __restrict__ in,
 - CUDA C++ Programming Guide §10.2.3 "__shared__"
 - CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" (occupancy calculation)
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
+- Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

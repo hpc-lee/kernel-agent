@@ -23,8 +23,6 @@ With vectorized loads (`float4` / `int4` / `half2` / `double2`), a single instru
 For bandwidth-bound kernels with regular access patterns, vectorization is nearly a zero-cost
 optimization.
 
-Source anchor: CUDA C++ Programming Guide §10.3 "Built-in Vector Types". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/array.h`.
-
 ## Applicable Scenarios
 
 - Memory-bandwidth-bound with low arithmetic intensity (element-wise, reduction, copy)
@@ -115,3 +113,4 @@ __device__ inline float4 operator*(float s, float4 v) {
 - CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces" (memory coalescing)
 - PTX ISA: `ld.global.v4.f32` / `st.global.v4.f32` vector instructions
 - NVIDIA Developer Blog: "CUDA Pro Tip: Increase Memory Throughput with Vectorized Loads"
+- Source anchor: CUDA C++ Programming Guide §10.3 "Built-in Vector Types". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/array.h`.

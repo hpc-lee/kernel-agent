@@ -21,8 +21,6 @@ Warp-level atomic aggregation exploits cooperation among the threads of a warp t
 
 This warp-aggregation pattern is very effective for histograms, sparse matrix accumulation, particle simulation, and similar workloads.
 
-Source anchor: CUDA C++ Programming Guide §10.20 "Warp Match Functions" and §10.22 "Warp Shuffle Functions".
-
 ## Applicable Scenarios
 
 - Histograms, frequency statistics, and other workloads where many threads update a small number of bins
@@ -118,3 +116,4 @@ __global__ void histogram_kernel(int* hist, const float* data, int N, float min_
 - CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions"
 - PTX ISA: `vote.ballot.b32`, `match.any.sync` instructions
 - NVIDIA Developer Blog: "Optimizing Histogram Calculations on the GPU"
+- Source anchor: CUDA C++ Programming Guide §10.20 "Warp Match Functions" and §10.22 "Warp Shuffle Functions".

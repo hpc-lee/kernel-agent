@@ -25,8 +25,6 @@ pressure by the reuse factor.
 
 This is one of the highest-return optimizations for bandwidth-bound workloads with data reuse.
 
-Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - The same data is accessed multiple times in the kernel (temporal locality)
@@ -154,3 +152,4 @@ __global__ void matmul_tiled(float* C, const float* A, const float* B,
 - CUDA C++ Best Practices Guide §10.2.3 "Shared Memory"
 - NVIDIA Developer Blog: "Shared Memory Tile Size Considerations"
 - Programming Massively Parallel Processors, Chapter 5 "Performance Considerations"
+- Source anchor: CUDA C++ Programming Guide §10.2.3 "__shared__". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

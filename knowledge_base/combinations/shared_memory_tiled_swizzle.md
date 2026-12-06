@@ -8,8 +8,6 @@
 ## Principle
 Shared-memory tiling creates the reuse; padding changes the row stride so a warp's accesses spread across banks; swizzling permutes the (row, column) mapping so both the load and the compute phases stay conflict-free. The pad/swizzle must match the tile shape and the vector width used by the tile loader.
 
-CUTLASS encodes the layout and swizzle in `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`) and `include/cute/arch/copy_sm90_tma.hpp` (TMA smem swizzle modes).
-
 ## Applicable Scenarios
 - shared-memory tiles are the hot data path
 - NCU shows bank conflicts or short-scoreboard stalls

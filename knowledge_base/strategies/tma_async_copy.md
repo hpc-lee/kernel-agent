@@ -32,8 +32,6 @@ Advantages of TMA over `cp.async`:
 For bandwidth-bound kernels that already use `cp.async`, TMA can squeeze further efficiency out
 of the copy path.
 
-Source anchor: CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using TMA". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/copy_sm90_tma.hpp`.
-
 ## Applicable Scenarios
 
 - Target architecture is sm_90+ (Hopper / H100 and later)
@@ -175,7 +173,7 @@ __global__ void tma_gemm_kernel(float* C, const void* tma_A, const void* tma_B,
   machine. The `cuda::barrier` (libcu++) wrapper is recommended
 - **Warp-specialization design complexity**: a full warp-specialized TMA kernel is complex
   (producer/consumer communication, mbarrier management, pipeline management).
-  Study mature implementations in CUTLASS/CuTe
+  Study the PTX examples in the CUDA Programming Guide and validate the descriptor against a small reference copy
 - **Compilation requirements**: needs PTX ISA 8.0+ (CUDA 12+)
 - **Performance ceiling**: if DRAM bandwidth itself is the bottleneck, TMA does not increase the
   total bandwidth; it only removes instruction overhead from the copy path. Real bandwidth gains
@@ -198,3 +196,4 @@ __global__ void tma_gemm_kernel(float* C, const void* tma_A, const void* tma_B,
 - CUTLASS CuTe: `include/cute/arch/copy_sm90_tma.hpp`
 - NVIDIA Developer Blog: "Hopper Architecture Whitepaper"
 - `cuda::pipeline` and `cuda::barrier` (libcu++)
+- Source anchor: CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using TMA". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/copy_sm90_tma.hpp`.

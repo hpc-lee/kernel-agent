@@ -25,7 +25,7 @@
       },
       {
         "technique": "tensor_core_precision_tuning",
-        "description": "Pick the widest acceptable precision: TF32, BF16, FP8 (sm_89+), INT8 - each multiplies tensor core throughput"
+        "description": "Drop precision the result does not need (TF32/BF16/FP8/INT8) — computing more mantissa bits than the tolerance requires is wasted work"
       },
       {
         "technique": "fused_operations",
@@ -35,7 +35,7 @@
     "diagnosis_method": "code",
     "route": "kernel",
     "combinations": [
-      "two_stage_reduction"
+      "dead_work_elimination"
     ]
   },
   "memory_bandwidth_saturated": {
@@ -68,35 +68,35 @@
       },
       {
         "technique": "redundant_access_elimination",
-        "description": "Drop repeated reads of the same data: shuffle/share across threads, hoist invariant loads, use ld.global.nc where safe"
+        "description": "Remove duplicate global reads (shuffle/share across threads, reuse loaded tiles) so each byte is fetched once"
       },
       {
         "technique": "cache_access_hints",
-        "description": "Use load hints __ldcs (streaming), __ldlu (last use), __ldcv (may-change) to keep transient data from evicting reusable data"
+        "description": "Use streaming hints (__ldcs) for single-use data so it does not displace reusable lines"
       },
       {
         "technique": "grid_size_optimization",
-        "description": "Ensure gridDim >= SMs * blocks_per_SM (ideally several waves); grid-stride loops to adapt to any size"
+        "description": "Size the grid to cover the memory system with several waves; grid-stride loops adapt to any length"
       },
       {
         "technique": "mathematical_transformation",
-        "description": "Reshape the math: factor expressions, precompute constants, algebraic identities that cut instruction count"
+        "description": "Reshape the math (factorization, precomputed constants) to cut the number of loads and bytes per output"
       },
       {
         "technique": "occupancy_memory_codesign",
-        "description": "Raise occupancy just enough to hide latency - extra warps beyond that waste resources"
+        "description": "Raise occupancy only enough to saturate DRAM; extra warps beyond the bandwidth knee waste registers"
       },
       {
         "technique": "prefetching_strategies",
-        "description": "Issue loads early (software prefetch, next-tile fetch ahead of use) so latency overlaps with compute"
+        "description": "Prefetch distant tiles so requests are already in flight when the bandwidth window opens"
       },
       {
         "technique": "resource_balanced_design",
-        "description": "Balance regs/smem/block size so no single resource caps resident warps prematurely"
+        "description": "Balance regs/smem/block size so residency is high enough to saturate DRAM"
       },
       {
         "technique": "tma_swizzle_bank_conflicts",
-        "description": "TMA with hardware swizzle modes: wider shared-memory transactions with conflict-free access"
+        "description": "Use TMA with hardware swizzle so global-to-shared tiles arrive in wide, conflict-free transactions"
       }
     ],
     "diagnosis_method": "ncu",
@@ -119,7 +119,7 @@
       },
       {
         "technique": "prefetching_strategies",
-        "description": "Issue loads early (software prefetch, next-tile fetch ahead of use) so latency overlaps with compute"
+        "description": "Issue the next tile's loads early (software prefetch) so latency overlaps with current-tile compute"
       },
       {
         "technique": "cache_aware_algorithms",
@@ -147,7 +147,7 @@
       },
       {
         "technique": "occupancy_memory_codesign",
-        "description": "Raise occupancy just enough to hide latency - extra warps beyond that waste resources"
+        "description": "Raise occupancy to hide the measured memory latency; stop when the latency is covered"
       },
       {
         "technique": "hierarchical_tiling",
@@ -155,7 +155,7 @@
       },
       {
         "technique": "resource_balanced_design",
-        "description": "Balance regs/smem/block size so no single resource caps resident warps prematurely"
+        "description": "Balance regs/smem/block size so no resource caps resident warps below the latency-hiding need"
       },
       {
         "technique": "workload_restructuring",
@@ -163,23 +163,23 @@
       },
       {
         "technique": "algorithmic_changes",
-        "description": "Swap in a cheaper algorithm, e.g. FFT convolution, Winograd, Strassen; cut whole classes of work before micro-optimizing"
+        "description": "Replace the algorithm's memory access pattern (e.g. FFT/Winograd convolution, cache blocking) so the working set or the number of passes shrinks"
       },
       {
         "technique": "cache_access_hints",
-        "description": "Use load hints __ldcs (streaming), __ldlu (last use), __ldcv (may-change) to keep transient data from evicting reusable data"
+        "description": "Use __ldlu/__ldcv for last-use or may-change data to shorten the cache-residency requirement"
       },
       {
         "technique": "data_layout_transformation",
-        "description": "Pad or swizzle shared-memory tile layouts so consecutive threads read distinct banks in fewer, wider transactions"
+        "description": "Store data in the order the hot loop reads it so loads hit fewer, wider transactions"
       },
       {
         "technique": "memory_layout_permutation",
-        "description": "Store data in the order the kernel reads it, making the hot access pattern conflict-free by construction"
+        "description": "Permute the global layout once so the hot access pattern is contiguous at load time"
       },
       {
         "technique": "vectorized_memory_access",
-        "description": "Load 4/8/16 bytes per thread via float4/int4/half2 to cut transaction count and instructions per byte"
+        "description": "Use 128-bit vector loads so each latency-hiding load covers four floats and fewer requests are outstanding"
       }
     ],
     "diagnosis_method": "ncu",
@@ -235,7 +235,7 @@
       },
       {
         "technique": "memory_layout_permutation",
-        "description": "Store data in the order the kernel reads it, making the hot access pattern conflict-free by construction"
+        "description": "Permute the shared-memory layout so the compute-phase access pattern is conflict-free"
       },
       {
         "technique": "tma_swizzle_bank_conflicts",
@@ -271,7 +271,7 @@
       },
       {
         "technique": "cache_access_hints",
-        "description": "Use load hints __ldcs (streaming), __ldlu (last use), __ldcv (may-change) to keep transient data from evicting reusable data"
+        "description": "Use __ldcs/__ldcg/__ldca hints to match each read's reuse distance to the right cache level"
       }
     ],
     "diagnosis_method": "ncu",
@@ -330,7 +330,7 @@
       },
       {
         "technique": "tensor_core_precision_tuning",
-        "description": "Pick the widest acceptable precision: TF32, BF16, FP8 (sm_89+), INT8 - each multiplies tensor core throughput"
+        "description": "Select the precision that maximizes tensor-core throughput while staying inside the harness tolerance"
       },
       {
         "technique": "tcgen05_blackwell",
@@ -342,7 +342,7 @@
       },
       {
         "technique": "tma_swizzle_bank_conflicts",
-        "description": "TMA with hardware swizzle modes: wider shared-memory transactions with conflict-free access"
+        "description": "Use TMA swizzle to feed tensor-core tiles without bank-conflict stalls in the mainloop"
       }
     ],
     "diagnosis_method": "ncu",
@@ -374,7 +374,7 @@
       },
       {
         "technique": "mathematical_transformation",
-        "description": "Reshape the math: factor expressions, precompute constants, algebraic identities that cut instruction count"
+        "description": "Reshape the math (factorization, strength reduction, identities) to cut instruction count and rebalance the mix"
       },
       {
         "technique": "loop_unrolling",
@@ -414,7 +414,9 @@
     ],
     "diagnosis_method": "ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "instruction_footprint_trim"
+    ]
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
@@ -506,7 +508,9 @@
     ],
     "diagnosis_method": "code+ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "spill_free_kernel"
+    ]
   },
   "low_occupancy_shared_memory": {
     "bottleneck_definition": "Per-block shared-memory usage caps the number of resident blocks, leaving SMs underpopulated with warps",
@@ -557,7 +561,7 @@
       },
       {
         "technique": "grid_size_optimization",
-        "description": "Ensure gridDim >= SMs * blocks_per_SM (ideally several waves); grid-stride loops to adapt to any size"
+        "description": "Ensure gridDim >= SMs * blocks_per_SM so every SM has work; use a grid-stride loop for the tail"
       },
       {
         "technique": "cooperative_groups",
@@ -763,7 +767,9 @@
     ],
     "diagnosis_method": "code+ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "fence_light_sync"
+    ]
   },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
@@ -784,7 +790,9 @@
     ],
     "diagnosis_method": "ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "latency_chain_break"
+    ]
   },
   "shared_memory_bandwidth_saturated": {
     "bottleneck_definition": "The L1/shared-memory data path is the hard limit: shared memory bandwidth (not DRAM, not compute) is saturated, typically from heavy tile staging in conv/GEMM kernels without bank conflicts",
@@ -792,7 +800,7 @@
     "optimizations": [
       {
         "technique": "data_layout_transformation",
-        "description": "Pad or swizzle shared-memory tile layouts so consecutive threads read distinct banks in fewer, wider transactions"
+        "description": "Pad or swizzle shared-memory tile layouts so consecutive threads hit distinct banks"
       },
       {
         "technique": "thread_coarsening",
@@ -808,7 +816,7 @@
       },
       {
         "technique": "tma_swizzle_bank_conflicts",
-        "description": "TMA with hardware swizzle modes: wider shared-memory transactions with conflict-free access"
+        "description": "Use TMA's hardware swizzle modes to remove shared-memory bank conflicts on tile loads"
       },
       {
         "technique": "register_blocking",
@@ -816,7 +824,7 @@
       },
       {
         "technique": "bank_conflict_padding",
-        "description": "Pad shared-memory row stride (e.g. +1 float per row) so lanes hit distinct banks"
+        "description": "Pad the tile stride to remove bank conflicts and raise effective shared-memory bandwidth"
       }
     ],
     "diagnosis_method": "ncu",

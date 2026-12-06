@@ -20,8 +20,6 @@ Typical scenarios:
 - **Reduction-style operations**: use warp shuffles instead of shared memory reads/writes to avoid bank conflicts
 - **Reading a common row/column of a 2D array**: load the common row into registers and share it within the warp
 
-Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".
-
 ## Applicable Scenarios
 
 - Multiple threads in a warp access the same shared memory address (or addresses that can be transformed into the same address)
@@ -130,3 +128,4 @@ __device__ __forceinline__ float shared_broadcast(float* smem, int addr, int src
 - CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions"
 - NVIDIA Developer Blog: "Faster Parallel Reductions on Kepler"
 - CUDA Samples: `6_Advanced/reduction` (multi-stage reduction optimization example)
+- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".

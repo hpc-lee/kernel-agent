@@ -8,7 +8,7 @@
 ## Principle
 `transfer_optimization` establishes the preconditions and the primitives: pinned host memory via `cudaMallocHost` (mandatory — `cudaMemcpyAsync` over pageable memory degrades to a synchronous copy), `cudaMemcpyAsync` instead of `cudaMemcpy`, and merging small transfers into chunks of ~1MB or more so each transfer approaches peak PCIe bandwidth instead of paying per-transfer launch overhead. `pipeline_parallelism` provides the scheduling skeleton: the data is split into chunks, each chunk gets its own stream with per-stream staging buffers, and each stream's work is H2D copy, kernel compute, D2H copy — so the H2D of chunk i+1 overlaps the compute of chunk i and the D2H of chunk i overlaps the compute of chunk i+1. `asynchronous_execution` supplies the stream/event discipline that keeps the pipeline alive: every operation is enqueued asynchronously with a stream argument, cross-stream dependencies are expressed with `cudaEventRecord` / `cudaStreamWaitEvent` instead of `cudaDeviceSynchronize` mid-loop, and a single synchronize at the end drains the pipeline. Within a stream the H2D-to-kernel-to-D2H ordering is implicit; across streams the events order buffer reuse, so a staging buffer is never overwritten while its previous chunk is still being copied out.
 
-CUTLASS has no transfer component; the compute stage uses `include/cutlass/gemm/device/gemm.h`, while the host/device pipeline uses CUDA Runtime API (`cudaMemcpyAsync`, `cudaHostAlloc`, stream events).
+The compute stage is a steady-state kernel; the host/device pipeline uses CUDA Runtime API (`cudaMemcpyAsync`, `cudaHostAlloc`, stream events).
 
 ## Applicable Scenarios
 - the timed region includes H2D/D2H copies or memsets

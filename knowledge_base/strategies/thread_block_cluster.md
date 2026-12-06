@@ -23,8 +23,6 @@ Clusters provide two key capabilities:
 Clusters support 1D, 2D, and 3D shapes. The maximum portable cluster size in CUDA is 8 blocks;
 larger sizes are supported when the hardware allows.
 
-Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.
-
 ## Applicable Scenarios
 
 - Algorithms that exchange halo (boundary) data between blocks: stencils, domain-decomposition
@@ -134,3 +132,4 @@ void launch_stencil_cluster(float* d_out, const float* d_in, int N, int M) {
 - CUDA C++ Programming Guide §12.2.4 "Cluster Launch Control for Thread Block Clusters"
 - PTX ISA §11.7 "Cluster Dimension Directives"
 - CUDA C++ Programming Guide "Thread Block Clusters and Distributed Shared Memory"
+- Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.

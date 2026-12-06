@@ -17,8 +17,6 @@ Mitigation strategies:
 3. **Rebalance per-block work**: adjust the work distribution across blocks so the total workload is exactly distributed
 4. **Dynamic scheduling / work stealing**: (complex cases) use an atomic counter to assign work units dynamically
 
-Source anchor: CUDA C++ Programming Guide §8.2 "Maximize Utilization". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
-
 ## Applicable Scenarios
 
 - The total workload is not divisible by the block/thread count and the tail is > 5% of the work
@@ -127,3 +125,4 @@ __global__ void dynamic_schedule_kernel(float* data, int N, int* work_counter) {
 - CUDA C++ Programming Guide §8.2 "Maximize Utilization"
 - CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions" (warp-level tail operations)
 - Nsight Compute Profiling Guide: `launch__waves_per_multiprocessor` (partial waves cause tail effects)
+- Source anchor: CUDA C++ Programming Guide §8.2 "Maximize Utilization". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.

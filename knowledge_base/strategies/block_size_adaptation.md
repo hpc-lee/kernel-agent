@@ -15,8 +15,6 @@ Typical strategies:
 
 Note: blocks that are too small have insufficient per-block work granularity, and too few warps can hurt latency hiding; blocks that are too large lower occupancy. The optimum is usually between 128-512 threads.
 
-Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.
-
 ## Applicable Scenarios
 
 - Shared memory or registers are the occupancy limiting factor
@@ -115,3 +113,4 @@ int choose_block_size(void* kernel, size_t smem_per_thread, int min_block = 32) 
 - CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator"
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - CUDA Runtime API: `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
+- Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/kernel_hardware_info.h`.

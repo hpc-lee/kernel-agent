@@ -23,8 +23,6 @@ Register blocking is usually combined with shared memory blocking: shared memory
 reuse at the thread block level, register blocking solves reuse within a single thread.
 Their combination is the standard recipe for high-performance GEMM/convolution.
 
-Source anchor: CUDA C++ Programming Guide §10.39 "Maximum Number of Registers per Thread". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - Each thread outputs multiple result elements (output tile per thread) and operands are read
@@ -161,3 +159,4 @@ __global__ void gemm_regblock(float* C, const float* A, const float* B,
 - CUDA C++ Best Practices Guide §10.2.7 "Registers"
 - Programming Massively Parallel Processors, Chapter 18 "Numerical Considerations" (floating-point behavior)
 - CUTLASS: threadblock_swizzle + thread / warp tile design
+- Source anchor: CUDA C++ Programming Guide §10.39 "Maximum Number of Registers per Thread". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

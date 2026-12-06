@@ -17,8 +17,6 @@ preserving spatial locality while spreading bank accesses
 Swizzling is an **invertible mapping** — swizzle on write, inverse-swizzle on read.
 As long as reads and writes use the same mapping rule, data consistency is unaffected.
 
-Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.
-
 ## Applicable Scenarios
 - Shared memory access patterns more complex than simple stride-32 (e.g., irregular 2D access, transpose, stencil)
 - Static padding cannot cover all access directions (e.g., both row reads and column reads are needed)
@@ -119,3 +117,4 @@ XOR swizzle instead.
 - NVIDIA Developer Blog: "An Efficient Matrix Transpose in CUDA C/C++"
 - CUTLASS: `include/cute/swizzle.hpp` (a general-purpose swizzle operator library)
 - "Demystifying GPU Microarchitecture through Microbenchmarking" (Wong et al., ISPASS 2010)
+- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.

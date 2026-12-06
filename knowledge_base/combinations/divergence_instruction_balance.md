@@ -8,8 +8,6 @@
 ## Principle
 Predication converts short divergent branches into predicated instructions; branch-reduction removes or reorders the remaining divergent control flow; instruction scheduling balances the resulting ALU/SFU/FMA mix; SIMD operations process multiple elements per instruction. Apply in that order so each step reduces the divergence or mix problem the next step sees.
 
-CUTLASS's predicated operators live in `include/cutlass/functional.h`, and predicated tile loads in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.
-
 ## Applicable Scenarios
 - warp-level branches take data-dependent paths
 - NCU shows branch divergence, predication overhead, or uneven pipe utilization

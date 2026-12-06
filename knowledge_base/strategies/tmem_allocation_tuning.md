@@ -36,7 +36,7 @@ performance tcgen05 can deliver.
 - Want to double-buffer the accumulator in TMEM to support an asynchronous MMA pipeline
 - Multiple MMA kernels compete for TMEM on the same SM (TMEM is CTA-level, but concurrent active
   CTAs are assigned to different TMEM partitions)
-- Tile-size autotuning for CUTLASS 4.x+ tcgen05 kernels
+- Tile-size autotuning for tcgen05 kernels
 
 ## Implementation Notes
 
@@ -178,7 +178,7 @@ __device__ void tmem_allocation_example() {
 - **Weak memory ordering**: the store performed by `tcgen05.alloc` is weakly ordered; synchronize
   (e.g., `__syncthreads()`) before reading the allocation result
 - The optimal TMEM allocation plan depends on the MMA shape, precision, and pipeline depth;
-  start from the tcgen05 kernel configurations in CUTLASS 4.x+
+  start from conservative tcgen05 kernel configurations
 
 ## Runtime Pitfalls
 

@@ -8,8 +8,6 @@
 ## Principle
 `warp_reduction_pattern` is the first stage: each warp reduces its own partial sum with `__shfl_down_sync` in 5 rounds (offsets 16, 8, 4, 2, 1), entirely in registers with no shared memory and no `__syncthreads()`. `block_reduction_pattern` is the second stage and the documented handoff: the two member documents reference each other — warp_reduction_pattern.md states the warp reduction "can serve as the first stage of a block-level reduction", and block_reduction_pattern.md builds its two-phase pattern directly on it. The handoff between the stages is lane 0 of each warp writing its result to a shared-memory slot (`sdata[warp_id]`, size = blockDim.x / 32), one `__syncthreads()`, then warp 0 reading the per-warp values and running one more `__shfl_down_sync` reduction to produce the block result. The key structural number is the synchronization count: the classic shared-memory tree needs log2(blockDim.x) barriers, while the two-stage pattern needs exactly 1-2 — one between the phases, and optionally one after warp 0 writes the final value back to `sdata[0]`.
 
-CUTLASS's reference is `include/cutlass/reduction/thread/reduce.h` (warp/thread reduction operators) and `include/cutlass/reduction/kernel/tensor_reduce_affine_contiguous.h` (block workspace reduction).
-
 ## Applicable Scenarios
 - a reduction over many elements per block
 - warp shuffle reduction followed by a shared-memory block reduction

@@ -26,8 +26,6 @@ registers and lower effective throughput. Three main techniques:
 These optimizations reduce instruction count and often also reduce register pressure (because
 repeated computations need extra temporary registers), which can indirectly improve occupancy.
 
-Source anchor: CUDA C++ Best Practices Guide §12 "Instruction Optimization".
-
 ## Applicable Scenarios
 
 - Kernel IPC (instructions per cycle) is high but compute efficiency is low; NCU shows many
@@ -155,3 +153,4 @@ __global__ void conv_index_kernel(float* out, const float* in,
 - CUDA C++ Programming Guide §8 "Performance Guidelines" (performance optimization guidelines)
 - CUDA C++ Best Practices Guide §10.2.7.1 "Register Pressure" (register pressure and optimization trade-offs)
 - nvcc User Manual: `-Xptxas=-v` option (per-kernel resource usage)
+- Source anchor: CUDA C++ Best Practices Guide §12 "Instruction Optimization".

@@ -27,8 +27,6 @@ Main hint mechanisms:
 4. **L2 access policy windows**: sm_80+; set the caching policy for an address range
 5. **`prefetch` / `mem_advise`**: hint that data will be accessed soon, load it ahead of time
 
-Source anchor: PTX ISA §9.7.9.1 "Cache Operators". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/memory.h`.
-
 ## Applicable Scenarios
 
 - Some data is known to be "single-use" (streamed through) and need not be cached
@@ -186,3 +184,4 @@ __device__ __forceinline__ float load_volatile(const float* ptr) {
 - CUDA Runtime API: `cudaMemAdvise`, `cudaMemPrefetchAsync`
 - NVIDIA Volta Architecture Whitepaper (L1 / L2 cache architecture)
 - NVIDIA Ampere Architecture Whitepaper (L2 persistence, etc.)
+- Source anchor: PTX ISA §9.7.9.1 "Cache Operators". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/memory.h`.

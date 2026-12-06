@@ -37,7 +37,7 @@ and C, and a single `wmma.mma.sync` instruction performs one warp-level MMA: C +
 2. Choose the API level:
    - High level: `nvcuda::wmma` (built into CUDA C++, type-safe, portable across architectures)
    - Low level: PTX `mma.sync` / `wmma.mma.sync` (fine control of fragment layout)
-   - Library level: CUTLASS / CuTe (production-grade GEMM/convolution implementations)
+   - Library level: a production GEMM/convolution library (usually better tuned than a first-cut hand-written kernel)
 3. Choose the MMA shape:
    - FP16/BF16: m16n16k16 (warp level) or m64nNk16 (wgmma level, sm_90a+)
    - TF32: m16n16k8

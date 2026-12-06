@@ -18,8 +18,6 @@ Modern optimized block reductions use a two-phase pattern:
 The two-phase reduction drastically cuts the number of `__syncthreads()` calls (from log2(blockDim.x) to 1-2),
 while also reducing shared memory usage and the probability of bank conflicts.
 
-Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.
-
 ## Applicable Scenarios
 
 - Algorithms that need to aggregate results within a block (reduction, scan, histogram, etc.)
@@ -114,7 +112,7 @@ __global__ void reduction_kernel(float* out, const float* in, int N) {
 - **Partial warp in a non-multiple-of-32 block** — a block size such as 100 leaves the last warp partly active, and full-mask __shfl_down_sync calls name lanes that never participate, producing undefined sums or a hang. Fix/check: use multiples of the warp size or reduce with a mask limited to active lanes.
 - **Missing barrier between warp write and final read** — dropping the __syncthreads after lane 0 stores sdata[warp_id] lets warp 0 read stale or zero entries, so the block sum is intermittently wrong. Fix/check: keep both barriers and run compute-sanitizer --tool synccheck.
 - **Exited threads skip __syncthreads** — threads that return for `idx >= N` before the reduction leave the rest waiting at the block barrier, deadlocking the kernel (watchdog may report cudaErrorLaunchTimeout (702)). Fix/check: keep all threads in the block through the reduction and feed neutral values.
-- **Per-block partials read as final** — the kernel writes one sum per block; skipping the second-stage combine returns a grid-sized array that is silently wrong. Fix/check: finish with a second kernel/CUB DeviceReduce or cooperative grid sync.
+- **Per-block partials read as final** — the kernel writes one sum per block; skipping the second-stage combine returns a grid-sized array that is silently wrong. Fix/check: finish with a second reduction kernel or a cooperative grid sync.
 - **Exact-bitwise comparisons** — the shuffle tree sums in a different order than the serial reference, so low bits differ and exact equality tests fail intermittently. Fix/check: compare with a tolerance or use integer accumulators when determinism is required.
 
 ## References
@@ -123,3 +121,4 @@ __global__ void reduction_kernel(float* out, const float* in, int N) {
 - CUDA C++ Programming Guide §10.6 "Synchronization Functions"
 - NVIDIA Developer Blog: "Faster Parallel Reductions on Kepler"
 - NVIDIA CUDA Samples: the `reduction` example
+- Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.

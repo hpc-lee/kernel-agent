@@ -17,8 +17,6 @@ Two core APIs steer migration explicitly and drastically cut page-fault overhead
 
 A sensible combination of prefetch + advise brings Unified Memory close to the performance of manually managed explicit copies while keeping its programming convenience.
 
-Source anchor: CUDA C++ Programming Guide §24.1 "Unified Memory".
-
 ## Applicable Scenarios
 
 - Unified Memory code using `cudaMallocManaged` or `__managed__` variables
@@ -123,3 +121,4 @@ void unified_memory_optimized(int N) {
 - CUDA C++ Programming Guide §24.1.2.8.3 "Data Usage Hints" (cudaMemAdvise)
 - CUDA Runtime API: `cudaMemPrefetchAsync`
 - CUDA Runtime API: `cudaMemAdvise`
+- Source anchor: CUDA C++ Programming Guide §24.1 "Unified Memory".

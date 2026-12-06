@@ -31,8 +31,6 @@ The essence of compression is **trading precision or sparsity for bandwidth**. W
 is within acceptable bounds, this is one of the highest-return optimizations for bandwidth-bound
 kernels — it directly reduces the number of bytes that must be moved.
 
-Source anchor: CUDA C++ Programming Guide §20.2 "Features and Technical Specifications". CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.
-
 ## Applicable Scenarios
 
 - The kernel is clearly memory-bandwidth-bound and there is little room left at the algorithm level
@@ -59,7 +57,7 @@ Source anchor: CUDA C++ Programming Guide §20.2 "Features and Technical Specifi
 
 3. **2:4 structured sparsity**:
    - Training: train a dense model → prune (keep the 2 largest of every 4 weights) → fine-tune
-   - Inference: use cuSPARSELt or CUTLASS sparse MMA for the sparse matrix multiply
+   - Inference: use a 2:4 sparse tensor-core MMA (`mma.sp`) for the sparse matrix multiply
    - sm_80+ tensor cores natively support sparse MMA, doubling throughput
 
 4. **Mixed-precision training**:
@@ -132,7 +130,7 @@ __global__ void scale_fp16(const half2* __restrict__ in,
 - **Low-precision overflow/underflow** — FP16/BF16/FP8 storage saturates to inf/NaN or flushes small values to zero, so downstream layers produce NaN or degraded output. Fix/check: profile the value range, apply scaling/loss scaling, clamp before conversion, and compare with the FP32 reference.
 - **Accumulation in the compressed type** — summing long chains in half or via __hmul2 accumulates rounding error until the result exceeds tolerance. Fix/check: widen lanes to FP32 for accumulation and check max relative error over a full reduction.
 - **Misaligned low-precision vector load** — reinterpreting a half*/int8_t* at an odd element offset as half2/float4 performs a wider access on an under-aligned address, faulting with cudaErrorMisalignedAddress (716) or shifting the data. Fix/check: align compact buffers to the vector width and peel leading elements.
-- **Dense data fed to sparse MMA** — passing a matrix that was not actually pruned to 2:4 (or whose metadata mismatches the mask) computes a different product, silently. Fix/check: verify the pruning mask and compare cuSPARSELt output against a dense reference.
+- **Dense data fed to sparse MMA** — passing a matrix that was not actually pruned to 2:4 (or whose metadata mismatches the mask) computes a different product, silently. Fix/check: verify the pruning mask and compare the sparse MMA output against a dense reference.
 - **Format not supported by the target** — FP8 (sm_89+) or TF32 (sm_80+) code built only for older SMs fails to launch, and library calls can return a not-supported status for the requested compute type. Fix/check: build per-architecture and select formats from the device's compute capability.
 - **Conversion overhead cancels bandwidth savings** — converting FP32 to FP16/INT8 inside the hot loop adds instructions and traffic, so the kernel runs slower than the dense version. Fix/check: store and consume the compressed format end-to-end and time the full conversion path.
 
@@ -145,3 +143,4 @@ __global__ void scale_fp16(const half2* __restrict__ in,
 - cuSPARSELt: Sparse Matrix Multiplication Library
 - NVIDIA Developer Blog: "Accelerating Inference with Sparsity Using Ampere Sparse Tensor Cores"
 - "Mixed Precision Training" (Micikevicius et al., 2017)
+- Source anchor: CUDA C++ Programming Guide §20.2 "Features and Technical Specifications". CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.

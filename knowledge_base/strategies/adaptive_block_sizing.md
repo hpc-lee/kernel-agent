@@ -15,7 +15,7 @@ Adaptive sizing makes the launch configuration a function of the measured device
 - If the grid is capped to the wave-filling size, the kernel must contain a grid-stride loop; otherwise elements past `grid * block` are never processed.
 - On sm_90+, cluster launch adds another constraint: `gridDim` must be divisible by the cluster size, and `cudaOccupancyMaxActiveClusters` accounts for cluster residency.
 
-CUTLASS passes the same device limits through `cutlass::KernelHardwareInfo` (SM count and maximum active clusters) so device-side kernel selection can reject configurations that cannot fill the machine.
+The same device limits (SM count and maximum active clusters) can be queried once on the host and passed to the kernel, so device-side selection can reject configurations that cannot fill the machine.
 
 ## Applicable Scenarios
 

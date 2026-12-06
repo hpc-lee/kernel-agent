@@ -29,8 +29,6 @@ Ways to trigger the read-only cache path:
 3. **Texture references / texture objects**: the traditional approach, more powerful but more
    complex to use
 
-Source anchor: CUDA C++ Programming Guide §10.10 "Read-Only Data Cache Load Function".
-
 ## Applicable Scenarios
 
 - Kernels with many read-only data loads (weights, lookup tables, input feature maps)
@@ -191,3 +189,4 @@ __global__ void constant_cache_kernel(float* out, const float* x, int N) {
 - CUDA C++ Programming Guide §10.8.1 "Texture Object API"
 - PTX ISA: `ld.global.nc` instruction (non-coherent load, i.e., read-only cache load)
 - NVIDIA Developer Blog: "CUDA Pro Tip: Increase Performance with Vectorized Memory Access"
+- Source anchor: CUDA C++ Programming Guide §10.10 "Read-Only Data Cache Load Function".

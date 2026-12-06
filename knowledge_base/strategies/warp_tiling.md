@@ -24,8 +24,6 @@ A typical layout: CTA output 128x128, 8 warps arranged as 2x4 (2 rows, 4 columns
 handling a 64x32 output. On each K step, warps in the same row share the same A data and warps
 in the same column share the same B data.
 
-Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.
-
 ## Applicable Scenarios
 
 - GEMM / convolution / attention and other matrix-multiply-shaped kernels
@@ -172,8 +170,8 @@ __global__ void warp_tiled_gemm(
 - Warp tiling and register tiling are hierarchical: the best results come from using both;
   doing only one is unlikely to reach peak performance
 - The optimal configuration is architecture-dependent: the best warp tile sizes differ between
-  sm_80 (A100), sm_90a (H100/H200), and sm_100a (B100/B200); refer to the CUTLASS kernel
-  configurations for each architecture
+  sm_80 (A100), sm_90a (H100/H200), and sm_100a (B100/B200); benchmark the candidate
+  warp-tile shapes on each architecture
 
 ## Runtime Pitfalls
 
@@ -194,3 +192,4 @@ __global__ void warp_tiled_gemm(
   (reference for CTA-level warp tiling)
 - CUTLASS: `include/cute/arch/mma_sm80.hpp`, `mma_sm90.hpp`
   (TiledMMA warp/register tiling parameters per architecture)
+- Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.

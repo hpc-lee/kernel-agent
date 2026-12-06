@@ -20,8 +20,7 @@ Stream compaction is built on a two-stage algorithm: **prefix sum (scan) + scatt
 3. **Scatter stage**: kept elements are written to their scan-determined positions in the
    output array
 
-In CUDA, stream compaction is usually implemented with Thrust's `thrust::copy_if` or CUB's
-`cub::DeviceSelect::If`, both of which are already highly optimized.
+In CUDA, stream compaction is built from a warp ballot for marking, a prefix sum for offsets, and a scatter; warp intrinsics implement it directly for small and medium batches (see the Code Example).
 
 The benefits of stream compaction:
 - Eliminates branch divergence in downstream kernels (all threads process valid data)
@@ -31,8 +30,6 @@ The benefits of stream compaction:
 
 The cost is the compaction itself (about 2-3 passes over global memory). Compaction pays
 off only when the downstream computation is large enough.
-
-Source anchor: CUB documentation: `cub::DeviceSelect::If` and `cub::DeviceScan`. CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.
 
 ## Applicable Scenarios
 
@@ -46,11 +43,11 @@ Source anchor: CUB documentation: `cub::DeviceSelect::If` and `cub::DeviceScan`.
 
 ## Implementation Notes
 
-1. **Choose the right library function**:
-   - General use: `thrust::copy_if` (simple and easy)
-   - Highest performance: `cub::DeviceSelect::If` (reusable temp storage, usually faster)
-   - With index output: zip `thrust::copy_if` with `thrust::sequence`, or
-     `cub::DeviceSelect::If` + an index array
+1. **Choose the implementation scope**:
+   - Warp/block level: `__ballot_sync` + `__popc` + a warp-aggregated atomicAdd (small to
+     medium batches, lowest latency)
+   - Grid level: a two-pass scan (block counts -> block offsets -> scatter) for large arrays
+   - With index output: compact an index array instead of the payload, then gather
 
 2. **Two-stage strategy**:
    - Stage 1: generate a flag array marking whether each element is kept
@@ -68,9 +65,9 @@ Source anchor: CUB documentation: `cub::DeviceSelect::If` and `cub::DeviceScan`.
    - Compact as early as possible (before data enters complex computation)
    - If filtering happens in multiple stages, consider merging into one compaction
 
-6. **Temp storage management**: CUB APIs require externally provided temp storage
-   (`d_temp_storage`). For repeated calls, pre-allocate once and reuse to avoid repeated
-   malloc/free.
+6. **Temp storage management**: a multi-pass implementation needs a scratch buffer for the
+   per-block counts and offsets. For repeated calls, pre-allocate once and reuse to avoid
+   repeated malloc/free.
 
 ## Code Example
 
@@ -115,7 +112,7 @@ __global__ void compact_positive(const float* __restrict__ in,
 //                   stream);  // read the count back on the stream
 //
 // The result is dense but the order across warps/blocks is not stable; use
-// cub::DeviceSelect::If (stable, with reusable temp storage) when order matters.
+// a stable multi-pass scan + scatter when order across blocks matters.
 ```
 
 ## Caveats
@@ -126,10 +123,10 @@ __global__ void compact_positive(const float* __restrict__ in,
   (typically by compacting an index array)
 - Multiple compactions can be merged into one (with a stricter predicate), reducing memory
   traffic
-- Thrust's `copy_if` is implemented internally with prefix sums and performs well on large
-  data; but every call has temp-storage allocation overhead
-- CUB is usually slightly faster than Thrust and supports temp storage reuse — suitable for
-  repeated calls in a pipeline
+- A warp-level `__ballot_sync` implementation performs well on small and medium data; each
+  launch has no temp-storage allocation, but grid-level aggregation needs a second pass
+- A multi-block scan + scatter is usually faster for large arrays and supports temp-storage
+  reuse — suitable for repeated calls in a pipeline
 - Warp-level compaction (with `__ballot_sync` + `__shfl_*`) suits small-scale, low-latency
   scenarios but needs manual block/grid-level aggregation
 - Stream compaction is a building block for **bucketing** and **work redistribution**, often
@@ -139,9 +136,9 @@ __global__ void compact_positive(const float* __restrict__ in,
 
 ## Runtime Pitfalls
 
-- **Output overflow when all elements survive** — sizing d_out from an expected keep count rather than N lets `copy_if` write up to N elements and overrun the buffer into cudaErrorIllegalAddress (700). Fix/check: allocate N elements (or run a count pass first) and shrink only after the exact count is known.
-- **Temp storage too small or misaligned** — the first CUB call with null storage only queries the size; passing a smaller or unaligned `d_temp_storage` to the real call returns cudaErrorInvalidValue (1) or corrupts memory. Fix/check: allocate exactly `temp_storage_bytes` with `cudaMalloc`, reuse it across calls, and check every CUB return code.
-- **Count written through a host dereference of a device pointer** — the example's `*d_out_count = count` dereferences device memory on the host (fault) and is also unsynchronized with the copy_if. Fix/check: `cudaMemcpyAsync` the count back on the same stream and read it only after a sync.
+- **Output overflow when all elements survive** — sizing d_out from an expected keep count rather than N lets the scatter write up to N elements and overrun the buffer into cudaErrorIllegalAddress (700). Fix/check: allocate N elements (or run a count pass first) and shrink only after the exact count is known.
+- **Temp storage too small or misaligned** — a two-pass compaction sizes its scratch buffer from the count pass; passing a smaller or unaligned scratch pointer to the scatter call returns cudaErrorInvalidValue (1) or corrupts memory. Fix/check: allocate exactly the queried byte count with `cudaMalloc`, reuse it across calls, and check every launch.
+- **Count written through a host dereference of a device pointer** — the example's `*d_out_count = count` dereferences device memory on the host (fault) and is also unsynchronized with the scatter kernel. Fix/check: `cudaMemcpyAsync` the count back on the same stream and read it only after a sync.
 - **Ballot with lanes that already exited** — an early return for `tid >= N` before `__ballot_sync(0xffffffff, keep)` leaves the mask naming inactive lanes, so compact indices are undefined and writes land at wrong offsets. Fix/check: set keep=false for out-of-range lanes and keep all lanes in the ballot.
 - **Per-warp offsets collide** — writing at the warp-local compact index without a block/grid prefix makes every warp start at zero, so survivors overwrite each other and only one warp's data remains. Fix/check: add a warp-exclusive prefix (scan or atomicAdd of warp_count) before scattering.
 - **Downstream launch still sized for the old count** — after compaction reduces the element count, launching downstream with the original N processes uninitialized tail entries, producing wrong results or spurious NaNs. Fix/check: keep the count on device and launch downstream from it, or use a grid-stride kernel that reads the count.
@@ -155,3 +152,4 @@ __global__ void compact_positive(const float* __restrict__ in,
 - CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions" (`__shfl_*`, the basis of
   warp-level scan)
 - CUDA C++ Best Practices Guide §13 "Control Flow" (branch divergence and control-flow optimization)
+- Source anchor: CUB documentation: `cub::DeviceSelect::If` and `cub::DeviceScan`. CUTLASS/CuTe implements the corresponding structure in `cub/device/device_select.cuh`.

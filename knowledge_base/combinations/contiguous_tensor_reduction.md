@@ -3,10 +3,10 @@
 ## Overview
 - Members (in application order): vectorized_memory_access -> memory_coalescing_optimization -> block_reduction_pattern -> instruction_reordering -> grid_size_optimization
 - Target architecture: all
-- Bottleneck type: insufficient parallelism / reduction (per-thread work is serialized and the grid is underfilled)
+- Bottleneck type: memory bandwidth / LSU throughput / insufficient parallelism (vectorized coalesced loads and a block reduction raise throughput and fill the grid)
 
 ## Principle
-`vectorized_memory_access` and `memory_coalescing_optimization` shape the load phase: the reduced (inner) rank is the contiguous rank, so each thread issues `AlignedArray` vector loads (VectorLength=4 for 16-byte float4) and consecutive threads cover consecutive vectors, giving one fully coalesced 128-byte transaction per warp per load. `instruction_reordering` structures the accumulation: CUTLASS's `tensor_reduce_affine_contiguous.h` issues `kBatchSize=4` loads per loop iteration before reducing any of them, and the per-thread accumulator is a VectorLength-wide fragment reduced to a scalar at the end, so 4 independent FMA chains (ILP) replace one serial chain. `block_reduction_pattern` is the CTA-level merge: each thread stores its scalar into a shared-memory workspace at `frag_ptr[thread_j]`, then a halving loop (`thread_count /= 2` per round, two `__syncthreads()` per round, stride = thread_count) reduces the block; this is the classic tree in shared memory. `grid_size_optimization` covers the outer (output) index space: output elements are mapped by `idx_linear = blockIdx.y * blockDim.y + threadIdx.y` with a grid-stride loop (`idx_linear += gridDim.y * blockDim.y`), and when `gridDim.z > 1` the CTA reduction result is redirected to a device workspace instead of the destination, so a second grid pass (or second kernel) combines the per-CTA partials — the grid acts as a third reduction level when parallelism demands it.
+`vectorized_memory_access` and `memory_coalescing_optimization` shape the load phase: the reduced (inner) rank is the contiguous rank, so each thread issues 16-byte vector loads (float4) and consecutive threads cover consecutive vectors, giving one fully coalesced 128-byte transaction per warp per load. `instruction_reordering` structures the accumulation: issue four vector loads per loop iteration before reducing any of them, and keep the per-thread accumulator as a vector-wide fragment reduced to a scalar at the end, so four independent FMA chains (ILP) replace one serial chain. `block_reduction_pattern` is the CTA-level merge: each thread stores its scalar into a shared-memory workspace, then a halving loop (`thread_count /= 2` per round, two `__syncthreads()` per round, stride = thread_count) reduces the block; this is the classic tree in shared memory. `grid_size_optimization` covers the outer (output) index space: output elements are mapped with a grid-stride loop over the outer grid dimension, and when the grid has a third dimension the CTA reduction result is redirected to a device workspace instead of the destination, so a second grid pass (or second kernel) combines the per-CTA partials — the grid acts as a third reduction level when parallelism demands it.
 
 ## Applicable Scenarios
 - a contiguous tensor reduction over a long row-major axis
@@ -17,7 +17,7 @@
 ## Code Example
 ```cuda
 // Contiguous tensor reduction (e.g. sum over the contiguous K rank, NC layout).
-// References: CUTLASS reduction/kernel/tensor_reduce_affine_contiguous.h
+// Reference: a contiguous tensor-reduction kernel with a block workspace.
 
 #define VEC 4            // vectorized_memory_access: float4 (16-byte) loads
 #define BATCH 4          // instruction_reordering: 4 independent loads in flight

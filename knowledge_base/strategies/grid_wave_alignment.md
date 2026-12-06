@@ -15,8 +15,6 @@ Aligning the grid size to an integer multiple of the blocks-per-wave count (i.e.
 
 When choosing the grid dimensions, make `gridDim.x * gridDim.y` an integer multiple of `num_SMs * blocks_per_SM`. For 2D grids, prefer aligning the y dimension (or the larger dimension).
 
-Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
-
 ## Applicable Scenarios
 
 - The total workload maps to relatively few blocks (e.g., less than a few dozen SM-residency sets)
@@ -124,3 +122,4 @@ void launch_2d_aligned(int M, int N, int tile_m, int tile_n) {
 - CUDA C++ Programming Guide §8.2 "Maximize Utilization" (§8.2.3 "Multiprocessor Level", §8.2.3.1 "Occupancy Calculator")
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - Nsight Compute Profiling Guide: `launch__occupancy_limit_*` / `launch__occupancy_per_*` metrics and `launch__waves_per_multiprocessor`
+- Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.

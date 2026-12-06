@@ -29,8 +29,6 @@ On a GPU, temporal locality involves three cache levels:
 - **Shared memory / L1** (~16-128 KB / SM, shared within a block)
 - **L2 cache** (~40-80 MB, shared across SMs)
 
-Source anchor: CUDA C++ Best Practices Guide "Memory Optimizations".
-
 ## Applicable Scenarios
 
 - The kernel reads the same data multiple times, but the current implementation reloads it from
@@ -168,3 +166,4 @@ __global__ void with_temp_locality(float* out, const float* data,
   caches and locality
 - NVIDIA Developer Blog: "Optimizing Matrix Multiplication on GPUs"
 - Polyhedral compilation models (for automatic loop transformations, e.g., PPCG, Tiramisu)
+- Source anchor: CUDA C++ Best Practices Guide "Memory Optimizations".

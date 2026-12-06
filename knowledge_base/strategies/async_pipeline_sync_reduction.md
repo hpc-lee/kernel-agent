@@ -17,8 +17,6 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 - Supports fine-grained, stage-level waiting (wait for the first N stages, not the whole block)
 - In warp specialization, a consumer warpgroup waits precisely for the data it needs, while a producer warpgroup keeps loading without being blocked
 
-Source anchor: CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies using cuda::pipeline". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/pipeline/sm90_pipeline.hpp`.
-
 ## Applicable Scenarios
 
 - Producer-consumer patterns (warp specialization, asynchronous data pipelines)
@@ -177,3 +175,4 @@ __device__ void mbarrier_example(__mbarrier_t* bar) {
 - CUDA C++ Programming Guide §10.26 "Asynchronous Barrier" (mbarrier; low-level primitives in §10.26.8)
 - PTX ISA: mbarrier instructions (mbarrier.init / mbarrier.arrive / mbarrier.test_wait / mbarrier.try_wait)
 - libcu++ API: cuda::pipeline / cuda::barrier
+- Source anchor: CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies using cuda::pipeline". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/pipeline/sm90_pipeline.hpp`.

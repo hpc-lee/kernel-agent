@@ -31,8 +31,6 @@ Key features:
 - **Mixed precision**: low-precision inputs with a high-precision accumulator (e.g., FP16 inputs
   -> FP32 accumulation) to balance speed and accuracy
 
-Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.
-
 ## Applicable Scenarios
 
 - Deep learning training / inference (some precision tolerance, but peak throughput is the goal)
@@ -54,7 +52,7 @@ Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLA
    - Balance of precision and performance: BF16 (training) / INT8 (inference)
    - Precision first: TF32 or FP32 via the Tensor Core (TF32 mode)
 3. **Enabling TF32 (for existing FP32 code)**:
-   - CUDA libraries (cuBLAS, cuDNN) use TF32 by default on sm_80+
+   - Framework GEMMs commonly enable TF32 on sm_80+ by default; set the input conversion explicitly so the precision choice is visible
    - Custom kernels: explicitly convert FP32 inputs to TF32 (wmma::precision::tf32)
    - The environment variable `NVIDIA_TF32_OVERRIDE=0` forces TF32 off
 4. **Mixed-precision programming pattern**:
@@ -154,3 +152,4 @@ __device__ __nv_bfloat162 bf16_fma_vec(
   (MMA shapes and throughput matrices per precision)
 - CUDA Math API: `cuda_bf16.h` header
   (BF16 types and conversion intrinsics)
+- Source anchor: CUDA C++ Programming Guide §10.24 "Warp Matrix Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/warp/mma_tensor_op.h`.

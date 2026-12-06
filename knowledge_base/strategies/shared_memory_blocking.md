@@ -15,7 +15,7 @@ Shared-memory blocking (tiling) changes that reuse point:
 - All repeated reads of that tile are served from shared memory; the global-memory latency is paid once per tile instead of once per use.
 - For GEMM, the global traffic drops from O(N^3) to O(N^2 / TILE): each A tile and B tile is fetched once per output tile instead of once per output element.
 
-The tile size is a resource tradeoff. Larger tiles increase reuse but consume shared memory and reduce the number of resident blocks; the optimal tile is the largest one that still leaves enough warps to hide the remaining latency. CUTLASS builds its GEMM mainloops on exactly this structure: `include/cutlass/gemm/threadblock/mma_multistage.h` and `include/cutlass/gemm/threadblock/mma_base.h` allocate shared-memory operand tiles, and the sm_80+ collective (`include/cutlass/gemm/collective/sm80_mma_multistage.hpp`) extends the same tile into a multi-stage pipeline. On sm_90+, TMA (`include/cute/arch/copy_sm90_tma.hpp`) performs the global-to-shared tile copy asynchronously with an mbarrier completion.
+The tile size is a resource tradeoff. Larger tiles increase reuse but consume shared memory and reduce the number of resident blocks; the optimal tile is the largest one that still leaves enough warps to hide the remaining latency. A GEMM mainloop builds on exactly this structure: shared-memory operand tiles are allocated for one k-block, and the sm_80+ multi-stage version extends the same tile into a pipeline. On sm_90+, TMA performs the global-to-shared tile copy asynchronously with an mbarrier completion.
 
 ## Applicable Scenarios
 

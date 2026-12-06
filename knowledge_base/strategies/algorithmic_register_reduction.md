@@ -12,8 +12,6 @@ Reducing the per-thread register count through algorithmic restructuring allows 
 
 Once register pressure drops below a certain threshold, the occupancy gain brings significant latency-hiding benefits; but beyond a certain occupancy (typically 50%-75%), marginal returns diminish.
 
-Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" and §10.38 "Launch Bounds".
-
 ## Applicable Scenarios
 
 - NCU shows that occupancy is register-limited (`launch__occupancy_limit_registers` is the limiting factor)
@@ -79,3 +77,4 @@ for (int m = 0; m < M; m += BM_SMALL) {
 - CUDA C++ Programming Guide §10.38 "Launch Bounds"
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - Nsight Compute Profiling Guide: `launch__occupancy_limit_registers` metric
+- Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" and §10.38 "Launch Bounds".

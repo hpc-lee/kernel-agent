@@ -20,8 +20,6 @@ in shared memory) to overlap loading and computing in time:
 Double buffering is a concrete form of prefetching (see prefetching_strategies); it differs in that it
 specifically targets tile loading at the shared memory level and needs space for two buffers.
 
-Source anchor: CUDA C++ Best Practices Guide §10.2.3 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.
-
 ## Applicable Scenarios
 
 - Tiled kernels: GEMM, convolution, stencil, FFT, and other per-tile workloads
@@ -153,3 +151,4 @@ __global__ void gemm_double_buffer(float* C, const float* A, const float* B,
 - "Programming Massively Parallel Processors", Chapter 6 "Performance Considerations"
 - CUTLASS: pipelined threadblock tile iterator (multi-stage double/multi-buffer implementation)
 - CUDA C++ Programming Guide §6.2.4 "Shared Memory"
+- Source anchor: CUDA C++ Best Practices Guide §10.2.3 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.

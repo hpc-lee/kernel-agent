@@ -24,8 +24,6 @@ overlaps with computation**:
 Prefetching does not reduce the total amount of memory traffic; it moves latency to the front
 and overlaps it with useful computation, thereby reducing stalls from long-latency memory access.
 
-Source anchor: CUDA C++ Best Practices Guide §10.2.2 "L2 Cache". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.
-
 ## Applicable Scenarios
 
 - NCU shows a high `long_scoreboard` stall share while Memory Throughput is not high
@@ -171,3 +169,4 @@ __global__ void tiled_prefetch(float* y, const float* A, const float* x, int N) 
 - PTX ISA: `prefetch.global.L1` / `prefetch.global.L2` instructions
 - The CUDA Handbook, Chapter 9 "Memory Optimizations"
 - Volta Tuning Guide: "Memory Latency Hiding"
+- Source anchor: CUDA C++ Best Practices Guide §10.2.2 "L2 Cache". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.

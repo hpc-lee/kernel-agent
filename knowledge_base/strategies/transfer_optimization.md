@@ -14,8 +14,6 @@ Core strategies:
 - **Merging small transfers**: combine many small `cudaMemcpy` calls into one large transfer to amortize launch overhead (each transfer has a fixed overhead of roughly 1-10 microseconds)
 - **Reducing the total transfer volume**: transfer only what is necessary, reuse data already on the GPU, and compute in place
 
-Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".
-
 ## Applicable Scenarios
 
 - Data transfers occupy a large share of total runtime (visible in Nsight Systems / legacy `nvprof`)
@@ -136,3 +134,4 @@ void optimized_transfer(int batch_count, int batch_size) {
 - CUDA C++ Best Practices Guide §10.1.1 "Pinned Memory"
 - CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device"
 - CUDA Runtime API: `cudaMallocHost` / `cudaMemcpyAsync`
+- Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".

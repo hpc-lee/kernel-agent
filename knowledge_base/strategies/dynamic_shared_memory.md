@@ -17,8 +17,6 @@ large shared memory (e.g., 164 KB/SM on sm_80, 228 KB/SM on sm_90) can only be u
 allocation plus the `cudaFuncAttributeMaxDynamicSharedMemorySize` opt-in (see dynamic_smem_opt_in).
 Multiple dynamic arrays can be laid out in the same dynamic smem region using pointer offsets.
 
-Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory".
-
 ## Applicable Scenarios
 
 - The tile size or smem requirement varies with the input parameters and must be decided at runtime
@@ -129,3 +127,4 @@ void launch_tiled_matmul(float* C_d, const float* A_d, const float* B_d,
 - CUDA C++ Programming Guide §20.7.3 "Shared Memory" (Compute Capability 8.x dynamic smem >48KB)
 - CUDA C++ Programming Guide §20.8.3 "Shared Memory" (Compute Capability 9.0)
 - CUDA Runtime API: `cudaFuncSetAttribute` / `cudaFuncAttributeMaxDynamicSharedMemorySize`
+- Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory".

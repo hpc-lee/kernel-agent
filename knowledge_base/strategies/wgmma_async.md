@@ -30,7 +30,7 @@ Core) modes are supported, with precisions covering FP16, BF16, TF32, FP8 (e4m3/
 - Currently using warp-level `mma.sync` or `wmma.mma.sync` and want higher Tensor Core throughput
 - Need large output tiles for better operand reuse
 - Want to hide MMA latency by overlapping loads / address computation with asynchronous MMA
-- CUTLASS 3.x Hopper GEMM kernels (the Gmma kernel types)
+- Hopper GEMM kernels that use the GMMA path
 
 ## Implementation Notes
 
@@ -157,7 +157,7 @@ __global__ void wgmma_example(const half* __restrict__ A,
 - **Register pressure**: warpgroup-level accumulators consume many registers (e.g.,
   m64n256k16.f32 holds N/2 = 128 FP32 registers per thread, counting 128 threads per warpgroup),
   which can hurt occupancy
-- Use CUTLASS 3.x's Gmma kernels as a reference instead of hand-writing wgmma
+- Use a tested GMMA tile abstraction instead of hand-writing wgmma
 
 ## Runtime Pitfalls
 
@@ -165,7 +165,7 @@ __global__ void wgmma_example(const half* __restrict__ A,
 - **Misaligned warpgroup** — a block size that is not a multiple of the warpgroup size, or warps whose warp-rank does not start at a multiple of four, make `wgmma.sync.aligned` execute with a partial warpgroup and hang or abort with cudaErrorLaunchFailure (719). Fix/check: keep 128/256-thread blocks and derive warpgroup membership from linear warp-rank.
 - **Missing async-proxy fence** — writing shared memory and immediately issuing wgmma without `wgmma.fence` lets the async proxy read stale operands, producing silently wrong accumulators. Fix/check: fence after the shared-memory writes and before the first wgmma of the group.
 - **Consuming before `wait_group`** — reading the accumulator registers or overwriting the operand buffer before `wgmma.wait_group` guarantees completion races the async MMA and corrupts results. Fix/check: insert `wait_group N` before any dependent read or buffer reuse, with N sized to the pipeline depth.
-- **Malformed shared-memory descriptor** — a hand-built descriptor with the wrong stride, swizzle, or leading dimension makes wgmma read the wrong addresses, yielding wrong results or cudaErrorIllegalAddress (700). Fix/check: build descriptors with CuTe's `make_smem_desc` or the CUTLASS helpers and validate against a small reference MMA.
+- **Malformed shared-memory descriptor** — a hand-built descriptor with the wrong stride, swizzle, or leading dimension makes wgmma read the wrong addresses, yielding wrong results or cudaErrorIllegalAddress (700). Fix/check: build descriptors with a tested helper and validate against a small reference MMA.
 - **Accumulator register overflow** — a large `m64n256` accumulator holds many FP32 registers per thread; when the requested register count cannot be met the launch fails with cudaErrorLaunchOutOfResources (701) or the kernel spills heavily. Fix/check: size the N tile to the register budget and check `-Xptxas -v`.
 
 ## References

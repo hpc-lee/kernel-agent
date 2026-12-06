@@ -20,8 +20,6 @@ For API-overhead-dominated workloads, the advantages of persistent kernels:
 - **Extremely low latency**: tasks are processed immediately upon arrival, with no kernel launch wait
 - **Sustained high utilization**: the GPU never goes idle from kernel switching
 
-Source anchor: CUDA C++ Programming Guide §6.2.8 "Asynchronous Concurrent Execution". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp`.
-
 ## Applicable Scenarios
 
 - Also applies to insufficient parallelism: when the grid is too small to fill the machine, the same resident-kernel loop claims work dynamically instead of launching more blocks.
@@ -147,3 +145,4 @@ void run_persistent(int num_sms, int blocks_per_sm) {
 - CUDA C++ Programming Guide §10.14 "Atomic Functions"
 - CUDA C++ Best Practices Guide §10.1.2 "Asynchronous and Overlapping Transfers with Computation"
 - NVIDIA Developer Blog: "Inside Kepler: Dynamic Parallelism and Persistent Threads"
+- Source anchor: CUDA C++ Programming Guide §6.2.8 "Asynchronous Concurrent Execution". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp`.

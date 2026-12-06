@@ -27,15 +27,13 @@ high bandwidth, and the data layout is optimized directly by the hardware. Progr
 between registers and TMEM with the `tcgen05.ld` / `tcgen05.st` instructions and perform matrix
 multiplication with `tcgen05.mma`.
 
-Source anchor: PTX ISA §9.7.16 "TensorCore 5th Generation Family Instructions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp`.
-
 ## Applicable Scenarios
 
 - Peak-performance GEMM / convolution / attention on B100/B200 (sm_100a / sm_101a)
 - Deep learning training / inference that demands extreme FP8 / FP16 throughput
 - Existing Hopper wgmma kernels that want to move to Blackwell-specific optimizations
 - Kernels where register pressure limits large-tile MMA (TMEM replaces registers for the accumulator)
-- Reference implementations in CUTLASS 4.x / cuBLAS Blackwell paths
+- Reference behavior: production Blackwell tcgen05 GEMM kernels
 
 ## Implementation Notes
 
@@ -73,7 +71,7 @@ Source anchor: PTX ISA §9.7.16 "TensorCore 5th Generation Family Instructions".
 
 ```cuda
 // Conceptual tcgen05.mma example (sm_100a+)
-// Note: tcgen05 instructions must be issued via inline PTX or CUTLASS 4.x+
+// Note: tcgen05 instructions must be issued via inline PTX.
 // The following shows the high-level flow; real usage must follow the TMEM
 // layouts in the PTX ISA.
 
@@ -119,14 +117,18 @@ __device__ void tcgen05_gemm_conceptual() {
     //    (via tcgen05.st from TMEM into registers)
 }
 
-// High-level form of a tcgen05 kernel in CUTLASS (conceptual):
-// using CollectiveMainloop =
-//     cutlass::gemm::collective::GemmUniversal<
-//         cute::Shape<int,int,int,int>,
-//         cute::Tile<_,_,_>,
-//         SM100_TCGEN05_128x128x32_F8F6F4_F32_TT,  // tcgen05 MMA op
-//         ...
-//     >;
+// Host side: launch with a 1-CTA MMA (cluster dims 1,1,1) or, for
+// cta_group::2, a 2-CTA cluster; the kernel below issues alloc, ld, mma, st.
+__global__ void tcgen05_gemm_kernel(const __grid_constant__ CUtensorMap a_map,
+                                    const __grid_constant__ CUtensorMap b_map,
+                                    float* c) {
+    extern __shared__ __align__(1024) unsigned char smem[];
+    // 1. tcgen05.alloc (single warp) -> TMEM base address in shared memory
+    // 2. TMA-load A/B tiles into smem, then tcgen05.ld or tcgen05.cp into TMEM
+    // 3. tcgen05.mma with a_desc/b_desc/idesc, accumulate over K
+    // 4. tcgen05.ld the accumulator, write C
+    (void)a_map; (void)b_map; (void)c; (void)smem;
+}
 ```
 
 ## Caveats
@@ -144,8 +146,8 @@ __device__ void tcgen05_gemm_conceptual() {
   column index), unlike ordinary memory addresses
 - **Fence and synchronization**: visibility between TMEM and shared/global requires the
   correct fence operations (analogous to the async-proxy fences used with wgmma)
-- It is strongly recommended to build on CUTLASS 4.x+ tcgen05 kernels; handwriting TMEM
-  management and tcgen05.mma is extremely complex
+- Hand-writing TMEM management and `tcgen05.mma` is extremely complex; start from a tested
+  tcgen05 kernel skeleton and change one parameter at a time
 
 ## Runtime Pitfalls
 
@@ -170,3 +172,4 @@ __device__ void tcgen05_gemm_conceptual() {
   (the various shapes of `tcgen05.ld` / `tcgen05.st`)
 - CUDA C++ Programming Guide §20.9 "Compute Capability 10.0"
   (Blackwell architecture features)
+- Source anchor: PTX ISA §9.7.16 "TensorCore 5th Generation Family Instructions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp`.

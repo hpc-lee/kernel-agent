@@ -19,8 +19,6 @@ The CUDA compiler automatically merges `a * b + c` code into FMA instructions (F
 
 To actively guide the compiler toward FMA: use the natural `a * b + c` form, use the standard `fma()`/`fmaf()` functions, or emit the FMA instruction via inline PTX.
 
-Source anchor: CUDA C++ Programming Guide Chapter 17 "Mathematical Functions".
-
 ## Applicable Scenarios
 
 - Compute-intensive kernels with many `a*b+c` multiply-add operations
@@ -134,3 +132,4 @@ __device__ __forceinline__ float fma_ptx(float a, float b, float c) {
 - CUDA C++ Best Practices Guide §7.3 "Numerical Accuracy and Precision" and §12.1.10 "Precision-related Compiler Flags"
 - PTX ISA: `fma` / `fmul` / `fadd` instructions
 - CUDA Math API: `fmaf()` / `fma()`
+- Source anchor: CUDA C++ Programming Guide Chapter 17 "Mathematical Functions".

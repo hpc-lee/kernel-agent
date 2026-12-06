@@ -25,9 +25,9 @@ class KnowledgeLoadTests(unittest.TestCase):
             "bottlenecks": 24,
             "optimizations": 155,
             "unique_techniques": 99,
-            "combination_refs": 41,
+            "combination_refs": 45,
             "strategy_docs": 99,
-            "combination_docs": 30,
+            "combination_docs": 35,
             "bind_rules": 1,
             "constraints": 10,
             "cheat_mappings": 19,
@@ -103,16 +103,40 @@ class KnowledgeLoadTests(unittest.TestCase):
         )
 
     def test_code_examples_are_native_cuda(self):
+        # Comments count too: a vendor name in a comment still steers the
+        # model toward that library.
+        pattern = re.compile(
+            r"(cutlass|cublas|cudnn|cusparse|cufft|thrust|cute::|cute/|\bcub\b|\bcute\b)",
+            re.I,
+        )
         for directory in ("strategies", "combinations"):
             for path in sorted((Path(self.kb.root) / directory).glob("*.md")):
                 if path.name.lower() == "readme.md":
                     continue
                 sections = _parse_sections(path.read_text(encoding="utf-8"))
                 code = sections.get("Code Example") or ""
-                code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
-                code = re.sub(r"//[^\n]*", "", code).lower()
+                match = pattern.search(code)
+                self.assertIsNone(
+                    match,
+                    f"{path.name}: vendor token in Code Example",
+                )
                 for token in _VENDOR_CODE_TOKENS:
-                    self.assertNotIn(token, code, f"{path.name}: {token}")
+                    self.assertNotIn(token, code.lower(), f"{path.name}: {token}")
+
+    def test_generation_excerpts_are_vendor_free(self):
+        # Only References may name a vendor library; everything injected into
+        # the generation prompt must stand on CUDA alone.
+        pattern = re.compile(
+            r"(cutlass|cublas|cudnn|cusparse|cufft|thrust|cute::|cute/|\bcub\b|\bcute\b)",
+            re.I,
+        )
+        for docs in (self.kb._strategy_docs, self.kb._combinations):
+            for name, doc in docs.items():
+                match = pattern.search(doc.generation_excerpt)
+                self.assertIsNone(
+                    match,
+                    f"{name}: vendor token in generation excerpt",
+                )
 
     def test_tensor_core_precision_example_is_native_cuda(self):
         doc = self.kb.strategy_doc("tensor_core_precision_tuning")

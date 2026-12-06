@@ -1,7 +1,7 @@
 # memory_layout_permutation
 
 ## Overview
-- Target architecture: all (TMA/`cute::Swizzle` specializations are architecture-specific; the layout concept is universal)
+- Target architecture: all (TMA swizzle modes are architecture-specific; the layout concept is universal)
 - Bottleneck type: memory latency / shared-memory bank conflicts / L2 bandwidth (layout mismatch with the hot access pattern)
 
 ## Principle
@@ -17,7 +17,7 @@ Layout permutation changes the storage order itself: AoS to SoA (or the reverse)
 - **Swizzling** keeps the logical array and applies an invertible address permutation (e.g. XOR) at access time.
 - **Layout permutation** changes the data structure's storage order, usually at the producer or at the global-to-shared copy, so every consumer must index with the new layout.
 
-The permutation is applied once at the boundary (host-side packing, a transpose kernel, or the load phase) and amortized over all subsequent reads. CUTLASS/CuTe encode layouts as first-class objects: `include/cute/layout.hpp` (`Layout`, `make_layout`, `composition`, `complement`), `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`), and `include/cutlass/layout/matrix.h` / `include/cutlass/layout/tensor.h` (`RowMajor`, `ColumnMajor`, `TensorNHWC`, `TensorNCHW`). TMA descriptors on sm_90+ encode the same layout and swizzle mode, so the host descriptor and the kernel's indexing must agree.
+The permutation is applied once at the boundary (host-side packing, a transpose kernel, or the load phase) and amortized over all subsequent reads. Row-major, column-major, NHWC/NCHW, and composed/swizzled layouts are all index maps: the producer applies the map once, and the consumer inverts it. TMA descriptors on sm_90+ encode the same layout and swizzle mode, so the host descriptor and the kernel's indexing must agree.
 
 ## Applicable Scenarios
 
@@ -35,7 +35,7 @@ The permutation is applied once at the boundary (host-side packing, a transpose 
 4. Keep the physical pitch explicit and pass it to every consumer; do not assume `rows * cols`.
 5. For vectorized access, ensure the innermost dimension is contiguous and the base pointer is aligned to the vector width.
 6. For shared memory, combine the permutation with padding or swizzling only when a single layout cannot remove all conflicts; verify with `ncu --metrics l1tex__data_bank_conflicts_pipe_lsu.sum`.
-7. For TMA, the `CUtensorMap` global dims/strides and the `cute::Swizzle` in the smem layout must describe the same permutation.
+7. For TMA, the `CUtensorMap` global dims/strides and the swizzle mode in the smem layout must describe the same permutation.
 
 ## Code Example
 
@@ -97,7 +97,7 @@ __global__ void transpose_tiled(const float* __restrict__ src,
 - **One access path not updated** — a load, store, or epilogue still uses the old row-major index while the rest of the kernel uses the permuted layout. The kernel often runs without a CUDA error and produces wrong results; add a small-shape reference test that compares every element.
 - **Vectorized access through a permuted layout** — a `float4` load whose 16-byte alignment no longer holds raises `cudaErrorMisalignedAddress (716)`. Keep vector groups contiguous in the physical layout or fall back to scalar accesses.
 - **Pitch not passed to all consumers** — a callee assumes `rows * cols` while the producer allocated padded rows; reads land in the wrong row and can run past the allocation, raising `cudaErrorIllegalAddress (700)`.
-- **TMA descriptor and smem swizzle disagree** — the TMA engine writes a swizzled tile while the kernel reads it as linear (or the reverse); the data is silently scrambled or the copy faults. Build both from the same `cute::Layout`/`Swizzle` and keep the OOB fill mode consistent.
+- **TMA descriptor and smem swizzle disagree** — the TMA engine writes a swizzled tile while the kernel reads it as linear (or the reverse); the data is silently scrambled or the copy faults. Build both from the same layout and swizzle description, and keep the OOB fill mode consistent.
 - **In-place permutation** — converting AoS to SoA in the same buffer overwrites elements that have not been read yet. Use a separate destination or a tiled in-place transpose with a barrier.
 
 ## References

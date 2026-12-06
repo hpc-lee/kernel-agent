@@ -27,8 +27,6 @@ Common fusion scenarios:
 - GEMM / convolution + bias + activation (epilogue fusion)
 - Fusing a reduction with a downstream operation
 
-Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`.
-
 Launcher-side note: when the sequence is many short kernels and launch overhead dominates, the same fusion also reduces launch count and graph-node count. The fusion body still lives in the kernel; host code can only capture the already-fused sequence. Pair it with CUDA Graphs and stream-ordered allocation rather than trying to merge kernels from the launcher.
 
 ## Applicable Scenarios
@@ -163,3 +161,4 @@ __global__ void fused_layernorm(float* out, const float* in,
 - CUDA C++ Best Practices Guide §10.1.2 "Asynchronous and Overlapping Transfers with Computation"
 - CUDA C++ Programming Guide §10.6 "Synchronization Functions"
 - CUTLASS: epilogue fusion patterns (GEMM + bias + activation)
+- Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`.

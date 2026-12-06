@@ -16,8 +16,6 @@ Key points:
 
 On discrete GPUs, however, every zero-copy access traverses the PCIe bus: latency is far higher than device memory, and GPU caches cannot efficiently reuse the data. It pays off only when the accessed data volume is tiny (e.g., a scalar read once) or the reuse rate is extremely low.
 
-Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".
-
 ## Applicable Scenarios
 
 - Passing small parameter/configuration data (instead of `cudaMemcpy` + device memory)
@@ -121,3 +119,4 @@ void host_setup() {
 - CUDA C++ Programming Guide §6.2.6.3 "Mapped Memory"
 - CUDA Runtime API: `cudaHostAlloc` / `cudaHostAllocMapped` / `cudaHostGetDevicePointer`
 - CUDA C++ Best Practices Guide §10.1.1 "Pinned Memory" and §10.1.3 "Zero Copy"
+- Source anchor: CUDA C++ Programming Guide §6.2.6 "Page-Locked Host Memory".

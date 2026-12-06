@@ -22,8 +22,6 @@ Note: this strategy shares its mechanism with the identically named strategy
 The difference is the application scenario — this one emphasizes raising arithmetic intensity
 and compute density through vectorization under a mixed bottleneck.
 
-Source anchor: CUDA C++ Programming Guide §10.7 "Mathematical Functions".
-
 ## Applicable Scenarios
 
 - Element-wise operations where each thread handles independent data
@@ -142,3 +140,4 @@ __global__ void scalar_to_half2_vectorized(half* out, const half* a,
 - CUDA C++ Best Practices Guide: floating-point performance optimization
 - PTX ISA: `fma.rn.f16x2`, `fma.rn.bf16x2` instructions
 - `cuda_fp16.h`, `cuda_bf16.h` header API documentation
+- Source anchor: CUDA C++ Programming Guide §10.7 "Mathematical Functions".

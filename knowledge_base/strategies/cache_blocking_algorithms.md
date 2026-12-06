@@ -20,8 +20,6 @@ inner iteration re-reads data. With blocking:
 Cache blocking is the **first-priority optimization** for memory-bandwidth-bound kernels; almost every
 high-performance GPU kernel (GEMM, convolution, attention, FFT, etc.) is built on blocked algorithms.
 
-Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - Memory-bandwidth-bound kernels: NCU shows DRAM throughput near peak while Compute throughput is low
@@ -181,3 +179,4 @@ __global__ void gemm_blocked(float* C, const float* A, const float* B,
 - CUTLASS documentation: Tile / Threadblock / Warp blocking hierarchy
 - BLIS paper: "BLIS: A Framework for Rapidly Instantiating BLAS Functionality"
   (blocking methodology from the CPU side; equally applicable on GPUs)
+- Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

@@ -24,8 +24,6 @@ Typical cluster size choices:
 - 2D clusters (e.g., 2×2, 4×2): suitable for 2D matrix/image-like algorithms
 - 3D clusters (e.g., 2×2×2): suitable for 3D volumetric data and 3D stencils
 
-Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.
-
 ## Applicable Scenarios
 
 - Already using Thread Block Clusters but without tuning the shape
@@ -137,3 +135,4 @@ void launch_with_cluster(void* kernel, void** args,
 - CUDA C++ Programming Guide §12.2.4 "Cluster Launch Control for Thread Block Clusters"
 - PTX ISA §11.7 "Cluster Dimension Directives" (`.reqnctapercluster`, `.explicitcluster`, `.maxclusterrank`)
 - CUDA Runtime API: `cudaOccupancyMaxPotentialClusterSize`, `cudaOccupancyMaxActiveClusters`
+- Source anchor: CUDA C++ Programming Guide §5.2.1 "Thread Block Clusters". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/cluster_sm90.hpp`.

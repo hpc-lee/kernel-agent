@@ -4,7 +4,7 @@
 - Target architecture: sm_80+ (Ampere and newer; cp.async hardware instructions require sm_80)
 - Bottleneck type: compute throughput (GEMM mainloop on pre-Hopper GPUs: global-load serialization starves `mma.sync`)
 ## Principle
-This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads performs both the loads and the math, and every stage of the pipeline is dimension-matched. The shared memory tile is 3-D `(BLK_M, BLK_K, PIPE)` / `(BLK_N, BLK_K, PIPE)` with `PIPE == Stages` (CUTLASS `sm80_mma_multistage.hpp`, `MainloopSm80CpAsync<Stages>`; `static_assert(Stages >= 2)`), so each `cp.async` prefetch targets a distinct stage buffer and the round-robin `smem_pipe_read/smem_pipe_write` indices advance modulo `Stages`. Synchronization is group-based, not barrier-based per tile: the prologue issues `Stages-1` copy groups (`cp_async_fence` after each), the main loop waits with `cp_async_wait<Stages-2>` plus one `__syncthreads()` only when switching the stage being read, and `cp_async_wait<0>` drains at the end. Inside one K-tile the A/B fragments are themselves double-buffered in registers: `K_BLOCK_MAX = size<2>(tCrA)` K-blocks are prefetched from shared memory into `tCrA/tCrB` register fragments (`copy(smem_tiled_copy_A, ...)`), so while `mma.sync` (via `cute::gemm(tiled_mma, accum, ...)`) consumes block `k_block`, block `k_block+1` is already being loaded from shared memory, which is the register-level `double_buffering` layer. Register tiling (`register_blocking`) is implicit in the `TiledMma` fragment layout: each thread owns a fixed `(MMA_M, MMA_K)`/`(MMA_N, MMA_K)` slice of every operand tile and a private accumulator register block, so operands are loaded once per K-tile and reused across the whole MxN accumulation. The K-tile size must be a multiple of the MMA atom's K (e.g. a 64-element K-tile with the f16 `mma.sync.m16n8k16` atom gives `K_BLOCK_MAX = 4`; the k8 atom is the TF32 shape), which keeps the cp.async wait distance and the smem budget consistent across the pipeline.
+This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads performs both the loads and the math, and every stage of the pipeline is dimension-matched. The shared memory tile is 3-D `(BLK_M, BLK_K, PIPE)` / `(BLK_N, BLK_K, PIPE)` with `PIPE == Stages` (`static_assert(Stages >= 2)`), so each `cp.async` prefetch targets a distinct stage buffer and the round-robin read/write indices advance modulo `Stages`. Synchronization is group-based, not barrier-based per tile: the prologue issues `Stages-1` copy groups (`cp_async_fence` after each), the main loop waits with `cp_async_wait<Stages-2>` plus one `__syncthreads()` only when switching the stage being read, and `cp_async_wait<0>` drains at the end. Inside one K-tile the A/B fragments are themselves double-buffered in registers: four K-blocks are prefetched from shared memory into register fragments, so while `mma.sync` consumes block `k_block`, block `k_block+1` is already being loaded from shared memory — the register-level `double_buffering` layer. Register tiling (`register_blocking`) is implicit in the MMA fragment layout: each thread owns a fixed `(MMA_M, MMA_K)`/`(MMA_N, MMA_K)` slice of every operand tile and a private accumulator register block, so operands are loaded once per K-tile and reused across the whole MxN accumulation. The K-tile size must be a multiple of the MMA atom's K (e.g. a 64-element K-tile with the f16 `mma.sync.m16n8k16` atom gives four K-blocks; the k8 atom is the TF32 shape), which keeps the cp.async wait distance and the smem budget consistent across the pipeline.
 ## Applicable Scenarios
 - GEMM / convolution mainloop with plain global loads feeding `mma.sync`/`wmma` (no cp.async pipeline yet)
 - NCU shows high `long_scoreboard` stalls in the mainloop and tensor pipe underutilized
@@ -18,7 +18,7 @@ This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads pe
 #define BLK_N 128
 #define BLK_K 64
 // 4 stages x 32 KB fp32 tiles x2 = 256 KB: exceeds the 48 KB STATIC cap AND sm_80's
-// 164 KB dynamic maximum. The CUTLASS reference config is f16 (16 KB per tile):
+// 164 KB dynamic maximum. A typical f16 reference config uses 16 KB per tile:
 // 4 stages x 16 KB x2 = 128 KB, which fits sm_80 dynamic smem (opt-in!). For fp32
 // operands use STAGES=2 (128 KB) or halve BLK_K.
 // Host: cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BYTES)
@@ -34,18 +34,18 @@ cp_async_commit_group();
 int pipe_read = 0;
 int pipe_write = STAGES - 1;
 // register double-buffer of A/B fragments [double_buffering (regs)]
-// K_BLOCK_MAX = BLK_K / MMA_K = 4 blocks of m16n8k16 in registers
-__half rA[K_BLOCK_MAX][...]; // per-thread A fragment (MMA_M x MMA_K), f16 operands
-__half rB[K_BLOCK_MAX][...]; // per-thread B fragment (MMA_N x MMA_K)
+// K_BLOCKS = BLK_K / MMA_K = 4 blocks of m16n8k16 in registers
+__half rA[K_BLOCKS][...]; // per-thread A fragment (MMA_M x MMA_K), f16 operands
+__half rB[K_BLOCKS][...]; // per-thread B fragment (MMA_N x MMA_K)
 float acc[M][N]; // per-thread accumulator block, f32 [register_blocking]
 // load first K-blocks from smem stage 0 into registers (prefetch)
-for (int kb = 0; kb < K_BLOCK_MAX; ++kb) ldmatrix(rA[kb], sA[pipe_read], kb), ldmatrix(rB[kb], sB[pipe_read], kb);
+for (int kb = 0; kb < K_BLOCKS; ++kb) ldmatrix(rA[kb], sA[pipe_read], kb), ldmatrix(rB[kb], sB[pipe_read], kb);
 for (int k = 0; k < K_TILES; ++k) {
 // --- wait for the tile we are about to consume -------------------------
-__pipeline_wait_prior(STAGES - 2); // all but the newest STAGES-2 groups done (CUDA intrinsic; a 2-arg cp_async_wait_group(a,b) does not exist — CUTLASS spells it cute::cp_async_wait<STAGES-2>())
+__pipeline_wait_prior(STAGES - 2); // all but the newest STAGES-2 groups done (CUDA intrinsic; a 2-arg cp_async_wait_group(a,b) does not exist)
 __syncthreads(); // make smem visible to all warps
-for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
-int kb_next = (kb + 1) % K_BLOCK_MAX;
+for (int kb = 0; kb < K_BLOCKS; ++kb) {
+int kb_next = (kb + 1) % K_BLOCKS;
 // prefetch next K-block into the idle register buffer (overlaps MMA below)
 ldmatrix(rA[kb_next], sA[pipe_read], kb_next);
 ldmatrix(rB[kb_next], sB[pipe_read], kb_next);

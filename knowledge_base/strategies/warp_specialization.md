@@ -1,7 +1,7 @@
 # warp_specialization
 
 ## Overview
-- Target architecture: sm_90+ (Hopper, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
+- Target architecture: sm_90+ (Hopper and Blackwell, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
 - Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
 
 ## Principle
@@ -27,15 +27,13 @@ consumers compute, the producers are already loading the next tile; the producer
 fully hidden behind the consumers' compute. At the same time, each group's code path is simpler
 and shorter, which helps the compiler and the scheduler.
 
-Source anchor: CUDA C++ Programming Guide §10.26 "Asynchronous Barrier". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp`.
-
 ## Applicable Scenarios
 
 - High-performance GEMM / convolution / attention on sm_90+ (H100/H200/B100/B200)
 - Already using a multi-stage pipeline but still not fully hiding memory latency
 - Instruction mix of loads and compute in the same warp leads to poor scheduling
 - Works best with TMA (Tensor Memory Accelerator)
-- CUTLASS 3.x Hopper/Blackwell GEMM kernels use this pattern by default
+- Production Hopper/Blackwell GEMM kernels use this pattern by default
 
 ## Implementation Notes
 
@@ -132,8 +130,8 @@ __global__ void warp_specialized_stream(const float* __restrict__ in,
   layout is complex; plan carefully to avoid overflows and conflicts
 - **TMA pairing**: warp specialization plus TMA (`cp.async.bulk.tensor`) is the "golden pair"
   for Hopper GEMM; the combination gives the best results
-- Debugging is hard: the producer/consumer async interaction is complex; build on mature
-  frameworks such as CUTLASS instead of writing from scratch
+- Debugging is hard: the producer/consumer async interaction is complex; start from a proven
+  warp-specialized pipeline instead of writing from scratch
 
 ## Runtime Pitfalls
 
@@ -159,3 +157,4 @@ __global__ void warp_specialized_stream(const float* __restrict__ in,
   (Hopper warp-specialized GEMM example)
 - CUTLASS: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp`
   (sm_90 TMA warp-specialized GEMM kernel)
+- Source anchor: CUDA C++ Programming Guide §10.26 "Asynchronous Barrier". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp`.

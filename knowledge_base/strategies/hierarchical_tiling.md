@@ -18,8 +18,6 @@ A typical three-level tiling scheme:
 
 The core of hierarchical tiling is the locality principle of compute vs. memory access: the more inner (smaller) a tile is, the higher its data reuse rate and the faster the storage should be; outer tiles handle the interaction with the next memory level.
 
-Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - Matrix operations (GEMM, matrix transpose, convolution) with O(N^3) compute / O(N^2) memory traffic
@@ -151,3 +149,4 @@ __global__ void hierarchical_gemm(float* C, const float* A, const float* B,
 - CUDA C++ Best Practices Guide §11.4 "Effects of Shared Memory" (shared memory optimization)
 - CUDA C++ Best Practices Guide §10 "Memory Optimizations"
 - CUTLASS library: production-quality hierarchical tiling (thread block tile / warp tile / instruction tile)
+- Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

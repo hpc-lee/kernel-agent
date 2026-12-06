@@ -6,7 +6,7 @@
 - Bottleneck type: compute throughput (Hopper GEMM with a cp.async producer and a warp-specialized wgmma consumer)
 
 ## Principle
-This is the cp.async variant of the Hopper warp-specialized GEMM, used when TMA is not applicable (small tiles, unaligned strides, or a fallback path). The producer warpgroup issues `cp.async` (via `copy_if`, with per-tile predicates for M/N/K residue) from global memory into the rank-3 smem stages `(BLK_M, BLK_K, PIPE)`/`(BLK_N, BLK_K, PIPE)` with `PIPE = Stages` (`MainloopSm90CpAsyncGmmaRmemAWarpSpecialized<Stages, ClusterShape, KernelSchedule>`, `Stages >= 2`), and hands each stage over with `pipeline.producer_commit(pipe, cutlass::arch::cpasync_barrier_arrive)`  - the mbarrier is armed to count cp.async completions, so it flips exactly when the stage's bytes land. The pipeline is `cutlass::PipelineAsync<Stages>` (mbarrier phase tracking, not the `__syncthreads`-based flow), so producer and consumer progress independently. The consumer warpgroup runs wgmma, but with an asymmetric operand path: the A operand is loaded from smem into registers (`RmemA`): `copy(smem_tiled_copy_A, tCsA(_,_,kb+1,stage), tCrA_copy_view(...))` prefetches the next K-block into `tCrA` while the current one is consumed, i.e. a register-level double buffer on top of the smem stages. The B operand is first transposed in shared memory (`transpose(sB, gmma_sB, stage, ...)`, with `transpose.synchronize()` between sub-tiles) into the layout wgmma's smem descriptor expects, because raw cp.async does not transpose, unlike TMA. MMAs are issued per warpgroup with `warpgroup_arrive`/`warpgroup_commit_batch` and `warpgroup_wait<2>` keeps two batches in flight while `consumer_wait` on the mbarrier gates each new stage.
+This is the cp.async variant of the Hopper warp-specialized GEMM, used when TMA is not applicable (small tiles, unaligned strides, or a fallback path). The producer warpgroup issues `cp.async` (with per-tile predicates for M/N/K residue) from global memory into the rank-3 smem stages `(BLK_M, BLK_K, PIPE)`/`(BLK_N, BLK_K, PIPE)` with `PIPE = Stages` (`Stages >= 2`), and hands each stage over by arming an mbarrier to count cp.async completions, so it flips exactly when the stage's bytes land. The pipeline uses mbarrier phase tracking (not the `__syncthreads`-based flow), so producer and consumer progress independently. The consumer warpgroup runs wgmma, but with an asymmetric operand path: the A operand is loaded from smem into registers; a register-level double buffer prefetches the next K-block into A fragments while the current one is consumed. The B operand is first transposed in shared memory into the layout wgmma's smem descriptor expects, because raw cp.async does not transpose, unlike TMA. MMAs are issued per warpgroup with `warpgroup_arrive`/`warpgroup_commit_batch` and `warpgroup_wait<2>` keeps two batches in flight while the consumer wait on the mbarrier gates each new stage.
 
 ## Applicable Scenarios
 - the target is sm_90a and TMA is not used for the A operand
@@ -41,14 +41,14 @@ void producer_cpasync_loop() {
 
 // ---------------- CONSUMER ----------------------------------------------------
 void consumer_wgmma_loop() {
-  float rA[K_BLOCK_MAX][...];              // A fragments in registers (RmemA)
+  float rA[K_BLOCKS][...];                 // A fragments in registers
   float acc[M][N];
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
     mbarrier_wait(bar[st], phase(st));     // [async_pipeline_sync_reduction]
 
-    for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
-      ldmatrix(rA[(kb+1) % K_BLOCK_MAX], sA[st], (kb+1) % K_BLOCK_MAX);  // prefetch A
+    for (int kb = 0; kb < K_BLOCKS; ++kb) {
+      ldmatrix(rA[(kb+1) % K_BLOCKS], sA[st], (kb+1) % K_BLOCKS);  // prefetch A
       transpose(sB[st] -> gmma_sB[st], kb);               // smem->smem transpose of B
       warpgroup_arrive();
       wgmma_mma_async(acc, reg_frag(rA[kb]), smem_desc(gmma_sB[st]), kb, scale);

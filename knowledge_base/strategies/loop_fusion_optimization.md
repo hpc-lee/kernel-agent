@@ -17,8 +17,6 @@ The CUDA C++ Best Practices Guide stresses the importance of reducing global mem
 
 The opposite of loop fusion is loop distribution / fission, which is sometimes necessary too (e.g., to reduce register pressure or increase parallelism), but in most bandwidth-bound scenarios fusion wins.
 
-Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations".
-
 ## Applicable Scenarios
 
 - Multiple consecutive kernels or loops process the same data set, each step reading and writing global memory
@@ -154,3 +152,4 @@ __global__ void fused_reduce_normalize(float* out, const float* in, int N) {
 - CUDA C++ Best Practices Guide §12 "Instruction Optimization" (instruction-level efficiency and loop optimizations)
 - CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (memory performance and coalescing)
 - CUDA C++ Best Practices Guide §10.2.7.1 "Register Pressure" (register pressure and optimization tradeoffs)
+- Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations".

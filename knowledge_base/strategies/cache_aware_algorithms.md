@@ -24,8 +24,6 @@ Common cache-aware optimization techniques:
 What these techniques have in common: they do not change the algorithm's result, only the order of
 operations, thereby improving temporal/spatial locality.
 
-Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - NCU shows low L1/L2 hit rates (low `l1tex__t_sectors_pipe_lsu_mem_global_op_ld_lookup_hit.sum`
@@ -162,3 +160,4 @@ __global__ void transpose_tiled(float* out, const float* in, int N) {
 - CUDA C++ Best Practices Guide §10 "Memory Optimizations"
 - "Programming Massively Parallel Processors", Chapter 5 "Memory Architecture and Data Locality"
 - Classic loop-optimization literature: Wolf & Lam, "A Data Locality Optimizing Algorithm" (PLDI'91)
+- Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

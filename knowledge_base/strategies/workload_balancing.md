@@ -22,8 +22,6 @@ Load-balancing optimizations include:
 - **Dynamic task assignment**: fetch work dynamically from a global task pool with atomic
   counters (like the work-queue pattern of persistent kernels)
 
-Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.
-
 ## Applicable Scenarios
 
 - Irregular computation: the compute per data element varies (ray tracing, molecular dynamics,
@@ -126,3 +124,4 @@ __global__ void balanced_stencil(float* out, const float* in, int N) {
 - CUDA C++ Best Practices Guide §11.3 "Thread and Block Heuristics"
 - CUDA C++ Best Practices Guide §13.1 "Branching and Divergence" (divergence and performance)
 - Nsight Compute Profiling Guide: workload-balance related metrics
+- Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/kernel/threadblock_scheduler.h`.

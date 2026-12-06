@@ -12,8 +12,6 @@ For example, on A100 (sm_80) the FP32 `__sinf`/`__cosf`/`__expf` intrinsics map 
 
 The compiler flag `-use_fast_math` forces every `functionName()` call to be replaced with its `__functionName()` equivalent, and also enables flush-to-zero (FTZ) plus approximate division and square root; it is an aggressive performance tool.
 
-Source anchor: CUDA C++ Programming Guide §17.2 "Intrinsic Functions".
-
 ## Applicable Scenarios
 
 - Kernels that make heavy use of transcendental functions (sin/cos/exp/log/pow/sqrt, etc.)
@@ -107,3 +105,4 @@ __device__ float rsqrt_example(float x) {
 - CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions" (instruction throughput optimization, including fast-math advice; see also §12.1.10 "Precision-related Compiler Flags")
 - CUDA C++ Best Practices Guide §12.1.4 "Division Modulo Operations" (division optimization; `__fdividef` and reciprocal approximation are discussed in §12.1.1)
 - CUDA C++ Best Practices Guide §12.1.6 "Reciprocal Square Root" (call `rsqrtf()` explicitly; the compiler converts `1.0f/sqrtf(x)` only when IEEE-754 semantics allow)
+- Source anchor: CUDA C++ Programming Guide §17.2 "Intrinsic Functions".

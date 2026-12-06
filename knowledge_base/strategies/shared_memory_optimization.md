@@ -18,8 +18,6 @@ buffers), use narrower data types (float->half/int8), trim unnecessary scratch b
 debug/redundant intermediate caches), and redesign the algorithm so multiple stages share the
 same smem block (see shared_memory_reuse).
 
-Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - NCU shows `launch__occupancy_limit_shared_mem` as the primary occupancy limiter
@@ -86,3 +84,4 @@ __shared__ half sB[BK_SMALL][64];    // 32 * 64 * 2B = 4KB
 - CUDA C++ Programming Guide §20.8.3 "Shared Memory" (Compute Capability 9.0)
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - Nsight Compute Profiling Guide: `launch__occupancy_limit_shared_mem` metric
+- Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

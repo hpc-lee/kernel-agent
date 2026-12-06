@@ -26,8 +26,6 @@ giving it higher priority so it is less likely to be replaced. The main mechanis
 3. **`__ldg` / `const __restrict__`**: hint the compiler that the data is read-only,
    using the read-only data cache path (also called the texture cache / read-only cache)
 
-Source anchor: CUDA C++ Programming Guide §6.2.3 "Device Memory L2 Access Management".
-
 ## Applicable Scenarios
 
 - Data set size close to or smaller than the L2 cache capacity, and used across many iterations
@@ -151,3 +149,4 @@ __global__ void kernel_with_ldg(float* out, const float* data, int N) {
 - CUDA Runtime API: `cudaMemAdvise`, `cudaStreamSetAttribute`, `cudaAccessPolicyWindow`
 - NVIDIA Ampere Architecture Whitepaper: "L2 Cache Enhancements"
 - CUDA C++ Best Practices Guide §10.2.2 "L2 Cache" (§10.2.2.1 "L2 Cache Access Window", §10.2.2.2 "Tuning the Access Window Hit-Ratio")
+- Source anchor: CUDA C++ Programming Guide §6.2.3 "Device Memory L2 Access Management".

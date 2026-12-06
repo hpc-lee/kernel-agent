@@ -23,8 +23,6 @@ This way the producer can run with very few registers (e.g., 64) and hand most o
 space to the consumer (e.g., 192 or 256), substantially increasing the consumer's accumulator/
 data tile size without reducing occupancy.
 
-Source anchor: PTX ISA §9.7.19.5 "Miscellaneous Instructions: setmaxnreg". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/reg_reconfig.h`.
-
 ## Applicable Scenarios
 
 - Warp specialization patterns (clear producer/consumer warpgroup division of labor)
@@ -109,7 +107,7 @@ specialized_reduce(const float* __restrict__ in,
 - The contents of newly acquired registers are undefined; initialize them explicitly before use
 - Must be combined with `-maxrregcount` or `__launch_bounds__` to specify a valid initial
   maximum register count
-- Prefer using it through libraries such as CUTLASS / cuBLAS; hand-written usage is complex
+- Hand-written usage is complex; isolate it behind a small helper and verify the resulting register counts with `cuobjdump --dump-resource-usage`.
   and error-prone
 
 ## Runtime Pitfalls
@@ -127,3 +125,4 @@ specialized_reduce(const float* __restrict__ in,
 - CUDA C++ Programming Guide §20.8.4 "Features Accelerating Specialized Computations"
   (Hopper dynamic reassignment of register capacity)
 - PTX ISA 8.0 Release Notes: adds support for the setmaxnreg instruction
+- Source anchor: PTX ISA §9.7.19.5 "Miscellaneous Instructions: setmaxnreg". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/reg_reconfig.h`.

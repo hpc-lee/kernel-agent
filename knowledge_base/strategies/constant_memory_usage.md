@@ -22,8 +22,6 @@ The advantage of constant memory comes entirely from **broadcast behavior within
 in a warp access different addresses in constant memory, the access degenerates into multiple serialized
 requests and can be slower than ordinary global memory.
 
-Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".
-
 ## Applicable Scenarios
 
 - **Kernel parameters / configuration constants**: all threads read the same parameters (matrix
@@ -146,3 +144,4 @@ __global__ void kernel_with_const(float* data, int N) {
 - CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (Constant Memory)
 - CUDA C++ Best Practices Guide §10.2.6 "Constant Memory"
 - CUDA Runtime API: `cudaMemcpyToSymbol`, `cudaGetSymbolAddress`
+- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses".

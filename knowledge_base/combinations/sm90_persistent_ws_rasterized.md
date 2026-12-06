@@ -6,7 +6,7 @@
 - Bottleneck type: insufficient parallelism / wave quantization (persistent CTAs and rasterization improve L2 reuse and tail balance)
 
 ## Principle
-`persistent_kernels` sets the grid: instead of one block per output tile, the kernel is launched with a grid equal to the resident capacity (clusters per SM x SMs), and each cluster loops over many tiles, claiming work from `PersistentTileSchedulerSm90`. `thread_block_cluster` + `cluster_geometry_tuning` shape the scheduling unit: tiles are assigned per cluster (CUTLASS rasterizes over cluster IDs, not block IDs), and a 2x1x1 cluster is the typical geometry that gives TMA multicast along the N dimension; the scheduler maps `cluster_id -> (work_idx_m, work_idx_n)` with a `log_swizzle_size` XOR-swizzle so consecutive clusters are scheduled onto consecutive M-tiles (RasterOrder::AlongN), spreading L2 pressure. `warp_specialization` organizes each 256-thread CTA as two warpgroups — warpgroup 0 is the Producer (`WarpGroupRole::Producer`, 4 warps), warpgroup 1 is the Consumer (4 warps) — and `tma_async_copy` is the producer's tool: the producer warpgroup issues `cp.async.bulk.tensor` loads with multicast masks and mbarrier `complete_tx::bytes` completion, while the consumer warpgroup waits on the barrier and runs wgmma. The CUTLASS kernel header ties it together with a `static_assert` that the tile scheduler must be a persistent scheduler; per-tile work (`work_idx_m_and_n`), cluster-local rasterization, and the mbarrier handoff inside the mainloop pipeline are recomputed each iteration so the same resident clusters drain the whole grid without relaunch.
+`persistent_kernels` sets the grid: instead of one block per output tile, the kernel is launched with a grid equal to the resident capacity (clusters per SM x SMs), and each cluster loops over many tiles, claiming work from a persistent tile scheduler. `thread_block_cluster` + `cluster_geometry_tuning` shape the scheduling unit: tiles are assigned per cluster (the scheduler rasterizes over cluster IDs, not block IDs), and a 2x1x1 cluster is the typical geometry that gives TMA multicast along the N dimension; the scheduler maps `cluster_id -> (work_idx_m, work_idx_n)` with a `log2_swizzle` XOR-swizzle so consecutive clusters are scheduled onto consecutive M-tiles (raster order along N), spreading L2 pressure. `warp_specialization` organizes each 256-thread CTA as two warpgroups — warpgroup 0 is the producer (4 warps), warpgroup 1 is the consumer (4 warps) — and `tma_async_copy` is the producer's tool: the producer warpgroup issues `cp.async.bulk.tensor` loads with multicast masks and mbarrier `complete_tx::bytes` completion, while the consumer warpgroup waits on the barrier and runs wgmma. A static assertion ensures the tile scheduler is a persistent scheduler; per-tile work, cluster-local rasterization, and the mbarrier handoff inside the mainloop pipeline are recomputed each iteration so the same resident clusters drain the whole grid without relaunch.
 
 ## Applicable Scenarios
 - an sm_90a GEMM with many output tiles
@@ -17,7 +17,7 @@
 ## Code Example
 ```cuda
 // Persistent, warp-specialized, cluster-rasterized GEMM (sm_90a).
-// References: CUTLASS sm90_gemm_tma_warpspecialized.hpp + sm90_tile_scheduler.hpp
+// Reference: a persistent warp-specialized GEMM with a rasterized tile scheduler.
 
 #define NUM_SMS 132                  // from cudaDeviceProp
 #define CLUSTERS_PER_SM 1            // occupancy-limited cluster residency
@@ -29,10 +29,10 @@ gemm_persistent_ws(const CUtensorMap tma_A, const CUtensorMap tma_B,
     // --- persistent_kernels + cluster_geometry_tuning: ---
     // this cluster loops over tiles; the rasterized scheduler computes the
     // tile coordinates from (cluster_id, block-in-cluster) with AlongN order
-    // and a log_swizzle_size XOR swizzle (sm90_tile_scheduler.hpp).
+    // and a log2 swizzle-size XOR swizzle.
     int cluster_id = blockIdx.x;
     int work_m, work_n;
-    rasterize_along_n(cluster_id, log_swizzle_size, &work_m, &work_n);  // (m,n) tile idx
+    rasterize_along_n(cluster_id, log2_swizzle, &work_m, &work_n);  // (m,n) tile idx
 
     int wg = threadIdx.x / 128;                    // warp_specialization: 2 warpgroups
     bool is_producer = (wg == 0);
@@ -56,11 +56,11 @@ gemm_persistent_ws(const CUtensorMap tma_A, const CUtensorMap tma_B,
         }
         // Fetch the next tile; rasterized mapping keeps adjacent clusters
         // on adjacent M-tiles (L2-friendly), which is the point of the rasterization
-        rasterize_along_n(cluster_id + t * GRID_CLUSTERS, log_swizzle_size, &work_m, &work_n);
+        rasterize_along_n(cluster_id + t * GRID_CLUSTERS, log2_swizzle, &work_m, &work_n);
     }
 }
 ```
 
 ## References
-- CUTLASS references: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (WarpGroupRole Producer/Consumer, static_assert PersistentScheduler, mainloop pipeline with mbarrier), `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (PersistentTileSchedulerSm90, RasterOrder::AlongN, log_swizzle_size cluster swizzle), `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (TMA multicast masks)
+- CUTLASS references: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (WarpGroupRole Producer/Consumer, static_assert PersistentScheduler, mainloop pipeline with mbarrier), `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (PersistentTileSchedulerSm90, RasterOrder::AlongN, log2_swizzle cluster swizzle), `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (TMA multicast masks)
 - Member strategy docs: strategies/persistent_kernels.md, strategies/warp_specialization.md, strategies/thread_block_cluster.md, strategies/cluster_geometry_tuning.md, strategies/tma_async_copy.md

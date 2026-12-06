@@ -19,8 +19,6 @@ of resident blocks per SM for a given blockSize and dynamic smem size;
 `cudaOccupancyMaxPotentialBlockSize` and `cudaOccupancyMaxPotentialBlockSizeVariableSMem`
 heuristically search for the block size configuration with the highest occupancy.
 
-Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator".
-
 ## Applicable Scenarios
 
 - Not sure of the best block size; want to select the optimum among several configurations automatically
@@ -121,3 +119,4 @@ void launch_with_optimal_block_size(void* kernel_func, int N) {
 - CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSize`
 - CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSizeVariableSMem`
 - CUDA C++ Best Practices Guide §11.1.1 "Calculating Occupancy"
+- Source anchor: CUDA C++ Programming Guide §8.2.3.1 "Occupancy Calculator".

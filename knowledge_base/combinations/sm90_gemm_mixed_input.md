@@ -6,9 +6,7 @@
 - Bottleneck type: compute throughput (Hopper GEMM with mixed input dtypes; dequantization must overlap MMA)
 
 ## Principle
-This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF16, FP8 x FP16, or TF32 x BF16), each operand having its own TMA descriptor sized for its own element width (`MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput<Stages, ClusterShape, KernelSchedule>`, `PipelineTmaAsync<Stages>`, `NumProducerThreadEvents = 1`). The single elected producer lane issues the A-load and the B-load against the same per-stage mbarrier (`pipeline.producer_acquire` -> `producer_get_barrier` -> `tma_load_a.with(bar, mcast_a)` / `tma_load_b.with(bar, mcast_b)`), so the two streams of different widths still complete as one synchronization event; optional scale/zero tensors for FP8 blockwise scaling are loaded into the same stage. On the consumer side the operand asymmetry is handled in registers: the mixed-precision A path is an `RmemA` mainloop, i.e. A is copied smem -> registers (`copy_tensors_MK` with a per-K-block prefetch of block `kb+2` while block `kb` is being consumed) and converted/dequantized in registers (`dequantize_A_kblock`) before the wgmma, while B is read directly through its smem descriptor. The static assert `K_BLOCK_MAX >= 4` ("Consider increasing TileShapeK") pins the minimum K-tile depth: with a 64-element K-tile and m64n64k16 wgmma there are 4 in-flight MMA sub-tiles per stage, and `warpgroup_wait<min(K_BLOCK_MAX-1, 7)>` bounds the outstanding batches so the released stage can be refilled by TMA. Because the wide operand (say FP16/BF16) and narrow operand (FP8) now consume different bytes-per-tile, the TMA transaction bytes and the mbarrier `expect_tx` count are computed per operand, which keeps the stage budget matched to the slower stream.
-
-CUTLASS's reference is `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` (`MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput`), where `dequantize_A_kblock` runs inside the mainloop.
+This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF16, FP8 x FP16, or TF32 x BF16), each operand having its own TMA descriptor sized for its own element width. The single elected producer lane issues the A-load and the B-load against the same per-stage mbarrier, so the two streams of different widths still complete as one synchronization event; optional scale/zero tensors for FP8 blockwise scaling are loaded into the same stage. On the consumer side the operand asymmetry is handled in registers: the mixed-precision A path copies A smem -> registers with a per-K-block prefetch of block `kb+2` while block `kb` is being consumed, and converts/dequantizes it in registers before the wgmma, while B is read directly through its smem descriptor. At least four K-blocks must remain in flight per stage (a 64-element K-tile with an m64n64k16 wgmma gives four), and an outstanding-batch bound of at most seven keeps the released stage refillable by TMA. Because the wide operand (say FP16/BF16) and narrow operand (FP8) consume different bytes per tile, the TMA transaction bytes and the mbarrier `expect_tx` count are computed per operand, which keeps the stage budget matched to the slower stream.
 
 ## Applicable Scenarios
 - the target is sm_90a and A/B have different precisions
@@ -40,22 +38,22 @@ void producer_loop() {
 
 // ---------------- CONSUMER ----------------------------------------------------
 void consumer_loop() {
-  fp8 rA_raw[K_BLOCK_MAX][...];        // A staged in registers     (RmemA path)
-  bf16 rA_mma[K_BLOCK_MAX][...];       // converted fragment        [tensor_core_precision_tuning]
+  fp8 rA_raw[K_BLOCKS][...];           // A staged in registers
+  bf16 rA_mma[K_BLOCKS][...];          // converted fragment        [tensor_core_precision_tuning]
   float acc[M][N];
   for (int k = 0; k < K_TILES; ++k) {
     int st = k % STAGES;
     mbarrier_wait(bar[st], phase(st)); // [async_pipeline_sync_reduction]
 
     // prefetch A blocks into registers, dequantize the next block
-    for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
-      ldmatrix(rA_raw[(kb+2) % K_BLOCK_MAX], sA[st], (kb+2) % K_BLOCK_MAX);
-      dequantize(rA_raw[(kb+1) % K_BLOCK_MAX] -> rA_mma[(kb+1) % K_BLOCK_MAX]);
+    for (int kb = 0; kb < K_BLOCKS; ++kb) {
+      ldmatrix(rA_raw[(kb+2) % K_BLOCKS], sA[st], (kb+2) % K_BLOCKS);
+      dequantize(rA_raw[(kb+1) % K_BLOCKS] -> rA_mma[(kb+1) % K_BLOCKS]);
       warpgroup_arrive();
       wgmma_mma_async(acc, reg_frag(rA_mma[kb]), smem_desc(sB[st]), kb, scale);
       warpgroup_commit_batch();
     }
-    warpgroup_wait(min(K_BLOCK_MAX - 1, 7));   // [wgmma_async]
+    warpgroup_wait(min(K_BLOCKS - 1, 7));      // [wgmma_async]
     mbarrier_arrive(bar[st]);                  // release stage
     phase(st)++;
   }

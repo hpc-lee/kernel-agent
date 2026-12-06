@@ -15,7 +15,7 @@ Instruction reordering shortens the critical path by exposing independent operat
 - **Estrin's scheme**: evaluate a polynomial as `(c0+c1x) + x^2(c2+c3x) + x^4(...)` instead of Horner's serial chain, trading temporaries for a shorter chain.
 - **Instruction scheduling**: interleave independent loads, FMAs, and address arithmetic so the compiler and the hardware scheduler can fill stall slots.
 
-The transformation is legal only when the operation is associative. Floating-point addition and multiplication are not associative, so reordering changes rounding; the result must still pass the harness tolerance. CUTLASS exposes multiple-accumulator fragments in its tensor-op warps (`include/cutlass/gemm/warp/mma_tensor_op.h`) and fixed-size array helpers in `include/cutlass/array.h`, which the compiler can unroll into independent chains.
+The transformation is legal only when the operation is associative. Floating-point addition and multiplication are not associative, so reordering changes rounding; the result must still pass the harness tolerance. Grouping several accumulators in one tensor-op warp and keeping fixed-size accumulator arrays lets the compiler unroll them into independent chains.
 
 ## Applicable Scenarios
 

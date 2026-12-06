@@ -19,8 +19,6 @@ efficiently inside a single warp:
 The warp-level reduction can serve as the first stage of a block-level reduction, or stand alone
 when only warp-sized data needs reduction.
 
-Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.
-
 ## Applicable Scenarios
 
 - Reduction operations (sum, min, max, product, dot product, etc.)
@@ -131,3 +129,4 @@ __global__ void block_sum_reduction(float* output, const float* input, int N) {
 - PTX ISA: `shfl.sync.down` instruction
 - CUDA C++ Best Practices Guide §10.2.3 "Shared Memory" (bank-conflict-free partial reductions)
 - NVIDIA Developer Blog: "Faster Parallel Reductions on Kepler and Maxwell"
+- Source anchor: CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/reduction/thread/reduce.h`.

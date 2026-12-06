@@ -32,8 +32,6 @@ Main techniques:
 - **Shared memory staging**: data read by multiple threads within a block is loaded into
   shared memory once
 
-Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - NCU shows DRAM read traffic far exceeding the algorithmically necessary minimum
@@ -203,3 +201,4 @@ __global__ void shared_param_kernel(float* out, const float* lookup_table,
 - PTX ISA: `ld.global.nc` instruction (read-only cache)
 - NVIDIA Developer Blog: "CUDA Pro Tip: Load Data Faster with the Read-Only Data Cache"
 - The CUDA Handbook, Chapter 6 "Memory"
+- Source anchor: CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

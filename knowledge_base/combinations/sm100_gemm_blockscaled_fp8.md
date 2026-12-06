@@ -6,9 +6,7 @@
 - Bottleneck type: compute throughput (Blackwell block-scaled FP8 GEMM; tensor cores and TMEM must be fed continuously)
 
 ## Principle
-Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` blocks) adds two narrow auxiliary streams to the Blackwell mainline: the scale factors SFA/SFB. In `sm100_blockscaled_mma_warpspecialized.hpp` (`MainloopSm100TmaUmmaWarpSpecializedBlockScaled<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ...>`) the producer lane issues four TMA loads per stage  - A, B, SFA and SFB (u16)  - all against the single per-stage mbarrier of `PipelineTmaUmmaAsync<Stages>` (`producer_acquire` -> `producer_get_barrier` -> `copy(observed_tma_load_a_/b_/sfa_/sfb_.with(bar, mcast), ...)`), so one phase flip makes the full operand set of stage k visible; the auxiliary streams are where the `cp_async_pipelining` strategy still applies in the sibling `sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp` variant, which moves the scale-factor stream through cp.async with `cpasync_barrier_arrive` when the narrow, strided payload does not justify a TMA descriptor. Scale factors are staged in shared memory (`SmemLayoutSFA/SFB` with their own `PIPE = Stages` mode) and then moved into TMEM before the MMA: the MMA warp copies smem->TMEM with `make_utccp_copy` using `SM100_UTCCP_4x32dp128bit_2cta/1cta` (UTCCP = TMEM copy engine), producing TMEM-resident `tCtSFA/tCtSFB` fragments that sit next to the accumulator in `TmemStorage`. This is a pure TMEM-allocation play: 256 KB of TMEM per CTA must hold the double-buffered FP32 accumulators plus the scale-factor fragments, and `set_tmem_offsets`/`slice_accumulator` lay them out per stage (`AccumulatorPipelineStageCount` buffers; the `IsOverlappingAccum` variant even overlaps the accumulator pipeline with the MMA loop). The tcgen05 MMA itself is then one instruction stream: `tiled_mma` with runtime `a_format_/b_format_` (e4m3/e5m2) set from `idesc_`, `UMMA::ScaleOut::Zero/One` per K-block, reading A/B smem descriptors plus the TMEM scale factors  - the FP8 precision (tensor_core_precision_tuning) is what makes the extra scale-factor plumbing pay off, roughly doubling FP16 tensor throughput on Blackwell.
-
-CUTLASS's reference is `include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp` (`MainloopSm100TmaUmmaWarpSpecializedBlockScaled`), with scale-factor streams and `SmemLayoutSFA/SFB`.
+Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` blocks) adds two narrow auxiliary streams to the Blackwell mainline: the scale factors SFA/SFB. The producer lane issues four TMA loads per stage  - A, B, SFA and SFB (u16)  - all against the single per-stage mbarrier, so one phase flip makes the full operand set of stage k visible; the auxiliary streams are where `cp_async_pipelining` still applies when the narrow, strided payload does not justify a TMA descriptor, with the scale-factor stream moved through cp.async and an mbarrier counting cp.async completions. Scale factors are staged in shared memory (each with its own `PIPE = Stages` mode) and then moved into TMEM before the MMA: the MMA warp copies smem->TMEM with the UTCCP (TMEM copy engine), producing TMEM-resident SFA/SFB fragments that sit next to the accumulator. This is a pure TMEM-allocation play: 256 KB of TMEM per CTA must hold the double-buffered FP32 accumulators plus the scale-factor fragments, and the per-stage offsets lay them out (an overlapping-accumulator variant can even overlap the accumulator pipeline with the MMA loop). The tcgen05 MMA itself is then one instruction stream: a tiled MMA with runtime e4m3/e5m2 formats set from the instruction descriptor, per-K-block scale-out zero/one, reading A/B smem descriptors plus the TMEM scale factors  - the FP8 precision (`tensor_core_precision_tuning`) is what makes the extra scale-factor plumbing pay off, roughly doubling FP16 tensor throughput on Blackwell.
 
 ## Applicable Scenarios
 - the target is sm_100a, sm_101a, or sm_103a
@@ -44,7 +42,7 @@ void producer_loop() {         // [tma_async_copy]
     pipe = (pipe + 1) % STAGES;
   }
   // narrow/strided scale stream may instead use cp.async + cpasync_barrier_arrive
-  // (sibling sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp) [cp_async_pipelining]
+  // (mixed TMA/cp.async variant) [cp_async_pipelining]
 }
 
 // ---------------- MMA WARP ---------------------------------------------------------
@@ -59,7 +57,7 @@ void mma_loop() {
     accumulator_pipeline.producer_acquire(acc_pipe);   // TMEM buffer empty
 
     // move scale factors smem -> TMEM with UTCCP before the MMAs
-    utccp_copy(tSFA, sSFA[st]);              // SM100_UTCCP_4x32dp128bit
+    utccp_copy(tSFA, sSFA[st]);              // UTCCP 4x32dp128bit
     utccp_copy(tSFB, sSFB[st]);
 
     tcgen05_mma_begin(acc[acc_pipe], sA_desc[st], sB_desc[st], tSFB, scale_d = ZERO);

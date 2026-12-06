@@ -6,7 +6,7 @@
 - Bottleneck type: compute throughput (Blackwell GEMM mixing TMA and cp.async producer paths)
 
 ## Principle
-This Blackwell mainloop splits the two operand streams across two different asynchronous copy engines: A rides the TMA pipeline while B is moved with cp.async (`sm100_mma_mixed_tma_cpasync_warpspecialized.hpp`, `MainloopPipelineTMA = PipelineTmaUmmaAsync<Stages, ...>` for A, `MainloopPipelineCpAsync = PipelineUmmaConsumerAsync<Stages, ...>` for B). The two producer paths are deliberately asymmetric: `load_tma` has the elected lane issue the bulk A load against the TMA mbarrier (`producer_acquire` -> `tma_barrier` -> `copy(observed_tma_load_a_.with(bar, mcast_a), ...)`), while `load_cpasync` has the producer warps issue `copy_if` (cp.async, 16B per thread, with N/K-bound predicates) into B's smem stages and commits each stage with `producer_commit_local(pipe, cutlass::arch::cpasync_barrier_arrive)`  - an mbarrier armed to count cp.async completions. This is the right tool split when the secondary operand is small, strided, or only partially covered (e.g. a K-tail with residue, where TMA alignment fails): cp.async handles the ragged tail with per-thread predicates while TMA keeps the bulk stream efficient. The MMA warp must then wait on BOTH barriers per stage before issuing tcgen05: `mainloop_pipeline_tma.consumer_wait` (leader CTA only) and `mainloop_pipeline_cpasync.consumer_wait` gate `read_stage_tma` and `read_stage_cpasync` respectively, and the UMMA reads A from the TMA smem descriptor and B from the cp.async smem descriptor in the same `cute::gemm(tiled_mma, tCrA(_,_,kb,st_tma), tCrB(_,_,kb,st_cpasync), accumulators)`. Accumulators remain TMEM-resident and double-buffered through `AccumulatorPipelineStageCount` (`accumulator_pipeline.producer_acquire`), so `tmem_allocation_tuning` applies unchanged; in 2-SM mode a `mma_trampoline_barrier` (cluster barrier with phase flip per stage) coordinates the peer CTA between the two waits.
+This Blackwell mainloop splits the two operand streams across two different asynchronous copy engines: A rides the TMA pipeline while B is moved with cp.async. The two producer paths are deliberately asymmetric: the elected lane issues the bulk A load against the TMA mbarrier, while the producer warps issue cp.async (16 bytes per thread, with N/K-bound predicates) into B's smem stages and arm a second mbarrier to count cp.async completions. This is the right tool split when the secondary operand is small, strided, or only partially covered (e.g. a K-tail with residue, where TMA alignment fails): cp.async handles the ragged tail with per-thread predicates while TMA keeps the bulk stream efficient. The MMA warp must then wait on both barriers per stage before issuing tcgen05: the TMA consumer wait gates the A descriptor and the cp.async consumer wait gates the B descriptor, and the MMA reads A from the TMA smem descriptor and B from the cp.async smem descriptor in one instruction. Accumulators remain TMEM-resident and double-buffered through an accumulator pipeline, so `tmem_allocation_tuning` applies unchanged; in 2-SM mode a cluster barrier with a per-stage phase flip coordinates the peer CTA between the two waits.
 
 ## Applicable Scenarios
 - the target is sm_100a, sm_101a, or sm_103a
@@ -21,8 +21,8 @@ This Blackwell mainloop splits the two operand streams across two different asyn
 
 __shared__ alignas(128) half sA[STAGES][BLK_M][BLK_K];   // TMA-written
 __shared__ alignas(128) half sB[STAGES][BLK_N][BLK_K];   // cp.async-written
-mbarrier tma_bar[STAGES];      // PipelineTmaUmmaAsync: A stages
-mbarrier cp_bar[STAGES];       // PipelineUmmaConsumerAsync: B stages
+mbarrier tma_bar[STAGES];      // TMA pipeline: A stages
+mbarrier cp_bar[STAGES];       // cp.async pipeline: B stages
 
 // ---------------- PRODUCER: two engines, one pipeline rhythm ---------------------
 void producer_tma_a() {        // [tma_async_copy]

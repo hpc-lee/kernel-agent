@@ -8,8 +8,6 @@
 ## Principle
 Occupancy is jointly limited by registers and shared memory. launch_bounds/maxrregcount set the per-thread register budget, shared-memory optimization reduces per-block shared memory, and register-pressure reduction keeps the hot loop within the new budget. Tune the three together against the NCU occupancy limiter instead of optimizing one resource in isolation.
 
-CUTLASS passes the device limits through `include/cutlass/kernel_hardware_info.h` (`KernelHardwareInfo`) and trades tile size against residency in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 - the NCU occupancy limiter is registers or shared memory
 - achieved occupancy is close to theoretical but below the latency-hiding threshold

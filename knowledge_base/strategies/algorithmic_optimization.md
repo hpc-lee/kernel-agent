@@ -13,7 +13,7 @@ Two directions are possible:
 - **Raise arithmetic intensity** so the kernel moves toward the compute roof: increase reuse (larger tiles, register blocking), recompute instead of storing intermediates, or replace the algorithm (Winograd for convolution, FFT for large-filter convolution, Strassen for large GEMM).
 - **Lower work or bytes** so the kernel moves toward the memory roof: exploit symmetry and sparsity, use a lookup table instead of repeated evaluation, reduce precision, or fuse producer-consumer kernels so an intermediate never reaches DRAM.
 
-The transformation must change the asymptotic or dominant-term cost, not merely the instruction schedule. CUTLASS's implicit-GEMM convolution (`include/cutlass/conv/kernel/default_conv2d_fprop.h`) is an algorithmic reformulation that turns convolution into GEMM; its epilogue visitor (`include/cutlass/epilogue/threadblock/epilogue_with_visitor.h`, `examples/35_gemm_softmax/`) removes a separate softmax pass by fusing it into the epilogue. Winograd and FFT convolution reduce the multiply count per output and are provided by cuDNN/cuFFT rather than the CUTLASS core.
+The transformation must change the asymptotic or dominant-term cost, not merely the instruction schedule. An implicit-GEMM convolution is an algorithmic reformulation that turns convolution into GEMM; fusing the softmax epilogue into the same kernel removes a separate pass. Winograd and FFT convolution reduce the multiply count per output.
 
 ## Applicable Scenarios
 

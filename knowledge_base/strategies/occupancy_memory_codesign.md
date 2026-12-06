@@ -19,8 +19,6 @@ Core idea: do not simply chase the highest occupancy; find the best balance betw
 per-thread memory efficiency. Some kernels already hide latency well at 50% occupancy; pushing
 occupancy further can hurt because too few registers per thread cause more instruction replays.
 
-Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.
-
 ## Applicable Scenarios
 
 - Memory-latency-bound (NCU: high Memory Latency, high Stall Long Scoreboard)
@@ -145,3 +143,4 @@ void launch_with_target_occupancy(void* kernel, float* data, int N,
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - CUDA Runtime API: `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
 - Nsight Compute: `sm__warps_active`, `sm__warps_launched` and other metrics
+- Source anchor: CUDA C++ Programming Guide §10.38 "Launch Bounds". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/threadblock/mma_multistage.h`.

@@ -21,8 +21,6 @@ CG provides several thread-group abstractions:
 require global synchronization (e.g., multi-grid iterations, domain-decomposition solvers) complete
 within a single kernel, avoiding the overhead of multiple kernel launches.
 
-Source anchor: CUDA C++ Programming Guide §11 "Cooperative Groups".
-
 ## Applicable Scenarios
 
 - Algorithms that need grid-level global synchronization (iterative solvers, CG/GMRES and other linear
@@ -110,3 +108,4 @@ void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters)
 - CUDA C++ Programming Guide §11.7 "Grid Synchronization"
 - CUDA C++ Programming Guide §10.6 "Synchronization Functions"
 - `cooperative_groups.h` API documentation
+- Source anchor: CUDA C++ Programming Guide §11 "Cooperative Groups".

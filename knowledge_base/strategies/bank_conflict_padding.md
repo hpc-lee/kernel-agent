@@ -18,8 +18,6 @@ of a 2D array (`[rows][cols+1]`), which shifts the starting address of each row 
 
 On 32-bank architectures, conflicts are worst when the access stride is a multiple of 32; padding breaks this alignment.
 
-Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/layout/matrix.h`.
-
 ## Applicable Scenarios
 
 - 2D arrays in shared memory are accessed by column (thread tid corresponds to the column index), producing stride-32 aligned accesses
@@ -107,3 +105,4 @@ __global__ void transpose_padded(float* out, const float* in, int N) {
 - CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (Shared Memory) (bank layout and conflict mechanism)
 - NVIDIA Developer Blog: "Using Shared Memory in CUDA C/C++"
 - CUDA C++ Best Practices Guide §10.2.3.1 "Shared Memory and Memory Banks"
+- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/layout/matrix.h`.

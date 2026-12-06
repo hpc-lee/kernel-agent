@@ -6,7 +6,7 @@
 - Bottleneck type: compute throughput (Hopper GEMM without warp specialization; TMA producer and wgmma consumer share warps)
 
 ## Principle
-This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 threads (`ThreadCount = size(TiledMma)`, i.e. 4 warps for the standard 128x128x64 GMMA atom) is registered in the pipeline as `ThreadCategory::ProducerConsumer`, so the same warps issue TMA loads and then run the MMAs. The TMA loads are still issued by exactly one lane (`warp_idx == 0 && lane_predicate`, `elect_one_sync`) against per-stage mbarriers of `PipelineTmaAsync<Stages>`, but no dedicated producer warps exist; the other lanes wait at the barrier with the MMA work. The pipeline is split into two counters: `K_PIPE_MAX = Stages` bounds the TMA buffers while `K_PIPE_MMAS = PipelineAsyncMmaStages` bounds the number of GMMA batches kept in flight, with `K_PIPE_TMAS = K_PIPE_MAX - K_PIPE_MMAS` buffers always reserved for in-flight TMA loads (`sm90_mma_tma_gmma_ss.hpp` lines 309-318). The prologue fills the pipeline with `min(K_PIPE_MAX, k_tile_count)` TMA loads, then the warpgroup consumes stages in lockstep: `consumer_wait` on the phase-tracking mbarrier, `warpgroup_arrive` + `cute::gemm` (wgmma) + `warpgroup_commit_batch` per stage, then `warpgroup_wait<K_PIPE_MMAS>` before releasing the buffer. This trades the warp-specialization overlap for simplicity and occupancy: the 128-thread block footprint leaves room for more CTAs per SM, which itself hides latency across blocks instead of across producer/consumer warps.
+This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 threads (4 warps for the standard 128x128x64 GMMA atom) is registered in the pipeline as both producer and consumer, so the same warps issue TMA loads and then run the MMAs. The TMA loads are still issued by exactly one elected lane against per-stage mbarriers, but no dedicated producer warps exist; the other lanes wait at the barrier with the MMA work. The pipeline is split into two counters: `K_PIPE_MAX = Stages` bounds the TMA buffers while `K_PIPE_MMAS` bounds the number of GMMA batches kept in flight, with `K_PIPE_TMAS = K_PIPE_MAX - K_PIPE_MMAS` buffers always reserved for in-flight TMA loads. The prologue fills the pipeline with `min(K_PIPE_MAX, k_tile_count)` TMA loads, then the warpgroup consumes stages in lockstep: consumer wait on the phase-tracking mbarrier, warpgroup arrive + wgmma + commit per stage, then wait for the in-flight MMA count before releasing the buffer. This trades the warp-specialization overlap for simplicity and occupancy: the 128-thread block footprint leaves room for more CTAs per SM, which itself hides latency across blocks instead of across producer/consumer warps.
 
 ## Applicable Scenarios
 - the target is sm_90a and warp specialization is not desired
@@ -17,7 +17,7 @@ This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 thre
 ## Code Example
 ```cuda
 // sm_90a GEMM without warp specialization: 1 warpgroup (128 threads) is
-// producer AND consumer. 128x128x64 tile, Stages = 4, PipelineAsyncMmaStages = 3
+// producer AND consumer. 128x128x64 tile, Stages = 4, MMA batches in flight = 3
 #define STAGES 4
 #define MMA_STAGES 3          // K_PIPE_MMAS: 3 GMMA batches in flight
                               // K_PIPE_TMAS = STAGES - MMA_STAGES = 1

@@ -28,8 +28,6 @@ bottleneck of CUDA kernels. Optimizing the data structure can greatly improve me
 What these optimizations have in common: they change how data is laid out or represented in memory so
 that the hardware memory system (coalescing, caches, bandwidth) is used more effectively.
 
-Source anchor: CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
-
 ## Applicable Scenarios
 
 - The kernel is memory-bandwidth-bound (NCU shows high DRAM utilization and low Compute utilization)
@@ -61,8 +59,8 @@ Source anchor: CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces". CUTL
    - Most rows have a similar nonzero count → ELLPACK
    - Very different row lengths → CSR (with warp-level row splitting) or CSR5/HYB
    - Extremely sparse and irregular → COO (assign threads per nonzero element)
-   - Use the cuSPARSE library, which contains optimized implementations of many formats and
-     format-conversion APIs
+   - Use a tuned kernel or a sparse library for the chosen format, including the
+     format-conversion cost
 
 4. **Bit packing**:
    - bool arrays → `uint32_t` bitmasks (32 bools per word)
@@ -76,7 +74,7 @@ Source anchor: CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces". CUTL
    - Use `__restrict__`-marked global memory arrays for large LUTs, relying on the L2 cache
    - Interpolation: nearest neighbor, linear, quadratic (trade-off between precision and cost)
 
-6. **Bucketing**: rearrange the data with `thrust::sort_by_key` or a custom bucketing kernel so that
+6. **Bucketing**: rearrange the data with a key-value radix sort or a custom bucketing kernel so that
    similar data is stored contiguously.
 
 ## Code Example
@@ -150,3 +148,4 @@ __device__ float sin_lookup(float x) {
 - CUDA C++ Programming Guide §6.2.4 "Shared Memory" (shared memory bank conflicts and data layout)
 - cuSPARSE Documentation (sparse matrix formats: CSR, CSC, COO, ELL, HYB, etc.)
 - Thrust Documentation (`sort_by_key`, `copy_if`, and other bucketing/rearrangement primitives)
+- Source anchor: CUDA C++ Best Practices Guide §10.2 "Device Memory Spaces". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.

@@ -21,8 +21,6 @@ If the access pattern is not contiguous (strided access, random indexing, AoS la
 Optimizing coalescing means making the warp's accesses fall within the same contiguous, aligned
 address range so that each memory transaction's bytes are maximally utilized.
 
-Source anchor: CUDA C++ Best Practices Guide §10.2.1 "Coalesced Access to Global Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.
-
 ## Applicable Scenarios
 
 - NCU shows high DRAM utilization but low effective bandwidth (low sector utilization)
@@ -134,3 +132,4 @@ __global__ void strided_via_smem(float* out, const float* in,
 - CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses"
 - NVIDIA Developer Blog: "How to Access Global Memory Efficiently in CUDA C/C++ Kernels"
 - NCU Metrics: `l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum`, `dram__bytes_read.sum`
+- Source anchor: CUDA C++ Best Practices Guide §10.2.1 "Coalesced Access to Global Memory". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/transform/threadblock/predicated_tile_iterator.h`.

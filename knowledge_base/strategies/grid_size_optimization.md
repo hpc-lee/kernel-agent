@@ -16,8 +16,6 @@ A good grid configuration should satisfy:
 
 CUDA provides occupancy calculator APIs (e.g. `cudaOccupancyMaxPotentialBlockSize`) to compute the optimal configuration automatically.
 
-Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/device/gemm.h`.
-
 ## Applicable Scenarios
 
 - Grid/block sizes were chosen arbitrarily and not tuned for the specific kernel
@@ -104,3 +102,4 @@ void launch_my_kernel(float* data, int N) {
 - CUDA C++ Programming Guide §20.2 "Features and Technical Specifications"
 - CUDA C++ Best Practices Guide §11.1 "Occupancy"
 - CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSize`, `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
+- Source anchor: CUDA C++ Programming Guide §5.2 "Thread Hierarchy". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/device/gemm.h`.

@@ -8,8 +8,6 @@
 ## Principle
 Cache blocking creates a tile that fits L1/L2; prefetching issues the next tile's loads while the current tile computes; double buffering holds two tile buffers so the load of tile k+1 overlaps the math of tile k. Size the three together: the tile must fit the target cache level, the prefetch distance must cover memory latency, and the double buffer must not drop occupancy.
 
-CUTLASS realizes the stack in `include/cutlass/gemm/threadblock/mma_multistage.h` (shared-memory operand tiles) and `include/cutlass/transform/threadblock/predicated_tile_iterator.h` (tile iteration and prefetch distance).
-
 ## Applicable Scenarios
 - stencil or GEMM-like loops whose reuse exceeds the L1 working set
 - `long_scoreboard` stalls dominate while DRAM throughput stays below peak

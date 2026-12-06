@@ -19,13 +19,11 @@ Common layout-access mismatches:
 - **Tensor formats**: NCHW vs NHWC in deep learning; the HWIO layout of convolution kernels suits
   different operators differently
 - **Transposed weights**: in matrix multiplication, choose a transposed or non-transposed layout based
-  on the access direction of A/B (e.g., the `N`/`T`/`C` options of cuBLAS)
+  on the access direction of A/B (e.g., whether the GEMM API expects row-major or column-major operands)
 
 Data layout transformation rearranges the storage order of the data before (or during) kernel
 execution so that the access pattern on the hot path matches the storage layout, achieving the best
 coalescing efficiency and bandwidth utilization.
-
-Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
 
 ## Applicable Scenarios
 
@@ -53,7 +51,7 @@ Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLAS
 5. **Tensor format selection**:
    - NCHW: channels contiguous, suitable for channel-wise operations
    - NHWC: pixels/spatial dimensions contiguous, well suited for convolution inputs — it is the default
-     in TensorFlow (cuDNN, by contrast, defaults to NCHW)
+     in one framework's default (other frameworks may default to NCHW)
    - Choose the format that matches the access pattern of the dominant operators
 6. **Hybrid layout**: for very large structs, keep hot fields in SoA form and cold fields in AoS form
 7. **Evaluate the conversion cost**: layout conversion itself needs extra memory and compute; make sure
@@ -133,7 +131,7 @@ void convert_nchw_to_nhwc(float* out, const float* in,
   dimension that corresponds to the innermost loop and place it in the most contiguous storage position
 - **Packed vs padded**: alignment padding affects the stride and therefore coalescing efficiency;
   consider alignment requirements when designing the layout
-- **Format evolution**: deep learning frameworks (PyTorch, TensorFlow) commonly expose options such as
+- **Format evolution**: deep learning frameworks commonly expose options such as
   `channels_last` to switch layouts; use them directly
 
 ## Runtime Pitfalls
@@ -152,3 +150,4 @@ void convert_nchw_to_nhwc(float* out, const float* in,
 - "Programming Massively Parallel Processors" §5.4 "Memory Coalescing"
 - cuDNN Developer Guide: Tensor Formats and Performance
 - PyTorch Documentation: `torch.channels_last` memory format
+- Source anchor: CUDA C++ Best Practices Guide §10 "Memory Optimizations". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.

@@ -8,7 +8,7 @@
 ## Principle
 `shared_memory_tiling` is the base layer: it cuts global traffic by loading each reusable tile into shared memory once, and its Implementation Notes explicitly hand off to the other two members ("Double buffering / multi-stage pipelining: overlap load and compute (see cp_async_pipelining / double_buffering) to further hide latency"). `double_buffering` then duplicates the shared tile into two ping-pong buffers so the next tile's load overlaps the current tile's compute; its handoff is the alternating `buf = 1 - buf` with a mandatory `__syncthreads()` on both sides of the compute phase. `cp_async_pipelining` is the sm_80 upgrade that removes the software copy from the critical path: the buffer swap becomes a stage index modulo STAGES, the `__syncthreads()`-guarded load becomes `cp.async` + `commit_group`, and the "is the current tile ready" check becomes `wait_group STAGES-1`. The tile sizes must match across all three members — the shared tile dimensions (TILE_M x TILE_K, TILE_K x TILE_N) define the smem buffer per stage, so adding stages consumes smem linearly (one full tile copy per stage) and the stage count is bounded by the 48KB/164KB shared memory budget, exactly the occupancy trade-off both double_buffering and cp_async_pipelining warn about.
 
-CUTLASS's reference is `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (`MainloopSm80CpAsync<Stages>`), whose stage buffers are exactly this tiled double buffer.
+The stage buffers are exactly a tiled double buffer: each stage holds one operand tile, and the wait distance (`Stages-2`) encodes how many stages are in flight.
 
 ## Applicable Scenarios
 - the target is sm_80+ with cp.async

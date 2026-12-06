@@ -25,8 +25,6 @@ Common implementation approaches:
 
 This overlap is most effective when the arithmetic intensity (FLOPs / Byte) is near the balance point.
 
-Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.
-
 ## Applicable Scenarios
 
 - Iterative tiled algorithms (GEMM, convolution, attention, stencil)
@@ -129,3 +127,4 @@ __global__ void __launch_bounds__(THREADS) overlap_transform(
 - CUDA C++ Programming Guide §10.28 "Asynchronous Data Copies using cuda::pipeline"
 - CUDA C++ Best Practices Guide §10.2.3.4 "Asynchronous Copy from Global Memory to Shared Memory"
 - PTX ISA: `cp.async`, `cp.async.commit_group`, `cp.async.wait_group` instructions
+- Source anchor: CUDA C++ Programming Guide §10.27 "Asynchronous Data Copies". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/gemm/collective/sm80_mma_multistage.hpp`.

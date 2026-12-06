@@ -23,8 +23,6 @@ computation order:
 - **Transpose optimization**: transpose through shared memory tiles to avoid non-sequential
   writes
 
-Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.
-
 ## Applicable Scenarios
 
 - NCU shows low memory bandwidth utilization (DRAM utilization far below peak)
@@ -153,3 +151,4 @@ for (int i = 0; i < M; i++)
 - CUDA C++ Best Practices Guide §10 "Memory Optimizations"
 - CUDA C++ Best Practices Guide §10.2.3.1 "Shared Memory and Memory Banks" (bank conflicts)
 - CUDA Samples: the `matrixTranspose` example
+- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/layout.hpp`.

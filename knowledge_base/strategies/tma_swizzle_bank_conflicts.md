@@ -23,8 +23,6 @@ Advantages of hardware swizzle:
   descriptor are automatically symmetric
 - **Combined with bulk copies**: loading and swizzle/permutation happen in one step
 
-Source anchor: CUDA C++ Programming Guide §10.29.3 "TMA Swizzle". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.
-
 ## Applicable Scenarios
 
 - Target architecture is sm_90+ (H100 / H800 / H200)
@@ -159,3 +157,4 @@ __global__ void tma_swizzle_load(const __grid_constant__ CUtensorMap map,
 - PTX ISA: `cp.async.bulk.tensor` / `cp.async.bulk` instructions
 - CUTLASS 3.x: `include/cute/arch/copy_sm90.hpp` (TMA wrappers)
 - CUTLASS documentation: "Hopper Architecture Tutorial"
+- Source anchor: CUDA C++ Programming Guide §10.29.3 "TMA Swizzle". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.

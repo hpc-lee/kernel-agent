@@ -27,8 +27,6 @@ Common examples:
 Replacing branches with special instructions not only reduces instruction count but also
 eliminates the possibility of intra-warp divergence — often the bigger win on GPUs.
 
-Source anchor: CUDA C++ Programming Guide intrinsic functions (`__popc`, `__brev`, `__clz`, `__ffs`).
-
 ## Applicable Scenarios
 
 - Code contains hand-implemented bit operations (counting bits, finding the highest/lowest
@@ -146,3 +144,4 @@ __device__ float flip_sign_bit(float x) {
   documented in the CUDA Math API)
 - CUDA C++ Best Practices Guide §13.1 "Branching and Divergence"
   (recommendations for eliminating branch divergence)
+- Source anchor: CUDA C++ Programming Guide intrinsic functions (`__popc`, `__brev`, `__clz`, `__ffs`).

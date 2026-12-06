@@ -12,8 +12,6 @@ Instruction-level parallelism (ILP) keeps multiple independent computation strea
 
 ILP and TLP (thread-level parallelism) are two complementary dimensions of latency hiding: TLP hides latency by switching warps, while ILP fills pipeline slots with independent instructions within a single warp. When occupancy is already at its limit but compute throughput is still not saturated, ILP is the primary optimization lever.
 
-Source anchor: CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/array.h`.
-
 ## Applicable Scenarios
 
 - Inner loops accumulate into a single variable (e.g. dot products, reductions), with each step depending on the previous result
@@ -86,3 +84,4 @@ __device__ __forceinline__ float dot_ilp4(const float* __restrict__ a,
 - CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions" (native instruction throughputs and strategies for maximizing instruction throughput, including unrolling and independent partial sums)
 - CUDA C++ Programming Guide §8.4 "Maximize Instruction Throughput"
 - CUDA C++ Best Practices Guide §11.3 "Thread and Block Heuristics" (TLP vs. ILP trade-off: with enough exposed ILP, latency can be covered even at low occupancy)
+- Source anchor: CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/array.h`.

@@ -8,7 +8,7 @@
 ## Principle
 `stream_ordered_allocation` is the enabling precondition for capture: `cudaMallocAsync` / `cudaFreeAsync` are stream-ordered and capturable, whereas legacy `cudaMalloc` is not (`cuda_graphs.md` Caveats), so every per-iteration temporary on the critical path must come from the stream-ordered pool before capture begins. `cuda_graphs` then captures the kernel sequence once with `cudaStreamBeginCapture` / `cudaStreamEndCapture`, instantiates it, and replays it with `cudaGraphLaunch`, amortizing the per-node CPU launch cost across many iterations. The handoff order is: allocate stream-ordered (capture-legal buffers), then capture and replay; allocations issued inside capture are recorded as graph nodes and satisfied from the pool at replay time. If the sequence still has many short kernel nodes, kernel fusion is a kernel-side prerequisite covered by `fused_operations`; it is not a launcher-side technique and therefore is not a member of this host-side recipe.
 
-CUTLASS's device launch entry is `include/cutlass/gemm/device/gemm.h` (`Gemm::run`); the host-side reduction in this recipe uses CUDA Runtime API graph and stream-ordered allocation calls rather than a CUTLASS component.
+The host-side work in this recipe is built from CUDA Runtime API graph and stream-ordered allocation calls; the compute stage stays a steady-state kernel launch.
 
 ## Applicable Scenarios
 - the timed region contains many small kernel launches
