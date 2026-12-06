@@ -64,6 +64,10 @@ class KernelAgent:
 
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
+        # Optional operator-family playbook, keyed by the task directory name.
+        self.operator_family = self.knowledge.family_for(
+            self.test_code_path.parent.name
+        )
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
         )
@@ -459,6 +463,7 @@ class KernelAgent:
                     exclude=frozenset(self.tried_on_version),
                     verification_warning=self._verification_warning(),
                     deadline=deadline,
+                    family=self.operator_family,
                 )
             except Exception as exc:
                 report = extract_error_report(exc)

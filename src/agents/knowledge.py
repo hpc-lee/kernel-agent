@@ -59,6 +59,17 @@ GENERATION_SECTIONS = (
     "Caveats",
     "Runtime Pitfalls",
 )
+# Operator-family recipes, injected whole into the technique prompt.
+PLAYBOOK_SECTIONS = (
+    "Overview",
+    "Priority Techniques",
+    "Discriminating Signals",
+    "Common Failure Modes",
+)
+PLAYBOOK_FAMILIES = ("scan", "conv", "norm", "pooling", "elementwise")
+# Longest block taken from a playbook; the whole file is ~30-40 lines.
+PLAYBOOK_MAX_LINES = 40
+PLAYBOOK_MAX_CHARS = 3200
 # Code examples are few-shot help for APIs an LLM is likely to hallucinate.
 # Common patterns (vectorization, tiling, unrolling, occupancy) are left out.
 _COMPLEX_CODE_TOKENS = (
@@ -149,6 +160,13 @@ class CombinationDoc:
     generation_excerpt: str
     target_arch: str = ""
     include_code_example: bool = True
+
+
+@dataclass(frozen=True)
+class PlaybookDoc:
+    family: str
+    techniques: tuple[str, ...]
+    text: str
 
 
 @dataclass(frozen=True)
@@ -330,6 +348,7 @@ class KnowledgeBase:
         self._constraints: dict[str, dict] = {}
         self._cheat_by_strategy: dict[str, list[str]] = {}
         self._pitfalls: list[dict] = []
+        self._playbooks: dict[str, PlaybookDoc] = {}
         self._stats: dict[str, int] = {}
         self._load()
 
@@ -349,6 +368,7 @@ class KnowledgeBase:
         self._load_combinations()
         self._load_cheating()
         self._load_pitfalls()
+        self._load_playbooks()
         self._validate_counts()
 
     def _load_bottlenecks(self):
@@ -536,6 +556,74 @@ class KnowledgeBase:
                         f"{pattern!r}: {exc}"
                     ) from exc
 
+    def _load_playbooks(self):
+        directory = self.root / "playbooks"
+        if not directory.exists():
+            raise KnowledgeError(f"playbooks directory not found: {directory}")
+        technique_names = {
+            technique.name
+            for bottleneck in self.bottlenecks.values()
+            for technique in bottleneck.techniques
+        }
+        playbooks: dict[str, PlaybookDoc] = {}
+        for path in sorted(directory.glob("*.md")):
+            family = path.stem
+            if family not in PLAYBOOK_FAMILIES:
+                raise KnowledgeError(
+                    f"playbook {path.name}: unknown family {family!r}; "
+                    f"expected one of {PLAYBOOK_FAMILIES}"
+                )
+            text = path.read_text(encoding="utf-8")
+            sections = _parse_sections(text)
+            if tuple(sections) != PLAYBOOK_SECTIONS:
+                raise KnowledgeError(
+                    f"{path.name}: expected sections {PLAYBOOK_SECTIONS}, "
+                    f"got {tuple(sections)}"
+                )
+            match = re.search(
+                r"Techniques:\s*(.+)", sections.get("Overview", "")
+            )
+            if not match:
+                raise KnowledgeError(
+                    f"{path.name}: Overview is missing a Techniques: line"
+                )
+            techniques = tuple(
+                item.strip().strip("`")
+                for item in match.group(1).split(",")
+                if item.strip()
+            )
+            if not 3 <= len(techniques) <= 5:
+                raise KnowledgeError(
+                    f"{path.name}: expected 3-5 priority techniques, "
+                    f"got {len(techniques)}"
+                )
+            unknown = [name for name in techniques if name not in technique_names]
+            if unknown:
+                raise KnowledgeError(
+                    f"{path.name}: unknown techniques {unknown}"
+                )
+            body = [
+                line
+                for line in text.splitlines()
+                if not line.startswith("# ")
+            ]
+            body_text = "\n".join(body).strip()
+            if len(body_text.splitlines()) > PLAYBOOK_MAX_LINES:
+                raise KnowledgeError(
+                    f"{path.name}: playbook exceeds {PLAYBOOK_MAX_LINES} lines"
+                )
+            if len(body_text) > PLAYBOOK_MAX_CHARS:
+                raise KnowledgeError(
+                    f"{path.name}: playbook exceeds {PLAYBOOK_MAX_CHARS} chars"
+                )
+            playbooks[family] = PlaybookDoc(
+                family=family, techniques=techniques, text=body_text
+            )
+        missing = [f for f in PLAYBOOK_FAMILIES if f not in playbooks]
+        if missing:
+            raise KnowledgeError(f"missing playbooks: {missing}")
+        self._playbooks = playbooks
+
     def _validate_counts(self):
         technique_names = {
             technique.name
@@ -619,6 +707,7 @@ class KnowledgeBase:
             "constraints": len(self._constraints),
             "cheat_mappings": len(self._cheat_by_strategy),
             "pitfalls": len(self._pitfalls),
+            "playbooks": len(self._playbooks),
         }
         expected = {
             "bottlenecks": 24,
@@ -631,6 +720,7 @@ class KnowledgeBase:
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
+            "playbooks": 5,
         }
         mismatches = [
             f"{key}: expected {want}, got {self._stats[key]}"
@@ -680,6 +770,58 @@ class KnowledgeBase:
 
     def combination_doc(self, name: str) -> Optional[CombinationDoc]:
         return self._combinations.get(name)
+
+    def playbook(self, family: str) -> Optional[PlaybookDoc]:
+        return self._playbooks.get((family or "").strip().lower())
+
+    @staticmethod
+    def family_for(operator_name: str) -> str:
+        """Map an operator directory name to a playbook family, or "".
+
+        Only the five families with a playbook are returned; GEMM and other
+        families intentionally fall through to the strategy menu alone.
+        """
+        name = (operator_name or "").lower()
+        if "conv" in name:
+            return "conv"
+        if "pool" in name:
+            return "pooling"
+        if any(token in name for token in ("cumsum", "cumprod", "scan")):
+            return "scan"
+        if any(token in name for token in ("matmul", "matrix", "gemm")):
+            return ""
+        if any(
+            token in name
+            for token in (
+                "norm",
+                "softmax",
+                "loss",
+                "batch",
+                "layer",
+                "sum_reduction",
+                "mean_reduction",
+                "max_reduction",
+                "min_reduction",
+                "argmax",
+                "argmin",
+            )
+        ):
+            return "norm"
+        if any(
+            token in name
+            for token in (
+                "sigmoid",
+                "relu",
+                "gelu",
+                "tanh",
+                "elu",
+                "selu",
+                "elementwise",
+                "activation",
+            )
+        ):
+            return "elementwise"
+        return ""
 
     def all_combinations(self) -> list[CombinationDoc]:
         return list(self._combinations.values())

@@ -577,6 +577,26 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(choice.kind, "single")
         self.assertIn("Implementation Notes", choice.generation_excerpt)
 
+    async def test_family_playbook_reaches_the_technique_prompt(self):
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: scan"]
+        )
+        await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+            family="scan",
+        )
+        self.assertIn("OPERATOR FAMILY PLAYBOOK", chat.prompts[0])
+        self.assertIn("Prefix scans", chat.prompts[0])
+
     async def test_empty_answer_falls_back_and_is_marked(self):
         chat = FakeChat([""])
         choice = await choose_technique(

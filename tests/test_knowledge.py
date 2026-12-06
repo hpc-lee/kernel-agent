@@ -27,8 +27,31 @@ class KnowledgeLoadTests(unittest.TestCase):
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
+            "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
+
+    def test_playbooks_are_loaded_with_known_techniques(self):
+        for family in ("scan", "conv", "norm", "pooling", "elementwise"):
+            doc = self.kb.playbook(family)
+            self.assertIsNotNone(doc)
+            self.assertTrue(3 <= len(doc.techniques) <= 5)
+            for technique in doc.techniques:
+                self.assertIsNotNone(self.kb.strategy_doc(technique))
+
+    def test_operator_family_mapping(self):
+        cases = {
+            "003_Batched_matrix_multiplication": "",
+            "021_Sigmoid": "elementwise",
+            "050_conv_standard_2D__square_input__square_kernel": "conv",
+            "089_cumsum": "scan",
+            "023_Softmax": "norm",
+            "041_Max_Pooling_1D": "pooling",
+            "094_MSELoss": "norm",
+            "088_MinGPTNewGelu": "elementwise",
+        }
+        for name, family in cases.items():
+            self.assertEqual(self.kb.family_for(name), family, name)
 
     def test_strategy_document_shape(self):
         doc = self.kb.strategy_doc("access_pattern_swizzling")

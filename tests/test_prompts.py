@@ -278,6 +278,36 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Use exactly these keys", prompt.text)
         self.assertNotIn("Cross-bottleneck strategies are valid", prompt.text)
 
+    def test_technique_injects_the_family_playbook(self):
+        base = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="scan",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+        )
+        playbook = self.kb.playbook("scan")
+        with_playbook = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="scan",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+            playbook=playbook.text,
+        )
+        self.assertIn("OPERATOR FAMILY PLAYBOOK", self.names(with_playbook))
+        self.assertNotIn("OPERATOR FAMILY PLAYBOOK", self.names(base))
+        self.assertIn("Prefix scans", with_playbook.text)
+        self.assertLess(
+            len(with_playbook.text) - len(base.text), 3000
+        )
+
     def test_technique_excludes_previous_strategy(self):
         prompt = build_technique_prompt(
             self.kb,

@@ -722,17 +722,20 @@ async def choose_technique(
     exclude=(),
     verification_warning: str = "",
     deadline: float | None = None,
+    family: str = "",
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted.
 
     ``exclude`` holds the entries already tried on the current code version:
     the code has not changed since, so re-running them repeats the experiment.
-    They are removed from the menu, not merely discouraged.
+    They are removed from the menu, not merely discouraged. ``family`` selects
+    an optional operator-family playbook for the prompt.
     """
     evidence = _with_verification_warning(
         measurement.evidence, verification_warning
     )
     info = kb.bottleneck(diagnosis.bottleneck)
+    playbook = kb.playbook(family)
     blocked = set(exclude)
     if previous_technique:
         blocked.add(previous_technique)
@@ -756,6 +759,7 @@ async def choose_technique(
         history=history,
         techniques=techniques,
         combinations=combinations,
+        playbook=playbook.text if playbook else "",
     )
 
     fallback = ""
