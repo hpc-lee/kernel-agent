@@ -438,6 +438,88 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(measure.await_count, 1)
         self.assertEqual(stop.await_args.kwargs["steps_since_commit"], 2)
 
+    async def test_declined_early_stop_is_not_re_asked_every_step(self):
+        """Unchanged code gets the same answer; re-ask only as the drought doubles.
+
+        Run l1-30step-1206-v4 asked 050 at steps 9, 10 and 11 with prompts that
+        differed only in the step counters.
+        """
+        await self._initialize()
+        self.agent.num_iterations = 9
+        stop = AsyncMock(return_value=False)
+        kernel = self.kb.bottlenecks_for_route(Route.KERNEL)
+        names = []
+        for b in kernel:
+            for t in self.kb.techniques_for(b.name):
+                if t.name not in names:
+                    names.append(t.name)
+        choose = AsyncMock(
+            side_effect=[TechniqueChoice(n, "single", "", "g") for n in names[:9]]
+        )
+        diagnoses = [
+            Diagnosis(
+                bottleneck=kernel[i % len(kernel)].name,
+                route=Route.KERNEL,
+                reason="r",
+                operator_type="gemm",
+                evidence="- e",
+                ncu_summary="NCU",
+            )
+            for i in range(9)
+        ]
+        validations = [validation(f"c{i}", 0.99) for i in range(9)]
+        with patch("src.agents.agent.config.EARLY_STOP_MIN_STEPS", 1), patch(
+            "src.agents.agent.config.EARLY_STOP_DROUGHT", 2
+        ):
+            patches = self._loop_patches(choose, validations, stop=stop)
+            with patches[0], patch(
+                "src.agents.selection.diagnose",
+                new=AsyncMock(side_effect=diagnoses),
+            ), patches[2], patches[3], patches[4], patches[5]:
+                await self.agent.run()
+        asked_at = [
+            call.kwargs["steps_since_commit"] for call in stop.await_args_list
+        ]
+        # droughts of 2, 4, 8 - not 2, 3, 4, 5, 6, 7, 8, 9
+        self.assertEqual(asked_at, [2, 4, 8])
+
+    async def test_commit_resets_the_early_stop_schedule(self):
+        await self._initialize()
+        self.agent.num_iterations = 4
+        stop = AsyncMock(return_value=False)
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice(n, "single", "", "g")
+                for n in (
+                    "algorithmic_changes",
+                    "stream_compaction",
+                    "fused_operations",
+                    "redundant_access_elimination",
+                )
+            ]
+        )
+        # e2e is compared against the incumbent (1.0, then 0.50): keep the
+        # non-commits clearly under the 1.02x gate (0.98 would be 1.0204x).
+        validations = [
+            validation("c1", 0.995),
+            validation("c2", 0.995),  # drought 2 -> asked
+            validation("c3", 0.50),   # commit -> asked, schedule reset
+            validation("c4", 0.499),  # drought 1 -> not asked
+        ]
+        with patch("src.agents.agent.config.EARLY_STOP_MIN_STEPS", 1), patch(
+            "src.agents.agent.config.EARLY_STOP_DROUGHT", 2
+        ):
+            patches = self._loop_patches(choose, validations, stop=stop)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+                await self.agent.run()
+        asked_at = [
+            call.kwargs["steps_since_commit"] for call in stop.await_args_list
+        ]
+        self.assertEqual(asked_at, [2, 0])
+        self.assertEqual(self.agent.version_count, 2)
+        # the commit cleared the doubled threshold back to the configured one
+        self.assertIsNone(self.agent.next_drought_ask)
+
     async def test_no_technique_stops(self):
         await self._initialize()
         self.agent.num_iterations = 2

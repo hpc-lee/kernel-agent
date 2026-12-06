@@ -90,6 +90,10 @@ class KernelAgent:
         self.tried_on_version: set[str] = set()
         self.diagnosed_on_version: dict[str, int] = {}
         self.lessons: list[str] = []
+        # Drought length at which the early-stop question is next asked;
+        # None means "the configured EARLY_STOP_DROUGHT" (no ask declined yet
+        # on this version).
+        self.next_drought_ask = None
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
 
@@ -643,9 +647,21 @@ class KernelAgent:
                 )
 
             drought = self.step_count - self.last_commit_step
-            if self.step_count >= config.EARLY_STOP_MIN_STEPS and (
-                committed or drought >= config.EARLY_STOP_DROUGHT
-            ):
+            if committed:
+                # A new version is a new question.
+                self.next_drought_ask = None
+            threshold = (
+                self.next_drought_ask
+                if self.next_drought_ask is not None
+                else config.EARLY_STOP_DROUGHT
+            )
+            ask = committed or drought >= threshold
+            if self.step_count >= config.EARLY_STOP_MIN_STEPS and ask:
+                if not committed:
+                    # The code and its profile are unchanged, so asking again
+                    # next step would repeat the same question. Re-ask only
+                    # once the drought has doubled (4, 8, 16, ...).
+                    self.next_drought_ask = drought * 2
                 probe = None if committed else measurement
                 if await self._check_early_stop(
                     current_code, current_e2e, measurement=probe
