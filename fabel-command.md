@@ -204,3 +204,123 @@
 对每一项给出：`接受 / 拒绝 / 需要澄清` + 理由 + 计划改动面 + 预计风险；
 若有更优方案，直接给出并说明与要求的差异。实现后追加：commit hash、测试数量、
 验收证据（文件路径或命令输出摘要）、与要求的偏差。
+
+---
+
+# 第 2 轮复核（Fable 审阅 deepseek 35 个提交后）
+
+- 复核对像：`833b47e..f71dc07`，259 个单测通过；源码 diff 约 1269 行（18 个文件），
+  知识库改动 158 个文件。
+- 运行证据（`round1-4ops`）：003 V1 1.7828 ms（6.73x vs seed，第 5 步早停）；
+  021 无提交（第 5 步早停，DRAM 饱和）；089 V1 0.9923 ms（6.89x，第 5 步早停）；
+  050 提交 6 个版本，最好 0.151552 ms（6.88x），第 8/9/10 步早停询问均被模型拒绝且理由合理。
+  四个算子的版本记录 `verified=true`，无 fallback 行、无 LLM 故障；`fixed-4ops` 为对照。
+- 知识库：代码围栏内 0 处 vendor 调用；playbook 5 个、组合文档 35 个、引用 45 处，
+  未引用文档为 0、组合成员缺失为 0；family 映射对 021/050/089/003 分别
+  elementwise/conv/scan/无，符合预期。
+
+以下为仍需修正的地方。
+
+### R2-1（P1）真空探针失败时 `verified` 不能记 true
+
+- 位置：`src/agents/agent.py::initialize`、`_probe_vacuous_verification`。
+- 现状：探针抛异常时只打 warning，`self.vacuous` 保持 False，V0 与所有提交都记
+  `verified=true`；但此时“校验是否有牙齿”是未知，不是 true。
+- 要求：把版本记录的 verified 改成三态（`true/false/unknown`），探针失败记 unknown；
+  或至少记 false 并在日志说明。`log_step` 的 e2e 行同理。
+- 验收：mock 探针抛异常 → `versions.jsonl` 的 V0 `verified` 为 `unknown`（或 false），
+  且 `UNVERIFIED.txt` 不写（那是真空而不是未知，文案要区分）。
+- 测试：新增 1 个。
+
+### R2-2（P1）无法解析的 LLM 回复仍是静默回退
+
+- 位置：`src/agents/selection.py::diagnose`（`match_name` 失败 → `names[0]`）、
+  `choose_technique`（`selected` 未知 → 确定性 fallback）；`src/agents/llm.py::parse_field`。
+- 现状：`fallback` 只在调用抛异常时设置；模型答了但字段缺失/名字对不上时，
+  `fallback` 仍为空，step 行没有 `fallback:` 标记。`parse_field` 要求行首就是
+  `FIELD:`，所以 `- SELECTED_BOTTLENECK: ...`、`**SELECTED_BOTTLENECK**: ...` 都会静默失败。
+- 要求：
+  1. 字段缺失或名字不匹配时同样设置 `fallback="unparsed answer"`，并在 `error_events`
+     记录原始回复片段（≤ 500 字符）。
+  2. `parse_field` 容忍行首的 `-`、`*`、`1.`、`**`、反引号和空格（只在解析层做，不改 prompt）。
+- 验收：用一个回复 “- SELECTED_BOTTLENECK: memory_bandwidth_saturated” 的假 chat，
+  诊断应选中该瓶颈且 `fallback` 为空；用完全缺字段的回复，step 行出现 fallback 标记。
+- 测试：新增 2 个。
+
+### R2-3（P2）方向阶段的 LLM 故障被标成编译错误
+
+- 位置：`src/agents/agent.py` 的 direction 异常分支。
+- 现状：`error_type=classify_error(exc)` 对 `NoResponseError` 返回
+  “COMPILATION ERROR (the candidate failed to compile)”；`repair_stop_text(exc)` 返回
+  “no valid candidate (the repair reply was empty)”，把诊断阶段说成修复阶段。
+  （两处已用 `NoResponseError` 实测确认。）
+- 要求：给方向阶段单独的错误类型与停止文案（例如 “LLM direction request failed”
+  与 “no direction chosen: the LLM answer was empty/unparsed”）；改 `repair_stop_text`
+  支持 phase="direction"，不要复用 repair 的措辞。
+- 验收：构造 NoResponseError，跑一步，`error_events.jsonl` 的 `error_type` 不再出现
+  COMPILATION ERROR，step 行提到的是“方向/诊断”而不是“repair”。
+- 测试：新增 1 个。
+
+### R2-4（P2）真空提交写了两条测量行
+
+- 位置：`src/agents/agent.py` 提交分支。
+- 现状：正常提交行（verified=false）之外，又写一条带 `e2e_ms` 的 WARNING 行；按测量行
+  统计会把一个提交算成两次。
+- 要求：把警告并入提交行的 message，或警告行的 `e2e_ms=None`。
+- 验收：mock 真空算子提交一次，`optimization_log.jsonl` 中该 step 只有一条带 e2e 的行。
+- 测试：新增 1 个。
+
+### R2-5（P2）`STEP_LLM_BUDGET_S` 的语义与初始化的超时
+
+- 位置：`src/config/config.py`、`src/agents/agent.py::run`、`initialize`。
+- 现状：config 注释说“一次优化步内所有 LLM 调用的墙钟预算”，但 agent 在步开始就起表，
+  NCU/编译时间也计入（agent 注释也这么说）；两处文档矛盾。`initialize()` 完全没有预算，
+  网关挂死时种子校验仍可能耗数小时。
+- 要求：二选一并写清：要么改名为 step 墙钟预算并在 config 注释里写明含 GPU 时间；
+  要么从第一次 LLM 调用才开始计时。另给 `initialize()` 一个上限（建议 2× step 预算），
+  超时按初始化失败处理并写明原因。
+- 验收：单测覆盖“GPU 先耗时、LLM 剩余时间变少”和“initialize 超时”两条路径。
+- 测试：新增 2 个。
+
+### R2-6（P2）知识库的 “Upstream reference” 约定
+
+- 位置：`knowledge_base/strategies/*.md`、`knowledge_base/combinations/*.md`（25 个文档）、
+  `src/agents/knowledge.py::_needs_code_example`。
+- 现状：`Code Example` 被换成 CUTLASS 链接，并写了 “The project's verified workers are
+  sm_86 (A40)”；`_needs_code_example` 靠字符串 “upstream reference” 决定不注入，但没有校验
+  保证这个约定，换一种写法就会把外链注入生成 prompt（模型无法访问，且属 vendor 材料）。
+- 要求：
+  1. 把“Code Example 要么是本地 ```cuda 块、要么以 `Upstream reference:` 开头”变成
+     `_load_strategies/_load_combinations` 的加载期校验，违反即 `KnowledgeError`。
+  2. 删除文档里的部署专属断言（“verified workers are sm_86 (A40)”），改成中性说法：
+     本部署目标为 sm_86；其它架构按 arch_compatible 过滤。
+  3. 检查注入区（Principle / Implementation Notes / Runtime Pitfalls）不含 http 链接。
+- 验收：加载期校验测试；对全部文档跑一次 `KnowledgeBase.load()`；grep 注入区无 http。
+- 测试：新增 2 个。
+
+### R2-7（P3）早停可能在提交后过快触发（需要数据再定）
+
+- 位置：`src/agents/agent.py` 的早停调度。
+- 现状：round1 中 3/4 算子在第 5 步早停；003 在提交 6.73x 版本后只过了 1–2 步就停止。
+  021/089 属饱和停止，合理；003 是否有后续空间无法判断。
+- 要求：先不改行为。统计 `fixed-4ops` 与 `round1-4ops` 里“提交后第几步停止、停止前
+  最后一次提交的增益”，写入 `deepseek-do.md`。若确认提交后 1 步内经常停止，再加
+  `EARLY_STOP_MIN_SINCE_COMMIT`（默认 2）并测试。
+- 验收：数据表 + 结论；有结论后再改代码。
+
+### R2-8（P3）H100 / H800 的来源一致性
+
+- 位置：`src/agents/prompts.py::render_strong_signatures`、`knowledge_base/strategies/*.md`。
+- 现状：强签名块改成 “historical company experiments on H100/sm_90a”
+  （提交 a5aad56 称“用户澄清”），但 10+ 篇策略文档仍提 H800；知识库同时有 h800/h100 两份
+  GPU 文档。历史统计到底来自哪台机器需要一致。
+- 要求：在 `docs/open_issues.md` 记下来源（H100 还是 H800、哪批实验），并把策略文档里的
+  说法统一；若无法确认，prompt 用中性表述（“historical company experiments on sm_90a”）。
+- 验收：grep 全文只剩一种说法或明确区分来源。
+
+### 已确认无需处理
+
+- `scripts/run_kernel_agent.sh` 已无错误注释，CONCURRENCY=4；device 追踪已整体撤销。
+- 二进制清理、提交后只剖析一次、`tried_on_version` 时机、`--overwrite` 保护、
+  playbook 加载与计数校验均已实现并有测试。
+- 驱动加固（poison 输出）仍等用户批准，保持只出方案。
