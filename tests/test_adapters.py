@@ -4,6 +4,7 @@ from pathlib import Path
 from src.agents.adapters import (
     Compiler,
     GpuRunner,
+    GpuRunResult,
     _error_message,
     load_gpu_info,
 )
@@ -35,6 +36,15 @@ class AdapterTests(unittest.TestCase):
 
     def test_fake_gpu_matches_protocol(self):
         self.assertIsInstance(FakeGpuRunner(), GpuRunner)
+
+    def test_gpu_run_result_keeps_tuple_unpacking_and_device(self):
+        result = GpuRunResult("out", "err", "2")
+        stdout, stderr = result
+        self.assertEqual((stdout, stderr), ("out", "err"))
+        self.assertEqual(result.device, "2")
+
+    def test_gpu_run_result_device_defaults_to_none(self):
+        self.assertIsNone(GpuRunResult("out", "err").device)
 
 
 if __name__ == "__main__":

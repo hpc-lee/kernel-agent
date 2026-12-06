@@ -52,6 +52,7 @@ def log_step(
     message: str,
     retry=None,
     retry_max=None,
+    device=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -64,6 +65,7 @@ def log_step(
             "technique": technique,
             "success": success,
             "e2e_ms": e2e_ms,
+            "device": device,
             "message": message,
         },
     )
@@ -160,6 +162,7 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
+    device=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -171,6 +174,7 @@ def log_version(
             "technique": technique,
             "success": True,
             "e2e_ms": e2e_ms,
+            "device": device,
             "message": message,
         },
     )
@@ -186,6 +190,7 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
+    device=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -199,6 +204,7 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
+        device=device,
     )
     return target
 

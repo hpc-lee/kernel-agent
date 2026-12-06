@@ -920,6 +920,9 @@ class KernelEvaluator:
         self.logger = logger
         self.last_shape_bench: dict = {}
         self.last_e2e_geomean: float = 0.0
+        # Card the GPU service used for the last e2e measurement (None when
+        # the service did not report one).
+        self.last_e2e_device: Optional[str] = None
         self._stress_driver = stress_available(
             test_code_path.read_text(encoding="utf-8", errors="replace")
         )
@@ -944,11 +947,13 @@ class KernelEvaluator:
             raise CompileError(str(e)) from e
 
         try:
-            stdout, stderr = await run_gpu_executable(
+            run_result = await run_gpu_executable(
                 Path(binary_path),
                 3600,
                 job_name=f"{filepath} (validate)",
             )
+            stdout, stderr = run_result
+            self.last_e2e_device = getattr(run_result, "device", None)
         except ExecutionError as e:
             # A numerics failure makes the driver exit non-zero, so the GPU
             # service reports it as an execution failure. Re-classify it from

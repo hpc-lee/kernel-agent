@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
@@ -23,11 +24,28 @@ from .errors import CompileError, ExecutionError, LintError
 __all__ = [
     "Compiler",
     "GpuRunner",
+    "GpuRunResult",
     "run_gpu_executable",
     "compile_cu",
     "lint_cu",
     "load_gpu_info",
 ]
+
+
+@dataclass
+class GpuRunResult:
+    """stdout/stderr plus the card the shared GPU service actually used.
+
+    Iterating yields ``(stdout, stderr)`` so existing call sites keep working.
+    """
+
+    stdout: str
+    stderr: str
+    device: Optional[str] = None
+
+    def __iter__(self):
+        yield self.stdout
+        yield self.stderr
 
 
 @runtime_checkable
@@ -45,7 +63,7 @@ class GpuRunner(Protocol):
         *,
         timeout: int,
         env: dict[str, str] | None = None,
-    ) -> tuple[str, str]: ...
+    ) -> tuple[str, str]: ...  # may also return GpuRunResult (iterable)
 
 
 def load_gpu_info(gpu_model: str, form_factor: str = "") -> str:
@@ -178,7 +196,7 @@ async def _run_gpu_binary(
     prefix_command: Optional[str] = None,
     env_vars: Optional[dict] = None,
     attempt: int = 0,
-) -> tuple[str, str]:
+) -> GpuRunResult:
     binary_size, binary_filename = _binary_info(binary_path)
     try:
         with open(binary_path, "rb") as f:
@@ -224,7 +242,11 @@ async def _run_gpu_binary(
             if not result.get("success", False):
                 message = result.get("message", result.get("detail", "Unknown error"))
                 raise ExecutionError(f"Execution failed for {job_name}: {message}")
-            return result.get("stdout", ""), result.get("stderr", "")
+            return GpuRunResult(
+                stdout=result.get("stdout", ""),
+                stderr=result.get("stderr", ""),
+                device=result.get("device"),
+            )
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
         error_msg = str(e).lower()
         transient = (
@@ -259,8 +281,12 @@ async def run_gpu_executable(
     job_name: str,
     prefix_command: Optional[str] = None,
     env_vars: Optional[dict] = None,
-) -> tuple[str, str]:
-    """Execute a binary on the shared GPU service; returns (stdout, stderr)."""
+) -> GpuRunResult:
+    """Execute a binary on the shared GPU service.
+
+    Returns stdout/stderr and the worker's CUDA_VISIBLE_DEVICES; the result
+    still unpacks as ``stdout, stderr`` for legacy call sites.
+    """
     return await _run_gpu_binary(
         Path(executable_path),
         config.GPU_SERVER_URL,

@@ -153,6 +153,7 @@ class KernelAgent:
             version=0,
             code=validation.code,
             e2e_ms=validation.e2e_ms,
+            device=validation.device,
             message="initialization succeeded (seed)",
         )
         self.version_count = 1
@@ -163,6 +164,7 @@ class KernelAgent:
             technique=None,
             success=True,
             e2e_ms=validation.e2e_ms,
+            device=validation.device,
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
@@ -628,6 +630,7 @@ class KernelAgent:
                     version=self.version_count,
                     code=validation.code,
                     e2e_ms=validation.e2e_ms,
+                    device=validation.device,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     message=(
@@ -648,6 +651,7 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
+                    device=validation.device,
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -694,6 +698,7 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=validation.e2e_ms,
+                    device=validation.device,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "
