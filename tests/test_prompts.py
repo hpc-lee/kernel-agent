@@ -147,6 +147,9 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("DRAM saturation", prompt.text)
         self.assertIn("99%", prompt.text)
         self.assertIn("historical company experiments on H100", prompt.text)
+        self.assertIn("weighing their two parts differently", prompt.text)
+        self.assertIn("transfers across GPUs", prompt.text)
+        self.assertIn("direction usually carries over", prompt.text)
         self.assertNotIn("H800", prompt.text)
         self.assertNotIn("[deterministic]", prompt.text)
         self.assertNotIn("four-low", prompt.text)
@@ -754,6 +757,8 @@ class PromptGoldenTests(unittest.TestCase):
         )
         self.assertIn("MEASURED-EXAMPLE SCOPE", prompt.text)
         self.assertIn("often a different GPU", prompt.text)
+        self.assertIn("the mechanism and direction usually do", prompt.text)
+        self.assertIn("do not discard a technique", prompt.text)
 
     def test_repair_with_pitfall(self):
         error = "error: expression must have a constant value"

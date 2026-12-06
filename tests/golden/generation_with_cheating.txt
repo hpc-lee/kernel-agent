@@ -22,7 +22,7 @@ PARAMETERIZE FOR THIS OPERATOR:
 Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
 
 MEASURED-EXAMPLE SCOPE:
-Speedup numbers quoted inside the technique document were measured on the hardware and run named there, often a different GPU. They show that the mechanism worked in that setting, not what this target will do. Use them for the mechanism and for correctness pitfalls; the harness measurement on this GPU decides.
+Speedup numbers quoted inside the technique document were measured on the hardware and run named there, often a different GPU. Their magnitude does not transfer; the mechanism and direction usually do. Use them to pick the mechanism and avoid correctness pitfalls, not to predict this target's speedup, and do not discard a technique only because its quoted number came from other hardware; the harness measurement on this GPU decides.
 
 NCU PROFILE:
 ```

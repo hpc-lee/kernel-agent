@@ -252,17 +252,22 @@ local 固定卡只作硬件噪声基线；不实现“每算子固定卡”（�
 - 不改 GPU 服务路由，不阻塞其他任务。
 等 `fixed-4ops` 结束后运行，数据写 `docs/evidence/timing_shared_gpu_<date>.jsonl`。
 
-### 4.3b 历史统计的跨卡适用性（用户补充 3，2026-12-06）
+### 4.3b 历史统计的跨卡适用性（用户补充 3/4，2026-12-06）
 
-用户明确：**公司所有历史统计信息都来自 H100 上的大量实验**。当前部署是 A40，因此：
+用户明确：**公司所有历史统计信息都来自 H100 上的大量实验**；同时（补充 4）**部分统计信息
+可以跨卡，不能因此不用，而要按“确定性强 / 可信度低”区别对待**。落地的分层：
 
-- 运行时不再把历史 recall / commit rate 当作本卡保证。`render_strong_signatures` 的来源从
-  “H800/sm_90a” 改为 “historical company experiments on H100/sm_90a”，规则标签从
-  `deterministic` 改为 `high-recall on H100`，并明确“re-verify on the current GPU”。
+- **机制层（强，跨卡）**：如“DRAM 已饱和的 kernel 再增加计算/ILP 收益有限”——这是
+  roofline 与存储层次的事实，与具体卡无关，prompt 明确要求把它当强先验使用。
+- **数值层（弱，H100 校准）**：具体阈值（82%/85%）、recall（99%）和策略文档里的加速比
+  来自 H100 分布；方向和机制通常可迁移，但数值不能当成当前 A40 的保证。prompt 要求只在
+  边界附近用本机实测比值复核，而不是整体弃用。
+- `render_strong_signatures` 来源改为 “historical company experiments on H100/sm_90a”，
+  标签从 `deterministic` 改为 `high-recall on H100`，并写明上述两部分的区别。
+- 生成 prompt 的 `MEASURED-EXAMPLE SCOPE`：加速比量级不迁移、机制与方向通常迁移；
+  用它选机制和避坑，不用它预测本机加速，也不因数字来自别的卡就放弃该技术。
 - 跨卡性能先验（synergy / position / reference）此前已移除；本轮新增的 5 篇 playbook 是
   定性配方，不含跨卡统计。
-- 生成 prompt 新增 `MEASURED-EXAMPLE SCOPE`：策略文档里的加速比只对其标注的硬件/运行成立，
-  是机制证据，不是当前 GPU 的预测；候选是否提交由本机 harness 测量决定。
 - **1.05x 门槛仍固定**，不随卡变化；历史 commit rate 不参与门槛判定。
 
 ### 4.4 P2-3 只读分析：容差漏洞成立，采样作弊可通过（证据如下）

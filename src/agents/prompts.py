@@ -246,16 +246,22 @@ def render_combination_menu(combinations, history=None) -> str:
 
 
 def render_strong_signatures(kb: KnowledgeBase) -> str:
-    """Compact historical high-recall NCU signatures, with their source."""
+    """Compact historical high-recall NCU signatures, with trust tiers."""
     rules = kb.bind_rules()
     if not rules:
         return ""
     lines = [
         "STRONG SIGNATURES (check before the category menu):",
-        "  source: historical company experiments on H100/sm_90a. The "
-        "recall below is from that distribution, not a guarantee on the "
-        "current GPU; re-verify the threshold on this target before "
-        "treating a signature as decisive.",
+        "  source: historical company experiments on H100/sm_90a. Use these "
+        "rules as priors, weighing their two parts differently:",
+        "  - The mechanism behind a rule follows from the memory hierarchy "
+        "and transfers across GPUs. For example, a kernel already saturating "
+        "DRAM cannot gain much from more compute, whatever the card; treat "
+        "the mechanism as strong.",
+        "  - The numeric threshold and recall were calibrated on H100. The "
+        "direction usually carries over, but near the boundary re-verify "
+        "against this target's own measured ratios before treating the "
+        "signature as decisive.",
     ]
     for rule in rules:
         recall_text = (rule.recall or "").strip()
@@ -1142,9 +1148,11 @@ def build_generation_prompt(
             "MEASURED-EXAMPLE SCOPE",
             "Speedup numbers quoted inside the technique document were "
             "measured on the hardware and run named there, often a different "
-            "GPU. They show that the mechanism worked in that setting, not "
-            "what this target will do. Use them for the mechanism and for "
-            "correctness pitfalls; the harness measurement on this GPU "
+            "GPU. Their magnitude does not transfer; the mechanism and "
+            "direction usually do. Use them to pick the mechanism and avoid "
+            "correctness pitfalls, not to predict this target's speedup, and "
+            "do not discard a technique only because its quoted number came "
+            "from other hardware; the harness measurement on this GPU "
             "decides.",
         ),
         _section(
