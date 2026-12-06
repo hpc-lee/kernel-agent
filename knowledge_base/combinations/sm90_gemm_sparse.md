@@ -23,7 +23,7 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
 - `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` — the sparse mainloop with its metadata and operand pipelines (line 73).
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp#L73
 
-This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecializedSparse<Stages, ClusterShape, KernelSchedule>`; 3 TMA streams A/E/B under one `PipelineTmaAsync<Stages>` barrier, `make_zip_tensor(tCrA, tErE)` sparse wgmma, `K_PIPE_MMAS` gating)

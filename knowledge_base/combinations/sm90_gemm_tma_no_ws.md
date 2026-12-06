@@ -23,7 +23,7 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
 - `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` — the single-warp-group TMA/wgmma mainloop (line 71).
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp#L71
 
-This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` (CollectiveMma for `MainloopSm90TmaGmma<Stages, ClusterShape, PipelineAsyncMmaStages>`; `ThreadCount = size(TiledMma)`, role `ProducerConsumer`, `K_PIPE_MAX/K_PIPE_MMAS/K_PIPE_TMAS`, prologue TMA count `min(K_PIPE_MAX, k_tile_count)`, `warpgroup_wait<K_PIPE_MMAS>`)

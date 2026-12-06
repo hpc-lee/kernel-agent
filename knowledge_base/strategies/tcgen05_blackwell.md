@@ -78,7 +78,7 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
 - `examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu` — an end-to-end Blackwell GEMM whose mainloop uses these instructions.
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu
 
-This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The current deployment targets sm_86, which does not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

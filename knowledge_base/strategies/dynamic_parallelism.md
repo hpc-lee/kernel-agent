@@ -63,7 +63,7 @@ Upstream reference: NVIDIA cuda-samples, commit `0ec046d5e99d7214cc8e9fbac2cc1e6
   https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu
 
 Dynamic parallelism is available from sm_35 (CDP1) and sm_90 (CDP2), so the
-sm_86 workers support CDP1; however, the previous example in this document
+the current deployment (sm_86) supports CDP1; however, the previous example in this document
 was a pseudocode fragment, not a verified program. The linked CUDA samples
 are the complete reference, and no local code example is kept.
 

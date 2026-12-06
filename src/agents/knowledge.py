@@ -312,6 +312,23 @@ def _generation_excerpt(
     return "\n\n".join(parts)
 
 
+def _validate_code_example(source: str, sections: dict[str, str]) -> None:
+    """Require the closed-cuda-block / upstream-reference convention.
+
+    Enforcing it at load time stops a half-migrated document from leaking an
+    unverifiable or unterminated example into the generation prompt.
+    """
+    raw = sections.get("Code Example") or ""
+    if raw.startswith("Upstream reference:"):
+        return
+    if raw.startswith("```cuda") and "\n```" in raw:
+        return
+    raise KnowledgeError(
+        f"{source}: Code Example must be a closed ```cuda block or start "
+        "with 'Upstream reference:'"
+    )
+
+
 def _needs_code_example(
     name: str, sections: dict[str, str], target_arch: str
 ) -> bool:
@@ -433,6 +450,7 @@ class KnowledgeBase:
                     f"{path.name}: expected sections {STRATEGY_SECTIONS}, "
                     f"got {tuple(sections)}"
                 )
+            _validate_code_example(path.name, sections)
             target_arch = _target_arch(sections.get("Overview", ""))
             name = path.stem
             include_code = _needs_code_example(name, sections, target_arch)
@@ -459,6 +477,7 @@ class KnowledgeBase:
                     f"{path.name}: expected sections {COMBINATION_SECTIONS}, "
                     f"got {tuple(sections)}"
                 )
+            _validate_code_example(path.name, sections)
             match = re.search(
                 r"Members \(in application order\):\s*(.+)", text, re.I
             )

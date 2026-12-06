@@ -25,7 +25,7 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
 - `examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu` — a complete Blackwell GEMM built from this kernel (schedule at line 138).
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu#L138
 
-This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The current deployment targets sm_86, which does not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ClusterShape, ArchTag>`; `PipelineTmaUmmaAsync`, `is_tmem` accumulators, `accumulator_pipeline.producer_acquire`, `UMMA::ScaleOut`, TMA 2SM atoms)

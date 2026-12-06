@@ -25,7 +25,7 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
 - `examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_regular.cu` — uses `KernelMixedTmaCpAsyncWarpSpecialized1SmSm100` (lines 173 and 508).
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_regular.cu#L173
 
-This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The current deployment targets sm_86, which does not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_mixed_tma_cpasync_warpspecialized.hpp` (`MainloopPipelineTMA = PipelineTmaUmmaAsync<Stages>`, `MainloopPipelineCpAsync = PipelineUmmaConsumerAsync<Stages>`, `load_tma`/`load_cpasync`, `producer_commit_local(..., cpasync_barrier_arrive)`, dual `consumer_wait` + `mma_trampoline_barrier` in `mma()`)

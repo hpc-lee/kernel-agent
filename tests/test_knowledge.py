@@ -7,9 +7,11 @@ from src.agents.knowledge import (
     COMBINATION_SECTIONS,
     STRATEGY_SECTIONS,
     KnowledgeBase,
+    KnowledgeError,
     Route,
     _needs_code_example,
     _parse_sections,
+    _validate_code_example,
     _VENDOR_CODE_TOKENS,
     arch_compatible,
 )
@@ -145,6 +147,27 @@ class KnowledgeLoadTests(unittest.TestCase):
                 )
                 for token in _VENDOR_CODE_TOKENS:
                     self.assertNotIn(token, code.lower(), f"{path.name}: {token}")
+
+    def test_code_example_convention_is_validated(self):
+        _validate_code_example(
+            "ok.md", {"Code Example": "```cuda\nint x;\n```"}
+        )
+        _validate_code_example(
+            "ref.md",
+            {"Code Example": "Upstream reference: NVIDIA CUTLASS ..."},
+        )
+        for sections in (
+            {"Code Example": "```cuda\nint x;\n"},  # unterminated
+            {"Code Example": "int x;"},  # bare code
+            {},  # missing
+        ):
+            with self.assertRaises(KnowledgeError):
+                _validate_code_example("bad.md", sections)
+
+    def test_generation_excerpts_have_no_http_links(self):
+        for docs in (self.kb._strategy_docs, self.kb._combinations):
+            for name, doc in docs.items():
+                self.assertNotIn("http", doc.generation_excerpt.lower(), name)
 
     def test_generation_excerpts_are_vendor_free(self):
         # Only References may name a vendor library; everything injected into
