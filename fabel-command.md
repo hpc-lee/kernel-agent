@@ -326,3 +326,13 @@
 - 二进制清理、提交后只剖析一次、`tried_on_version` 时机、`--overwrite` 保护、
   playbook 加载与计数校验均已实现并有测试。
 - 驱动加固（poison 输出）仍等用户批准，保持只出方案。
+
+### R2-9（待确认）同套加固没有覆盖多 shape 的 level1/
+
+- 现状：`level1-oneshape/` 100/100 个 driver 已有 `kb_poison` + 尖峰用例 + 哨兵检查
+  （kernel-cuda-init `50a1a72`），但 `level1/` 100 个 driver 中 0 个有 `kb_poison`。
+- 我实测（当前 one-shape 驱动）：四个种子全部通过；021 的“只写前一半”内核 0/4 失败；
+  037 的“抽样 1/16 再 ×16”内核 4/7 失败（尖峰用例抓到）。加固对已知作弊有效。
+- 要求：把同样的两处改动（poison 输出、reduction-like 算子加尖峰）应用到 `level1/`，
+  或明确写下“level1/ 不在本轮范围”的理由。改动仍在 kernel-cuda-init，需用户确认。
+- 验收：level1 100 个种子回归通过；两个作弊内核在 level1 上也被拒绝。
