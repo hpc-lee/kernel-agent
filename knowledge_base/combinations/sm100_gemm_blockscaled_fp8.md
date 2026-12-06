@@ -15,63 +15,17 @@ Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` bloc
 - the problem is large enough to amortize TMEM allocation and scale-factor loads
 
 ## Code Example
-```cuda
-// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
-// sm_100a block-scaled FP8 GEMM, 128x128x64 tile, Stages = 4, SFVecSize = 32
-// Four streams: A(fp8), B(fp8), SFA(u16), SFB(u16)  - per-stage, one mbarrier
-// Warp roles: Sched / MainloopLoad / MMA / EpilogueLoad / Epilogue
-// [tensor_core_precision_tuning] e4m3 inputs, fp32 accumulation
 
-__shared__ alignas(128) uint8_t sA[STAGES][BLK_M][BLK_K];   // fp8
-__shared__ alignas(128) uint8_t sB[STAGES][BLK_N][BLK_K];
-__shared__ alignas(128) uint16_t sSFA[STAGES][BLK_M*BLK_K/SF];   // scale A
-__shared__ alignas(128) uint16_t sSFB[STAGES][BLK_N*BLK_K/SF];   // scale B
-mbarrier bar[STAGES];
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// ---------------- PRODUCER (elected lane) ----------------------------------------
-void producer_loop() {         // [tma_async_copy]
-  int pipe = 0;
-  while (k_tiles--) {
-    producer_acquire(pipe);
-    mbarrier* bar = producer_get_barrier(pipe);
-    if (elect_one_sync()) {
-      tma_a.copy_async(sA[pipe],   gA   + k*BLK_K, bar, mcast_a);
-      tma_b.copy_async(sB[pipe],   gB   + k*BLK_K, bar, mcast_b);
-      tma_sfa.copy_async(sSFA[pipe], gSFA + k*SF_K, bar, mcast_sfa);
-      tma_sfb.copy_async(sSFB[pipe], gSFB + k*SF_K, bar, mcast_sfb);
-    }
-    pipe = (pipe + 1) % STAGES;
-  }
-  // narrow/strided scale stream may instead use cp.async + cpasync_barrier_arrive
-  // (mixed TMA/cp.async variant) [cp_async_pipelining]
-}
+- `include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp` — the block-scaled Blackwell mainloop (line 81).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp#L81
+- `include/cutlass/detail/sm100_blockscaled_layout.hpp` — the scale-factor layout used by the block-scaled MMA.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/detail/sm100_blockscaled_layout.hpp
+- `examples/72_blackwell_narrow_precision_gemm/72c_blackwell_mixed_mxfp8_bf16_gemm.cu` — a complete block-scaled MXFP8/BF16 GEMM (kernel schedule at line 139).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/72_blackwell_narrow_precision_gemm/72c_blackwell_mixed_mxfp8_bf16_gemm.cu#L139
 
-// ---------------- MMA WARP ---------------------------------------------------------
-void mma_loop() {
-  // TMEM layout: 2 accumulator buffers + SFA/SFB fragments      [tmem_allocation_tuning]
-  tmem_t acc[2]  = tmem_alloc(ACC_STAGES=2);
-  tmem_t tSFA, tSFB = tmem_alloc_scale(1);   // scale-factor TMEM fragments
-
-  for (int k = 0; k < K_TILES; ++k) {
-    int st = k % STAGES;
-    pipeline.consumer_wait(st);              // [async_pipeline_sync_reduction]
-    accumulator_pipeline.producer_acquire(acc_pipe);   // TMEM buffer empty
-
-    // move scale factors smem -> TMEM with UTCCP before the MMAs
-    utccp_copy(tSFA, sSFA[st]);              // UTCCP 4x32dp128bit
-    utccp_copy(tSFB, sSFB[st]);
-
-    tcgen05_mma_begin(acc[acc_pipe], sA_desc[st], sB_desc[st], tSFB, scale_d = ZERO);
-    for (int kb = 1; kb < BLK_K/MMA_K; ++kb) {       // [tcgen05_blackwell]
-      tcgen05_mma_begin(acc[acc_pipe], sA_desc[st], sB_desc[st], tSFB, kb, ONE);
-    }
-    tcgen05_mma_commit();                    // reads scale factors from TMEM
-    pipeline.consumer_release(st);
-    acc_pipe ^= 1;
-  }
-  tcgen05_mma_wait();
-}
-```
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecializedBlockScaled<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ...>`; four TMA streams A/B/SFA/SFB under one `PipelineTmaUmmaAsync<Stages>` barrier, `SmemLayoutSFA/SFB` with `PIPE = Stages`, `make_utccp_copy(SM100_UTCCP_4x32dp128bit_2cta/1cta)` smem->TMEM, TMEM `tCtSFA/tCtSFB` fragments, `UMMA::ScaleOut`, runtime `a_format_/b_format_`)

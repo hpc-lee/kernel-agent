@@ -57,66 +57,14 @@ This way the execution timelines of the two kernels overlap, reducing total exec
 
 ## Code Example
 
-```cuda
-// Primary kernel (producer): triggers the secondary launch after producing data
-__global__ void primary_kernel(float* output_data, int N) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-    // Stage 1: produce the data the secondary needs
-    if (idx < N) {
-        output_data[idx] = compute_data(idx);
-    }
-    // Ensure the data is visible globally
-    __threadfence();
+- `include/cutlass/arch/grid_dependency_control.h` — `launch_dependent_grids` (line 87) emits `griddepcontrol.launch_dependents`; `wait_on_dependent_grids` (line 97) emits `griddepcontrol.wait`.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/arch/grid_dependency_control.h#L87
+- `examples/63_hopper_gemm_with_weight_prefetch/collective/sm90_mma_tma_gmma_ss_warpspecialized_with_prefetch.hpp` — a real Hopper mainloop that uses both calls (lines 423, 449, and 600).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/63_hopper_gemm_with_weight_prefetch/collective/sm90_mma_tma_gmma_ss_warpspecialized_with_prefetch.hpp#L423
 
-    // After all blocks arrive here, trigger the secondary launch
-    // (every block must call this; the runtime collects the calls from all blocks)
-    cudaTriggerProgrammaticLaunchCompletion();
-
-    // Stage 2: continue other work (executes in parallel with the secondary)
-    if (idx < N) {
-        cleanup_work(output_data, idx);
-    }
-}
-
-// Secondary kernel (consumer): waits for the primary's data
-__global__ void secondary_kernel(float* input_data, float* result, int N) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-    // May first do initialization that does not depend on input_data
-    float local_val = 0.0f;
-    init_local_state(local_val, idx);
-
-    // Wait for the primary to finish producing the data
-    cudaGridDependencySynchronize();
-
-    // Now it is safe to access input_data
-    if (idx < N) {
-        result[idx] = process(input_data[idx], local_val);
-    }
-}
-
-// Host side: configure PDL with the extensible launch API
-void launch_pdl_pair(float* d_data, float* d_result, int N) {
-    // Launch the primary first
-    primary_kernel<<<(N+255)/256, 256>>>(d_data, N);
-
-    // Launch the secondary, configured for programmatic dependent launch
-    cudaLaunchAttribute attr;
-    attr.id = cudaLaunchAttributeProgrammaticStreamSerialization;
-    attr.val.programmaticStreamSerializationAllowed = 1;
-    // ... configure attributes ...
-
-    cudaLaunchConfig_t config = {};
-    config.gridDim = dim3((N+255)/256);
-    config.blockDim = dim3(256);
-    config.attrs = &attr;
-    config.numAttrs = 1;
-
-    void* args[] = {&d_data, &d_result, &N};
-    cudaLaunchKernelEx(&config, secondary_kernel, args);
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

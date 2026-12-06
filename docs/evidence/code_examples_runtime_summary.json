@@ -30,7 +30,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -46,7 +46,7 @@
       "target_arch": "sm_90",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -142,7 +142,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -158,7 +158,7 @@
       "target_arch": "sm_100a, sm_101a, sm_103a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -166,7 +166,7 @@
       "target_arch": "sm_100a, sm_101a, sm_103a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -174,7 +174,7 @@
       "target_arch": "sm_100a, sm_101a, sm_103a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -190,7 +190,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -198,7 +198,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -206,7 +206,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -214,7 +214,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -222,7 +222,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -230,7 +230,7 @@
       "target_arch": "sm_90a",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -270,7 +270,7 @@
       "target_arch": "sm_90",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "combination",
@@ -431,7 +431,7 @@
       "target_arch": "sm_90+ (Thread Block Clusters)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -512,7 +512,7 @@
       "target_arch": "sm_35+ (CDP1); sm_90+ (improved CDP2)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the partition body is a fragment (`...`) and CDP needs -rdc=true; the compile gate also matched the sm_90+ text that refers to CDP2"
+      "reason": "CDP1 is available on sm_86, but this document targets the improved CDP2 path (sm_90+) and now points at the CUDA samples reference; its previous example was a pseudocode fragment"
     },
     {
       "kind": "strategy",
@@ -752,7 +752,7 @@
       "target_arch": "sm_90+ (Hopper / H100 / H200 / B100 / B200)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -816,7 +816,7 @@
       "target_arch": "sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -897,7 +897,7 @@
       "target_arch": "sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -937,7 +937,7 @@
       "target_arch": "sm_90+ (Hopper / H100 / H200 / B100 / B200)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -953,7 +953,7 @@
       "target_arch": "sm_90+ (Hopper's Tensor Memory Accelerator)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -961,7 +961,7 @@
       "target_arch": "sm_90+ (Hopper / H100 Tensor Memory Accelerator)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -969,7 +969,7 @@
       "target_arch": "sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores + TMEM)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -1033,7 +1033,7 @@
       "target_arch": "sm_90+ (Hopper and Blackwell, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",
@@ -1049,7 +1049,7 @@
       "target_arch": "sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)",
       "compile_status": "arch_skipped",
       "runtime_status": "arch_skipped",
-      "reason": "the example targets sm_90+ and cannot run on the sm_86 A40 workers"
+      "reason": "the document points at an upstream sm_90+ implementation; the technique cannot run on the sm_86 A40 workers"
     },
     {
       "kind": "strategy",

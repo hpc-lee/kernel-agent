@@ -317,14 +317,20 @@ def _needs_code_example(
 ) -> bool:
     """Whether a Code Example is worth injecting for this document.
 
-    Hopper/Blackwell techniques (sm_90+) and code that uses an explicit
-    low-level API get the example; common patterns do not. Vendor calls are
+    Documents whose Code Example is an upstream reference are documentation
+    only and are never injected. Otherwise, code that uses an explicit
+    low-level API gets the example; common patterns do not. Vendor calls are
     excluded (the generation prompt bans those libraries), but vendor names
     in comments do not disqualify an otherwise native-CUDA example.
     """
     if name in _HIDE_CODE_EXAMPLES:
         return False
     raw = sections.get("Code Example") or ""
+    # sm_90+ techniques point at an upstream open-source implementation
+    # instead of carrying an unverified local copy. Keep that pointer in the
+    # document for humans, but never inject it into the generation prompt.
+    if "upstream reference" in raw.lower():
+        return False
     code = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
     code = re.sub(r"//[^\n]*", "", code).lower()
     if any(token in code for token in _VENDOR_CODE_TOKENS):

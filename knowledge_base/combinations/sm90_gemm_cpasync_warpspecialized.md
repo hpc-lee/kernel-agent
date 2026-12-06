@@ -15,52 +15,15 @@ This is the cp.async variant of the Hopper warp-specialized GEMM, used when TMA 
 - K is large enough to amortize pipeline fill
 
 ## Code Example
-```cuda
-// sm_90a cp.async warp-specialized GEMM. 128x128x64 tile, Stages = 3
-// Producer warps (wg 0): cp.async gmem -> smem, mbarrier commit
-// Consumer warps (wg 1): ldmatrix A -> regs, transpose B in smem, wgmma
 
-__shared__ float sA[STAGES][BLK_M][BLK_K];   // A in native layout, read via ldmatrix
-__shared__ float sB[STAGES][BLK_N][BLK_K];   // B transposed in-place for GMMA
-__shared__ float gmma_sB[STAGES][BLK_N][BLK_K];
-mbarrier bar[STAGES];    // data ready
-mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// ---------------- PRODUCER ----------------------------------------------------
-void producer_cpasync_loop() {
-  int pipe = 0;
-  for (int k = 0; k < K_TILES; ++k) {
-    mbarrier_wait(empty[pipe], phase(pipe));                // stage free
-    mbarrier_arrive_expect_tx(bar[pipe], 128, tx_bytes);   // 128 threads issue cp.async
-    cp_async_copy(sA[pipe], gA + k*BLK_K);                 // 16B per thread, predicated
-    cp_async_copy(sB[pipe], gB + k*BLK_K);                 // [cp_async_pipelining]
-    cp_async_commit_group();
-    // the completion of the cp.async groups supplies bar[pipe]'s tx bytes
-    pipe = (pipe + 1) % STAGES;
-  }
-}
+- `include/cutlass/gemm/kernel/sm90_gemm_warpspecialized.hpp` — the Hopper warp-specialized kernel that uses cp.async instead of TMA (line 59).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_warpspecialized.hpp#L59
+- `include/cutlass/gemm/collective/sm90_mma_multistage_gmma_ss_warpspecialized.hpp` — the multistage cp.async producer and wgmma consumer (line 71).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_mma_multistage_gmma_ss_warpspecialized.hpp#L71
 
-// ---------------- CONSUMER ----------------------------------------------------
-void consumer_wgmma_loop() {
-  float rA[K_BLOCKS][...];                 // A fragments in registers
-  float acc[M][N];
-  for (int k = 0; k < K_TILES; ++k) {
-    int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st));     // [async_pipeline_sync_reduction]
-
-    for (int kb = 0; kb < K_BLOCKS; ++kb) {
-      ldmatrix(rA[(kb+1) % K_BLOCKS], sA[st], (kb+1) % K_BLOCKS);  // prefetch A
-      transpose(sB[st] -> gmma_sB[st], kb);               // smem->smem transpose of B
-      warpgroup_arrive();
-      wgmma_mma_async(acc, reg_frag(rA[kb]), smem_desc(gmma_sB[st]), kb, scale);
-      warpgroup_commit_batch();
-    }
-    warpgroup_wait(2);                     // [wgmma_async] keep 2 batches in flight
-    mbarrier_arrive(empty[st]);            // release stage to producer
-    phase(st)++;
-  }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_multistage_gmma_rs_warpspecialized.hpp` (CollectiveMma for `MainloopSm90CpAsyncGmmaRmemAWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineAsync<Stages>`, `cpasync_barrier_arrive`, smem->rmem A copy atoms, in-smem B transpose, `warpgroup_wait<2>`)

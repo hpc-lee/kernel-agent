@@ -15,58 +15,17 @@
 - the cluster size matches the multicast mask
 
 ## Code Example
-```cuda
-// Cluster-wide TMA multicast loads with hardware swizzle (sm_90).
-// Members: thread_block_cluster (launch geometry),
-//          tma_async_copy (bulk tensor loads + mbarrier),
-//          tma_swizzle_bank_conflicts (bank-conflict-free smem layout).
 
-// Host: encode tensor maps with CU_TENSOR_MAP_SWIZZLE_128B (tma_swizzle_bank_conflicts)
-//   cudaTensorMapEncodeTiled(&tma_A, ..., boxDim={128,32}, SWIZZLE_128B, ...);
-//   cudaTensorMapEncodeTiled(&tma_B, ..., boxDim={128,32}, SWIZZLE_128B, ...);
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-__global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast( // thread_block_cluster
-    const CUtensorMap tma_A, const CUtensorMap tma_B,
-    float* C, int M, int N, int K) {
+- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_MULTICAST_2D` (line 655) takes the multicast mask; `SM90_TMA_LOAD_2D` (line 103) is the non-multicast form.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L655
+- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) encode the swizzle.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — a `Shape<_4,_2,_1>` cluster (line 111) exercises multicast within the cluster.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
 
-    __shared__ float sA[STAGES][128][32];   // swizzled by TMA: conflict-free
-    __shared__ float sB[STAGES][32][128];   // swizzled by TMA: conflict-free
-    __shared__ mbarrier_t bar[STAGES];
-
-    int warp_id = threadIdx.x / 32;
-    bool is_producer = (warp_id < PRODUCER_WARPS);   // warp_specialized producer
-
-    if (is_producer && threadIdx.x % 32 == 0) {
-        // Cluster rank = x + 2*y for a 2x2 cluster. A is shared by the two
-        // blocks in the same cluster row (same y); B by the two blocks in the
-        // same cluster column (same x). The mask must name those ranks only.
-        const int bx = blockIdx.x & 1;
-        const int by = blockIdx.y & 1;
-        uint16_t mcast_mask_A = (uint16_t)((1u << (2 * by)) |
-                                           (1u << (2 * by + 1)));
-        uint16_t mcast_mask_B = (uint16_t)((1u << bx) | (1u << (bx + 2)));
-
-        for (int s = 0; s < STAGES; s++) mbarrier_init(&bar[s], 1);
-
-        // One elected thread per block issues the bulk tensor copies (tma_async_copy);
-        // the hardware writes each block's smem in the swizzled layout and
-        // arrives on the mbarrier when the copies complete.
-        cp_async_bulk_tensor_multicast(&sA[0][0][0], tma_A,
-                                       blockIdx.y * 128, 0, &bar[0], mcast_mask_A);
-        cp_async_bulk_tensor_multicast(&sB[0][0][0], tma_B,
-                                       0, blockIdx.x * 128, &bar[0], mcast_mask_B);
-    }
-
-    // Consumers: wait on the mbarrier (try_wait), then read the swizzled smem
-    // with wgmma/ldmatrix -- no bank conflicts, no manual padding
-    // (tma_swizzle_bank_conflicts).
-    if (!is_producer) {
-        mbarrier_wait(&bar[0]);
-        mma_compute(C, sA[0], sB[0]);
-    }
-    // ... multi-stage loop with k+STAGES prefetch and per-stage barriers ...
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS reference: `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (multicast mask construction over `Layout<ClusterShape>`, SM90_TMA_LOAD_MULTICAST)

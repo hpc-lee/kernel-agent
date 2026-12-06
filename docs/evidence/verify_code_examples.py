@@ -4,8 +4,9 @@
 Each document's Code Example is a snippet, not necessarily a complete
 translation unit.  This script records three states:
 
-* ``arch_skipped`` -- the document targets sm_90+ and the local nvcc (11.8,
-  sm_86) cannot compile it; the example must be reviewed by hand.
+* ``arch_skipped`` -- the document targets sm_90+; it now carries an upstream
+  open-source reference instead of local code and cannot be compiled on the
+  local nvcc (11.8, sm_86).
 * ``fragment``     -- the example contains ``...``/omitted/conceptual markers;
   it is intentionally incomplete and is not compiled.
 * ``compiled`` / ``compile_error`` -- the example was compiled as one CUDA

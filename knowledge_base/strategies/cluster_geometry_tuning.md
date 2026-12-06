@@ -51,65 +51,16 @@ Typical cluster size choices:
 
 ## Code Example
 
-```cuda
-// Host side: dynamically select the best cluster configuration
-struct ClusterConfig {
-    dim3 dims;
-    int size;  // total number of blocks
-};
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-ClusterConfig select_best_cluster(int problem_size, int block_size,
-                                  void* kernel, int smem_size) {
-    ClusterConfig configs[] = {
-        {dim3(2, 1, 1), 2},      // 1D x2
-        {dim3(4, 1, 1), 4},      // 1D x4
-        {dim3(8, 1, 1), 8},      // 1D x8
-        {dim3(2, 2, 1), 4},      // 2D 2x2
-        {dim3(4, 2, 1), 8},      // 2D 4x2
-        {dim3(2, 2, 2), 8},      // 3D 2x2x2
-    };
+- `include/cutlass/cluster_launch.hpp` — `ClusterLauncher` (line 81), `ClusterLaunchParams` (line 319), and `launch_kernel_on_cluster` (line 364) show how the grid and cluster shape reach the launch.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/cluster_launch.hpp#L81
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — selects `ClusterShape = Shape<_4,_2,_1>` (line 111) and exposes the CTA rasterization knobs.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
+- `examples/73_blackwell_gemm_preferred_cluster/blackwell_gemm_preferred_cluster.cu` — preferred and fallback cluster shapes chosen at launch time.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/73_blackwell_gemm_preferred_cluster/blackwell_gemm_preferred_cluster.cu
 
-    // Query the largest cluster size the device supports for this launch config
-    cudaLaunchConfig_t query_cfg = {};
-    query_cfg.gridDim = dim3((problem_size + block_size - 1) / block_size);
-    query_cfg.blockDim = dim3(block_size);
-    query_cfg.dynamicSmemBytes = smem_size;
-
-    int max_potential_size = 0;
-    cudaOccupancyMaxPotentialClusterSize(&max_potential_size, kernel, &query_cfg);
-    // max_potential_size is 0 when the config cannot launch; fall back to 1.
-
-    // Return the largest configuration that does not exceed the hardware limit
-    ClusterConfig best = configs[0];
-    for (auto& cfg : configs) {
-        if (cfg.size <= max_potential_size) {
-            best = cfg;
-        }
-    }
-    return best;
-}
-
-// Launch a kernel with explicit cluster dimensions at runtime
-void launch_with_cluster(void* kernel, void** args,
-                         dim3 grid, dim3 block,
-                         dim3 cluster_dims, int smem = 0) {
-    cudaLaunchAttribute attr;
-    attr.id = cudaLaunchAttributeClusterDimension;
-    attr.val.clusterDim.x = cluster_dims.x;
-    attr.val.clusterDim.y = cluster_dims.y;
-    attr.val.clusterDim.z = cluster_dims.z;
-
-    cudaLaunchConfig_t config = {};
-    config.gridDim = grid;          // must be divisible by cluster_dims
-    config.blockDim = block;
-    config.dynamicSmemBytes = smem;
-    config.attrs = &attr;
-    config.numAttrs = 1;
-
-    // C entry point for a runtime-selected kernel and argument array.
-    cudaLaunchKernelExC(&config, kernel, args);
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

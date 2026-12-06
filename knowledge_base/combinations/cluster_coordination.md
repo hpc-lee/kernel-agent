@@ -17,31 +17,17 @@ Cluster primitives include cluster launch, `cluster_sync`, and shared-memory ran
 - the algorithm needs inter-CTA synchronization
 
 ## Code Example
-```cuda
-#include <cooperative_groups.h>
-namespace cg = cooperative_groups;
 
-// [thread_block_cluster] two CTAs form a cluster and exchange a halo via DSMEM.
-__global__ void __cluster_dims__(2, 1, 1) cluster_halo(float* out,
-                                                       const float* in,
-                                                       int n) {
-    // [cooperative_groups] cluster handle, rank, and cluster-wide barrier.
-    cg::cluster_group cluster = cg::this_cluster();
-    unsigned int rank = cluster.block_rank();
-    extern __shared__ float smem[];
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    smem[threadIdx.x] = (i < n) ? in[i] : 0.f;
-    cluster.sync();
+- `include/cute/arch/cluster_sm90.hpp` — `cluster_sync` (line 75) and `block_rank_in_cluster` (line 154).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/cluster_sm90.hpp#L75
+- `include/cutlass/cluster_launch.hpp` — `ClusterLauncher` (line 81) and `launch_kernel_on_cluster` (line 364).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/cluster_launch.hpp#L81
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — launches a `Shape<_4,_2,_1>` cluster (line 111).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
 
-    // [thread_block_cluster] read the neighbor's shared memory directly.
-    int peer = (rank + 1) % cluster.num_blocks();
-    float* peer_smem = cluster.map_shared_rank(smem, peer);
-    float halo = peer_smem[threadIdx.x];
-
-    if (i < n) out[i] = smem[threadIdx.x] + halo;
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cute/arch/cluster_sm90.hpp` (cluster launch and cluster-wide barriers)

@@ -50,41 +50,16 @@ larger sizes are supported when the hardware allows.
 
 ## Code Example
 
-```cuda
-#include <cooperative_groups.h>
-namespace cg = cooperative_groups;
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// 2x1 cluster: each block reads its peer's halo through distributed shared
-// memory (DSMEM). Compile with -arch=sm_90 or higher.
-#define TILE 256
+- `include/cute/arch/cluster_sm90.hpp` — `cluster_sync` (line 75) and `block_rank_in_cluster` (line 154).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/cluster_sm90.hpp#L75
+- `include/cutlass/cluster_launch.hpp` — `ClusterLauncher` (line 81) and `launch_kernel_on_cluster` (line 364).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/cluster_launch.hpp#L81
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — launches a `Shape<_4,_2,_1>` cluster (line 111).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
 
-__global__ void __cluster_dims__(2, 1, 1) stencil_cluster(
-    float* out, const float* in, int n) {
-    extern __shared__ float tile[];          // TILE floats per block
-    cg::cluster_group cluster = cg::this_cluster();
-    const unsigned rank = cluster.block_rank();   // 0 or 1
-    const int base = blockIdx.x * TILE;
-
-    for (int i = threadIdx.x; i < TILE; i += blockDim.x)
-        tile[i] = (base + i < n) ? in[base + i] : 0.0f;
-
-    // Make this block's tile visible to the cluster, then map the peer's
-    // shared memory at the same offset and read its boundary element.
-    cluster.sync();
-    float* peer = cluster.map_shared_rank(tile, rank ^ 1u);
-    const float halo = peer[TILE - 1];
-
-    __syncthreads();                          // local tile is stable again
-    for (int i = threadIdx.x; i < TILE; i += blockDim.x)
-        if (base + i < n) out[base + i] = tile[i] + 0.0f * halo;
-
-    cluster.sync();                           // peer may still read this tile
-}
-
-// Host: __cluster_dims__ fixes the 2x1 geometry. Launch normally; gridDim.x
-// must be a multiple of 2 and the dynamic shared memory is TILE floats.
-//   stencil_cluster<<<grid, 256, TILE * sizeof(float)>>>(out, in, n);
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

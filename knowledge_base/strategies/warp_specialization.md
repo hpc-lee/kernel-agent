@@ -65,54 +65,16 @@ and shorter, which helps the compiler and the scheduler.
 
 ## Code Example
 
-```cuda
-// Warp-specialized producer/consumer pipeline. Warp 0 drives the cp.async
-// copies; the remaining warps consume the stages. Stage readiness and buffer
-// reuse are tracked by the pipeline mbarriers - no __syncthreads() is used in
-// the role branches. Compile with -arch=sm_80 or higher (cp.async + mbarrier).
-#include <cuda/pipeline>
-#include <cooperative_groups.h>
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-namespace cg = cooperative_groups;
+- `include/cutlass/pipeline/sm90_pipeline.hpp` — `PipelineTmaAsync` (line 271) is the producer/consumer synchronization used by warp-specialized Hopper kernels.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/pipeline/sm90_pipeline.hpp#L271
+- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` — the warp-specialized `GemmUniversal` specialization (line 65).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp#L65
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — a complete producer/MMA/epilogue warp-specialized GEMM.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
 
-constexpr int STAGES           = 4;
-constexpr int TILE             = 1024; // floats per stage
-constexpr int PRODUCER_THREADS = 32;   // warp 0 produces, the rest consume
-
-// Launch with a block size that is a multiple of 32 and > PRODUCER_THREADS.
-// out[] receives one partial sum per consumer thread.
-__global__ void warp_specialized_stream(const float* __restrict__ in,
-                                        float* __restrict__ out,
-                                        int num_tiles) {
-    __shared__ __align__(16) float buf[STAGES][TILE];
-    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
-
-    auto block = cg::this_thread_block();
-    // Partition: PRODUCER_THREADS producers, blockDim.x - 32 consumers.
-    auto pipe  = cuda::make_pipeline(block, &state, size_t(PRODUCER_THREADS));
-
-    if (threadIdx.x < PRODUCER_THREADS) {
-        auto producers = cg::tiled_partition<PRODUCER_THREADS>(block);
-        for (int t = 0; t < num_tiles; ++t) {
-            pipe.producer_acquire();   // wait until consumers released the stage
-            cuda::memcpy_async(producers, buf[t % STAGES], in + t * TILE,
-                               sizeof(float) * TILE, pipe);
-            pipe.producer_commit();    // arrive on the stage mbarrier
-        }
-    } else {
-        float total = 0.f;
-        for (int t = 0; t < num_tiles; ++t) {
-            pipe.consumer_wait();      // mbarrier phase wait: stage data ready
-            const float* s = buf[t % STAGES];
-            for (int i = threadIdx.x - PRODUCER_THREADS; i < TILE;
-                 i += blockDim.x - PRODUCER_THREADS)
-                total += s[i] * s[i];
-            pipe.consumer_release();   // stage is free for the producer
-        }
-        out[threadIdx.x - PRODUCER_THREADS] = total;
-    }
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

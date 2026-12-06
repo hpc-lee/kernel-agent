@@ -493,3 +493,36 @@ allowlist 并实际运行通过。`shared_memory_optimization` 的 before 内核
 限制：fragment 本身不是完整程序；24 篇 sm_90+ 示例在 A40 上无法执行，仍停留在
 编译/静态审查；4 篇 snippet 只有 driver 调用，缺少 kernel 定义。运行验证只覆盖
 功能正确性（与 CPU 参考对比），不覆盖性能或 NCU 指标。
+
+### 4.10 sm_90+ 示例改为上游开源参考（2026-12-06）
+
+用户要求：sm_86 不支持的策略不再给本地代码示例，改为指向开源仓库中的实现。
+按此把 24 篇 `arch_skipped` 文档的 Code Example 全部替换为上游参考：
+
+- 23 篇指向 NVIDIA CUTLASS，固定本地 checkout 的 commit
+  `dc45f979ae336a235da1676b311f35efeb30149a`（BSD-3-Clause），逐篇给出
+  头文件/示例路径、符号名、行号和 GitHub 链接：TMA（`copy_sm90_tma.hpp`）、
+  TMA swizzle（`copy_traits_sm90_tma.hpp`）、wgmma（`mma_sm90_gmma.hpp`）、
+  tcgen05/TMEM（`mma_sm100_umma.hpp`、`tmem_allocator_sm100.hpp`）、
+  cluster（`cluster_sm90.hpp`、`cluster_launch.hpp`）、setmaxnreg
+  （`reg_reconfig.h`）、PDL（`grid_dependency_control.h`），以及 sm90/sm100
+  GEMM kernel/collective 与 examples 48/55/62/63/70/72c/73/92。
+- `dynamic_parallelism` 指向 NVIDIA cuda-samples 的
+  `cdpSimpleQuicksort` / `cdpSimplePrint`（固定 commit）。
+  这篇是特例：CDP1 本身支持 sm_35+，sm_86 可以运行；但它原来只有伪代码片段，
+  从未通过运行验证，因此同样改为上游参考，并在正文中说明这一点。
+
+用户确认：参考材料（链接、commit、文件路径）不要进生成 prompt；prompt 里要保留的
+是组合策略的实现思路和 API/指令名称。这两部分本来就在 `## Principle`（组合文档）
+和 `## Implementation Notes`（策略文档）中，属于注入范围；`## Code Example` 里的
+上游参考只供人工查阅，不注入。
+
+配套改动：
+
+- `_needs_code_example` 识别 `Upstream reference` 标记，这类文档不再把
+  Code Example 注入生成 prompt（人工阅读保留，模型提示保持无 vendor 名称）。
+- `test_code_examples_are_native_cuda` 跳过上游参考文档；
+  `test_complex_strategy_keeps_code_example_from_prompt` 改为
+  `test_sm90_upstream_reference_is_not_injected`，断言 TMA 文档不再注入示例。
+- 重新运行编译核对与 runtime 汇总，刷新 evidence 中的状态和原因说明。
+- 258 个单元测试通过，`validate_knowledge.py` 通过。

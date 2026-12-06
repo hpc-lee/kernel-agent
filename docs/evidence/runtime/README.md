@@ -23,10 +23,11 @@ python3 docs/evidence/runtime/summarize.py
   queue. Failures are recorded, not hidden.
 - `summarize.py` — writes `../code_examples_runtime_summary.{json,md}`.
 
-Only sm_86 is supported. Documents whose examples use sm_90+ features stay at
-the compile/static-review stage. `SM86_ALLOWLIST` in `run_examples.py` holds
-the three documents the compile gate skipped conservatively even though their
-examples only need sm_86.
+Only sm_86 is supported. Documents whose techniques require sm_90+ hardware
+carry an upstream open-source reference instead of local code, so they are not
+compiled or run here. `SM86_ALLOWLIST` in `run_examples.py` holds the three
+documents the compile gate skipped conservatively even though their examples
+only need sm_86.
 
 Each driver uses the launch configuration implied by its example (block size,
 tile multiples, dynamic shared-memory opt-in, and a CPU reference chosen for

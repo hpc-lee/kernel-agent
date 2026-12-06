@@ -55,54 +55,17 @@ CDP has two versions:
 
 ## Code Example
 
-```cuda
-// Example: quicksort with CDP
-__device__ void partition(float* data, int left, int right, int& pivot_idx) {
-    // ... partition logic ...
-}
+Upstream reference: NVIDIA cuda-samples, commit `0ec046d5e99d7214cc8e9fbac2cc1e66f3019878` (BSD-3-Clause).
 
-__global__ void quicksort_cdp(float* data, int left, int right) {
-    if (left >= right) return;
+- `cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu` — a complete quicksort built from device-side child launches, the same pattern as this document.
+  https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu
+- `cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu` — a minimal parent/child launch example.
+  https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu
 
-    int pivot_idx;
-    partition(data, left, right, pivot_idx);
-
-    // Recursively launch child kernels for the two sub-ranges
-    if (left < pivot_idx - 1) {
-        quicksort_cdp<<<1, 1>>>(data, left, pivot_idx - 1);
-    }
-    if (pivot_idx + 1 < right) {
-        quicksort_cdp<<<1, 1>>>(data, pivot_idx + 1, right);
-    }
-
-    // Wait for the child kernels to complete
-    cudaDeviceSynchronize();
-}
-
-// Host-side launch
-void launch_quicksort(float* d_data, int N) {
-    quicksort_cdp<<<1, 1>>>(d_data, 0, N - 1);
-    cudaDeviceSynchronize();
-}
-
-// Example: adaptive mesh refinement
-__global__ void adaptive_refine(float* grid, int level, int max_level) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-    // Check whether the current cell needs refinement
-    bool needs_refine = check_error(grid, idx, level);
-
-    if (needs_refine && level < max_level) {
-        // Launch a child grid to process the refined cells
-        int child_blocks = 4;  // each cell is refined into 4
-        adaptive_refine<<<child_blocks, 256>>>(grid, level + 1, max_level);
-        cudaDeviceSynchronize();
-    } else {
-        // Compute directly
-        compute_cell(grid, idx, level);
-    }
-}
-```
+Dynamic parallelism is available from sm_35 (CDP1) and sm_90 (CDP2), so the
+sm_86 workers support CDP1; however, the previous example in this document
+was a pseudocode fragment, not a verified program. The linked CUDA samples
+are the complete reference, and no local code example is kept.
 
 ## Caveats
 

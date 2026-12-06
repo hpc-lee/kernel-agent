@@ -48,86 +48,16 @@ Advantages of hardware swizzle:
 
 ## Code Example
 
-```cuda
-// Pure-CUDA TMA swizzle example (driver API + inline PTX, sm_90+).
-// The swizzle lives in the tensor map; the TMA engine applies it during the copy.
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-#include <cuda.h>
-#include <cstdint>
+- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) select the 32/64/128-byte swizzle encoded in the tensor map.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
+- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_2D` (line 103) consumes the swizzled descriptor.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L103
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — sets the cluster shape used with the swizzled descriptor (line 111).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
 
-// ---------- Host: encode a 128B-swizzled 2D tensor map ----------
-// Row-major fp32 [rows][cols]; one box is 8 rows x 32 floats (128 B inner).
-CUtensorMap make_swizzled_map(void* gmem, uint64_t rows, uint64_t cols) {
-    CUtensorMap map{};
-    cuuint64_t gdim[2]    = {cols, rows};            // innermost dimension first
-    cuuint64_t gstride[1] = {cols * sizeof(float)};  // bytes, dimension 1
-    cuuint32_t box[2]     = {32, 8};                 // 32 floats = 128 B
-    cuuint32_t estride[2] = {1, 1};
-    CUresult r = cuTensorMapEncodeTiled(
-        &map, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2, gmem, gdim, gstride,
-        box, estride,
-        CU_TENSOR_MAP_INTERLEAVE_NONE,
-        CU_TENSOR_MAP_SWIZZLE_128B,                  // the hardware swizzle mode
-        CU_TENSOR_MAP_L2_PROMOTION_NONE,
-        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-    // check r == CUDA_SUCCESS before launching
-    (void)r;
-    return map;
-}
-
-// ---------- Device: mbarrier + 2D bulk tensor copy ----------
-__device__ __forceinline__ uint32_t smem_addr(const void* p) {
-    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
-}
-
-__device__ __forceinline__ void mbarrier_init(uint64_t* bar, uint32_t count) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;"
-                 :: "r"(smem_addr(bar)), "r"(count));
-}
-
-__device__ __forceinline__ void mbarrier_expect_tx(uint64_t* bar, uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
-                 :: "r"(smem_addr(bar)), "r"(bytes));
-}
-
-__device__ __forceinline__ void mbarrier_wait(uint64_t* bar, uint32_t phase) {
-    asm volatile(
-        "{ .reg .pred p; WAIT: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1; "
-        "@!p bra WAIT; }" :: "r"(smem_addr(bar)), "r"(phase));
-}
-
-__device__ __forceinline__ void tma_load_2d(void* smem, const void* map,
-                                            int x, int y, uint64_t* bar) {
-    asm volatile(
-        "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
-        "[%0], [%1, {%2, %3}], [%4];"
-        :: "r"(smem_addr(smem)), "l"(map), "r"(x), "r"(y),
-           "r"(smem_addr(bar))
-        : "memory");
-}
-
-// ---------- Kernel skeleton ----------
-__global__ void tma_swizzle_load(const __grid_constant__ CUtensorMap map,
-                                 float* out, int rows, int cols) {
-    __shared__ alignas(128) float tile[8][32];
-    __shared__ uint64_t bar;
-
-    if (threadIdx.x == 0) {
-        mbarrier_init(&bar, 1);              // one transaction
-        mbarrier_expect_tx(&bar, sizeof(tile));
-        tma_load_2d(tile, &map, 0, 0, &bar); // x = inner coordinate, y = outer
-    }
-    __syncthreads();
-    mbarrier_wait(&bar, 0);                  // phase 0 for the first use
-
-    // The hardware wrote the tile in 128B-swizzled order. Element (r, c) is
-    // NOT at &tile[r][c]; consumers must use the matching swizzle address
-    // mapping (or ldmatrix/MMA instructions that understand the layout).
-    // Plain row-major indexing reads permuted elements and silently computes
-    // wrong values.
-    (void)out; (void)rows; (void)cols;
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

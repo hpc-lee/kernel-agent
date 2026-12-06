@@ -17,51 +17,17 @@ The same handoff is expressed with per-stage mbarriers: a producer arrives on th
 - the pipeline has enough stages to hide copy latency
 
 ## Code Example
-```cuda
-#include <cuda/pipeline>
-#include <cuda_fp16.h>
-#include <cooperative_groups.h>
-namespace cg = cooperative_groups;
 
-// One producer warp fills a stage; the consumer warps wait only for the
-// stage they are about to read (no per-stage __syncthreads()).
-constexpr int STAGES    = 4;
-constexpr int PRODUCERS = 32;
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-__device__ void wgmma_compute(const half* sA, const half* sB) {
-    // Issue the wgmma mainloop for one 128x64 x 64x128 stage.
-    // (The MMA sequence is orthogonal to the synchronization shown here.)
-    (void)sA; (void)sB;
-}
+- `include/cutlass/pipeline/sm90_pipeline.hpp` — `PipelineTmaAsync` (line 271) replaces block-wide barriers with per-stage producer/consumer synchronization.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/pipeline/sm90_pipeline.hpp#L271
+- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` — the warp-specialized kernel that consumes the pipeline (line 65).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp#L65
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — an end-to-end example.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
 
-__global__ void ws_pipeline(const half* __restrict__ A,
-                            const half* __restrict__ B, int k_tiles) {
-    __shared__ __align__(16) half sA[STAGES][128][64];
-    __shared__ __align__(16) half sB[STAGES][64][128];
-    __shared__ cuda::pipeline_shared_state<cuda::thread_scope_block, STAGES> state;
-
-    auto block = cg::this_thread_block();
-    auto pipe  = cuda::make_pipeline(block, &state, size_t(PRODUCERS));
-
-    if (threadIdx.x < PRODUCERS) {
-        auto producers = cg::tiled_partition<PRODUCERS>(block);
-        for (int k = 0; k < k_tiles; ++k) {
-            pipe.producer_acquire();              // stage is free
-            cuda::memcpy_async(producers, sA[k % STAGES], A + k * 64,
-                               sizeof(sA[0]), pipe);
-            cuda::memcpy_async(producers, sB[k % STAGES], B + k * 64,
-                               sizeof(sB[0]), pipe);
-            pipe.producer_commit();               // arrive on the stage barrier
-        }
-    } else {
-        for (int k = 0; k < k_tiles; ++k) {
-            pipe.consumer_wait();                 // stage k is ready
-            wgmma_compute(&sA[k % STAGES][0][0], &sB[k % STAGES][0][0]);
-            pipe.consumer_release();              // hand the stage back
-        }
-    }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS template: include/cutlass/gemm/kernel/sm90_mma_tma_gmma_ss_warpspecialized.hpp (canonical warp-specialized TMA + mbarrier mainloop, referenced by warp_specialization.md)

@@ -27,16 +27,17 @@ SKIP_REASONS = {
 STATUS_REASONS = {
     "fragment": "the Code Example is intentionally incomplete "
                 "(pseudocode / ... markers), not an executable program",
-    "arch_skipped": "the example targets sm_90+ and cannot run on the sm_86 "
-                    "A40 workers",
+    "arch_skipped": "the document points at an upstream sm_90+ implementation; "
+                    "the technique cannot run on the sm_86 A40 workers",
     "snippet": "the Code Example only shows driver-side calls; the kernels "
                "and launch context it references are not defined",
 }
 
 REASON_OVERRIDES = {
     ("strategy", "dynamic_parallelism"):
-        "the partition body is a fragment (`...`) and CDP needs -rdc=true; "
-        "the compile gate also matched the sm_90+ text that refers to CDP2",
+        "CDP1 is available on sm_86, but this document targets the improved "
+        "CDP2 path (sm_90+) and now points at the CUDA samples reference; "
+        "its previous example was a pseudocode fragment",
 }
 
 

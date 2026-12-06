@@ -69,67 +69,16 @@ multiplication with `tcgen05.mma`.
 
 ## Code Example
 
-```cuda
-// Conceptual tcgen05.mma example (sm_100a+)
-// Note: tcgen05 instructions must be issued via inline PTX.
-// The following shows the high-level flow; real usage must follow the TMEM
-// layouts in the PTX ISA.
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// === TMEM allocation ===
-// Executed by a single warp: allocate nCols columns of TMEM
-// tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [dst], nCols;
-//   dst: a shared memory address; on success the TMEM base address is stored there
-//   nCols: number of columns (must be a multiple of 32 and a power of 2)
-//   The instruction blocks until the allocation succeeds.
+- `include/cute/arch/mma_sm100_umma.hpp` — `SM100_MMA_F16BF16_SS` (line 86) issues the tcgen05 MMA.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/mma_sm100_umma.hpp#L86
+- `include/cute/arch/tmem_allocator_sm100.hpp` — `Allocator1Sm` (line 58) and its `allocate` method (line 76) issue `tcgen05.alloc`.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/tmem_allocator_sm100.hpp#L58
+- `examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu` — an end-to-end Blackwell GEMM whose mainloop uses these instructions.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu
 
-// === Loading data into TMEM ===
-// tcgen05.ld.sync.aligned.32x32b.x32.b32 {r0, ...}, [tmem_addr];
-//   Copy register data into TMEM
-//   tmem_addr: 32-bit TMEM address (bits 31-16 lane index, bits 15-0 column index)
-
-// === Executing tcgen05.mma ===
-// Single CTA, FP16, 64x128x16, accumulator in TMEM:
-// tcgen05.mma.cta_group::1.kind::f16 [d_tmem], a_desc, b_desc, idesc, p;
-//   d_tmem: TMEM address of the D (accumulator) matrix
-//   a_desc / b_desc: matrix descriptors describing A (TMEM or shared) and B (shared)
-//   idesc: instruction descriptor encoding the MxNxK shape and scale configuration
-//   D is both input and output (accumulation)
-
-// === Reading results back from TMEM ===
-// tcgen05.st.sync.aligned.32x32b.x32.b32 [tmem_addr], {r0, ...};
-
-__device__ void tcgen05_gemm_conceptual() {
-    // 1. TMEM allocation (executed by warp 0)
-    //    Allocate TMEM columns for the A, B, and D matrices
-    //    A: M rows x K columns -> requires K/... TMEM columns
-    //    D: M rows x N columns -> requires N TMEM columns (32 bits per column cell)
-
-    // 2. Data loading
-    //    global -> shared -> TMEM (via tcgen05.ld)
-    //    Each lane holds a slice of the data, packed per the tcgen05 ld/st vector formats
-
-    // 3. tcgen05.mma execution
-    //    One instruction completes a 64x128x16 FP16 MMA
-    //    The accumulator stays in TMEM and keeps accumulating over the next K iterations
-
-    // 4. Reading results back
-    //    TMEM -> registers -> shared -> global
-    //    (via tcgen05.st from TMEM into registers)
-}
-
-// Host side: launch with a 1-CTA MMA (cluster dims 1,1,1) or, for
-// cta_group::2, a 2-CTA cluster; the kernel below issues alloc, ld, mma, st.
-__global__ void tcgen05_gemm_kernel(const __grid_constant__ CUtensorMap a_map,
-                                    const __grid_constant__ CUtensorMap b_map,
-                                    float* c) {
-    extern __shared__ __align__(1024) unsigned char smem[];
-    // 1. tcgen05.alloc (single warp) -> TMEM base address in shared memory
-    // 2. TMA-load A/B tiles into smem, then tcgen05.ld or tcgen05.cp into TMEM
-    // 3. tcgen05.mma with a_desc/b_desc/idesc, accumulate over K
-    // 4. tcgen05.ld the accumulator, write C
-    (void)a_map; (void)b_map; (void)c; (void)smem;
-}
-```
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

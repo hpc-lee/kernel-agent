@@ -15,49 +15,15 @@ This combines 2:4 structured sparsity with the Hopper warp-specialized TMA pipel
 - the problem size amortizes the sparse pipeline overhead
 
 ## Code Example
-```cuda
-// sm_90a 2:4 sparse GEMM, A compressed (dense*0.5 + E metadata), CTA 128x128x64, Stages = 4
-// compression_techniques: A stored as (dense_sparse, metadata E)  [A = half the bytes, E = 1/8]
-__shared__ alignas(128) half sA[STAGES][BLK_M][BLK_K/2];   // 2:4 compressed A
-__shared__ alignas(128) u8   sE[STAGES][BLK_M][BLK_K/8];   // 4-bit metadata chunks
-__shared__ alignas(128) half sB[STAGES][BLK_N][BLK_K];
-mbarrier bar[STAGES];    // data ready
-mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
 
-// ---------------- PRODUCER (elected lane) --------------------------------------
-void producer_loop() {
-  int pipe = 0;
-  for (int k = 0; k < K_TILES; ++k) {
-    mbarrier_wait(empty[pipe], phase(pipe));                   // stage free
-    mbarrier_arrive_expect_tx(bar[pipe], 1, txA + txE + txB);
-    tma_a.copy_async(sA[pipe], gSparse + k*BLK_K, bar[pipe]);   // [tma_async_copy]
-    tma_e.copy_async(sE[pipe], gE     + k*BLK_K, bar[pipe]);    // metadata stream
-    tma_b.copy_async(sB[pipe], gB     + k*BLK_K, bar[pipe]);
-    pipe = (pipe + 1) % STAGES;
-  }
-}
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// ---------------- CONSUMER (warpgroup) -----------------------------------------
-void consumer_loop() {
-  float acc[M][N];
-  u8 rE[K_BLOCKS][...];                 // metadata fragment per K-block
-  for (int k = 0; k < K_TILES; ++k) {
-    int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st));     // [async_pipeline_sync_reduction]
-    ld_metadata(rE, sE[st]);               // E smem -> registers for this stage
+- `examples/62_hopper_sparse_gemm/62_hopper_sparse_gemm.cu` — a complete structured-sparse Hopper GEMM, including the compressor that builds the metadata (sparse kernel setup at line 100).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/62_hopper_sparse_gemm/62_hopper_sparse_gemm.cu#L100
+- `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` — the sparse mainloop with its metadata and operand pipelines (line 73).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp#L73
 
-    warpgroup_arrive();
-    for (int kb = 0; kb < BLK_K/MMA_K; ++kb) {
-      // sparse wgmma: A descriptor + E selection bits  [wgmma_async]
-      wgmma_sparse_mma_async(acc, smem_desc(sA[st]), rE[kb], smem_desc(sB[st]), kb, scale);
-    }
-    warpgroup_commit_batch();
-    warpgroup_wait(1);                     // release stage with 1 batch in flight
-    mbarrier_arrive(empty[st]);          // release the stage to the producer
-    phase(st)++;
-  }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecializedSparse<Stages, ClusterShape, KernelSchedule>`; 3 TMA streams A/E/B under one `PipelineTmaAsync<Stages>` barrier, `make_zip_tensor(tCrA, tErE)` sparse wgmma, `K_PIPE_MMAS` gating)

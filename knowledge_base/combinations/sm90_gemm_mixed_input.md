@@ -15,51 +15,15 @@ This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF1
 - the tolerance permits on-the-fly conversion
 
 ## Code Example
-```cuda
-// sm_90a mixed-input GEMM: A in fp8 (e4m3), B in bf16, CTA 128x128x64, Stages = 4
-// Producer warp: TMA for A (narrow) and B (wide) under one barrier per stage
-// Consumer warps: A -> registers + dequant, B via smem descriptor, wgmma
 
-__shared__ alignas(128) uint8_t sA[STAGES][BLK_M][BLK_K];  // fp8, swizzled
-__shared__ alignas(128) bf16    sB[STAGES][BLK_N][BLK_K];  // bf16, swizzled
-mbarrier bar[STAGES];    // data ready
-mbarrier empty[STAGES];  // stage free (pre-armed before the loop)
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// ---------------- PRODUCER ----------------------------------------------------
-void producer_loop() {
-  int pipe = 0;
-  for (int k = 0; k < K_TILES; ++k) {
-    mbarrier_wait(empty[pipe], phase(pipe));               // stage free
-    mbarrier_arrive_expect_tx(bar[pipe], 1, txA + txB);    // both loads under one barrier
-    tma_a.copy_async(sA[pipe], gA + k*BLK_K, bar[pipe]);   // [tma_async_copy]
-    tma_b.copy_async(sB[pipe], gB + k*BLK_K, bar[pipe]);   // separate descriptor/width
-    pipe = (pipe + 1) % STAGES;
-  }
-}
+- `examples/55_hopper_mixed_dtype_gemm/55_hopper_mixed_dtype_gemm.cu` — the Hopper mixed-input GEMM, including on-the-fly conversion and scaling modes (kernel schedule at line 154).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/55_hopper_mixed_dtype_gemm/55_hopper_mixed_dtype_gemm.cu#L154
+- `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` — the collective that overlaps dequantization with the wgmma mainloop (line 81).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp#L81
 
-// ---------------- CONSUMER ----------------------------------------------------
-void consumer_loop() {
-  fp8 rA_raw[K_BLOCKS][...];           // A staged in registers
-  bf16 rA_mma[K_BLOCKS][...];          // converted fragment        [tensor_core_precision_tuning]
-  float acc[M][N];
-  for (int k = 0; k < K_TILES; ++k) {
-    int st = k % STAGES;
-    mbarrier_wait(bar[st], phase(st)); // [async_pipeline_sync_reduction]
-
-    // prefetch A blocks into registers, dequantize the next block
-    for (int kb = 0; kb < K_BLOCKS; ++kb) {
-      ldmatrix(rA_raw[(kb+2) % K_BLOCKS], sA[st], (kb+2) % K_BLOCKS);
-      dequantize(rA_raw[(kb+1) % K_BLOCKS] -> rA_mma[(kb+1) % K_BLOCKS]);
-      warpgroup_arrive();
-      wgmma_mma_async(acc, reg_frag(rA_mma[kb]), smem_desc(sB[st]), kb, scale);
-      warpgroup_commit_batch();
-    }
-    warpgroup_wait(min(K_BLOCKS - 1, 7));      // [wgmma_async]
-    mbarrier_arrive(empty[st]);                // release the stage
-    phase(st)++;
-  }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` (CollectiveMma for `MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput<Stages, ClusterShape, KernelSchedule>`; per-operand TMA descriptors under one `PipelineTmaAsync<Stages>` barrier, smem->rmem A copy + `dequantize_A_kblock`, `K_BLOCK_MAX >= 4` assert, `warpgroup_wait<min(K_BLOCK_MAX-1,7)>`)

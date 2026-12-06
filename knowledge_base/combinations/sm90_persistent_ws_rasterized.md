@@ -15,52 +15,17 @@
 - the persistent scheduler supports the tile shape
 
 ## Code Example
-```cuda
-// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
-// Persistent, warp-specialized, cluster-rasterized GEMM (sm_90a).
-// Reference: a persistent warp-specialized GEMM with a rasterized tile scheduler.
 
-#define NUM_SMS 132                  // from cudaDeviceProp
-#define CLUSTERS_PER_SM 1            // occupancy-limited cluster residency
-#define GRID_CLUSTERS (NUM_SMS * CLUSTERS_PER_SM)   // persistent grid (1 cluster = 2 CTAs)
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-__global__ void __cluster_dims__(2, 1, 1)          // thread_block_cluster: 2x1x1
-gemm_persistent_ws(const CUtensorMap tma_A, const CUtensorMap tma_B,
-                   float* C, int M, int N, int K) {
-    // --- persistent_kernels + cluster_geometry_tuning: ---
-    // this cluster loops over tiles; the rasterized scheduler computes the
-    // tile coordinates from (cluster_id, block-in-cluster) with AlongN order
-    // and a log2 swizzle-size XOR swizzle.
-    int cluster_id = blockIdx.x;
-    int work_m, work_n;
-    rasterize_along_n(cluster_id, log2_swizzle, &work_m, &work_n);  // (m,n) tile idx
+- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp` — the persistent warp-specialized kernel (line 60).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L60
+- `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` — `PersistentTileSchedulerSm90` (line 40) and the raster-order options.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp#L40
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — exposes `--rasterization` and `--swizzle` for the persistent scheduler (options at lines 183 and 193).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L183
 
-    int wg = threadIdx.x / 128;                    // warp_specialization: 2 warpgroups
-    bool is_producer = (wg == 0);
-
-    __shared__ half sA[STAGES][128][64];
-    __shared__ half sB[STAGES][64][256];
-    __shared__ mbarrier_t ready[STAGES], empty[STAGES];
-
-    for (int t = 0; t < tiles_per_cluster; t++) {   // persistent loop over tiles
-        // Producer warpgroup: tma_async_copy bulk tensor loads with multicast mask
-        if (is_producer) {
-            cp_async_bulk_tensor_multicast(&sA[0][0][0], tma_A, work_m, k_tile,
-                                           &ready[0], mcast_mask);
-            cp_async_bulk_tensor_multicast(&sB[0][0][0], tma_B, work_n, k_tile,
-                                           &ready[0], mcast_mask);
-        } else {
-            // Consumer warpgroup: wait on mbarrier, wgmma mainloop, epilogue
-            mbarrier_wait(&ready[0]);
-            wgmma_mainloop(acc, sA, sB);
-            epilogue_tma_store(C, work_m, work_n, acc);   // shared->global TMA store
-        }
-        // Fetch the next tile; rasterized mapping keeps adjacent clusters
-        // on adjacent M-tiles (L2-friendly), which is the point of the rasterization
-        rasterize_along_n(cluster_id + t * GRID_CLUSTERS, log2_swizzle, &work_m, &work_n);
-    }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS references: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (WarpGroupRole Producer/Consumer, static_assert PersistentScheduler, mainloop pipeline with mbarrier), `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (PersistentTileSchedulerSm90, RasterOrder::AlongN, log2_swizzle cluster swizzle), `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (TMA multicast masks)

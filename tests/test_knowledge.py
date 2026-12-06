@@ -83,10 +83,29 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(doc.sections["Code Example"])
         self.assertNotIn("## Code Example", doc.generation_excerpt)
 
-    def test_complex_strategy_keeps_code_example_from_prompt(self):
+    def test_sm90_upstream_reference_is_not_injected(self):
+        # sm_90+ examples are upstream references, not locally verified code;
+        # keep them in the document but out of the generation prompt.
         doc = self.kb.strategy_doc("tma_async_copy")
-        self.assertTrue(doc.include_code_example)
-        self.assertIn("## Code Example", doc.generation_excerpt)
+        self.assertFalse(doc.include_code_example)
+        self.assertIn("upstream reference", doc.sections["Code Example"].lower())
+        self.assertNotIn("## Code Example", doc.generation_excerpt)
+
+    def test_upstream_reference_stays_out_of_the_prompt(self):
+        # The prompt keeps the implementation approach and the API/instruction
+        # names (Principle / Implementation Notes), but not the upstream
+        # reference material (vendor names, URLs, commit hashes).
+        doc = self.kb.combination_doc("sm90_gemm_tma_warpspecialized")
+        excerpt = doc.generation_excerpt
+        self.assertIn("wgmma.mma_async", excerpt)
+        self.assertIn("mbarrier", excerpt)
+        for token in ("cutlass", "github.com", "dc45f979"):
+            self.assertNotIn(token, excerpt.lower())
+
+        strategy = self.kb.strategy_doc("tma_async_copy")
+        self.assertIn("cp.async.bulk.tensor", strategy.generation_excerpt)
+        self.assertIn("mbarrier", strategy.generation_excerpt)
+        self.assertNotIn("cutlass", strategy.generation_excerpt.lower())
 
     def test_hidden_code_example_is_not_injected(self):
         doc = self.kb.strategy_doc("tcgen05_blackwell")
@@ -115,6 +134,10 @@ class KnowledgeLoadTests(unittest.TestCase):
                     continue
                 sections = _parse_sections(path.read_text(encoding="utf-8"))
                 code = sections.get("Code Example") or ""
+                # sm_90+ documents carry an upstream reference instead of a
+                # locally maintained example; vendor names are expected there.
+                if "upstream reference" in code.lower():
+                    continue
                 match = pattern.search(code)
                 self.assertIsNone(
                     match,

@@ -71,87 +71,16 @@ of the copy path.
 
 ## Code Example
 
-```cuda
-// sm_90+ TMA: host-side tensor map + device-side bulk tensor load.
-// Compile with -arch=sm_90 (or sm_90a).
-#include <cuda.h>
-#include <cstdint>
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-#define TILE_M 128
-#define TILE_K 32
+- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_2D` (line 103) emits the `cp.async.bulk.tensor.2d.shared::cluster` load; `SM90_TMA_LOAD_MULTICAST_2D` (line 655) is the cluster multicast variant.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L103
+- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) build the swizzled tensor map.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
+- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — the producer/consumer pipeline around these loads.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
 
-// ---- Host: encode a row-major [M][K] float tensor; tile [TILE_M][TILE_K] ----
-// globalDim is innermost-first, globalStrides has rank-1 entries (bytes),
-// and boxDim is innermost-first as well.
-CUtensorMap make_tma_map(float* dA, uint64_t M, uint64_t K) {
-    CUtensorMap map{};
-    cuuint64_t gdim[2]    = {K, M};
-    cuuint64_t gstride[1] = {K * sizeof(float)};
-    cuuint32_t box[2]     = {TILE_K, TILE_M};
-    cuuint32_t estride[2] = {1, 1};
-    CUresult r = cuTensorMapEncodeTiled(
-        &map, CU_TENSOR_MAP_DATA_TYPE_FLOAT32, 2, dA, gdim, gstride,
-        box, estride,
-        CU_TENSOR_MAP_INTERLEAVE_NONE,
-        CU_TENSOR_MAP_SWIZZLE_NONE,
-        CU_TENSOR_MAP_L2_PROMOTION_NONE,
-        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-    // check r == CUDA_SUCCESS before launching
-    return map;
-}
-
-// ---- Device helpers (shared-space addresses, 32-bit) ----
-__device__ __forceinline__ uint32_t smem_addr(const void* p) {
-    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
-}
-
-__device__ __forceinline__ void mbarrier_init(uint64_t* bar, uint32_t count) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;"
-                 :: "r"(smem_addr(bar)), "r"(count));
-}
-
-__device__ __forceinline__ void mbarrier_expect_tx(uint64_t* bar, uint32_t bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
-                 :: "r"(smem_addr(bar)), "r"(bytes));
-}
-
-__device__ __forceinline__ void mbarrier_wait(uint64_t* bar, uint32_t phase) {
-    asm volatile(
-        "{ .reg .pred p; WAIT: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1; "
-        "@!p bra WAIT; }" :: "r"(smem_addr(bar)), "r"(phase));
-}
-
-__device__ __forceinline__ void tma_load_2d(void* smem, const CUtensorMap* map,
-                                            int x, int y, uint64_t* bar) {
-    asm volatile(
-        "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
-        "[%0], [%1, {%2, %3}], [%4];"
-        :: "r"(smem_addr(smem)), "l"(map), "r"(x), "r"(y),
-           "r"(smem_addr(bar))
-        : "memory");
-}
-
-// ---- Device: one-tile load. For STAGES, rotate the stage index and the
-// barrier per stage, and wait on the stage the consumer is about to read. ----
-__global__ void tma_load_tile(const __grid_constant__ CUtensorMap map,
-                              float* out, int tile_x, int tile_y) {
-    __shared__ alignas(128) float tile[TILE_M][TILE_K];
-    __shared__ alignas(8) uint64_t bar;
-
-    if (threadIdx.x == 0) {
-        mbarrier_init(&bar, 1);                  // one transaction
-        mbarrier_expect_tx(&bar, sizeof(tile));  // bytes the TMA will deliver
-        tma_load_2d(&tile[0][0], &map, tile_x * TILE_K, tile_y * TILE_M, &bar);
-    }
-    __syncthreads();                             // barrier is visible to all
-    mbarrier_wait(&bar, 0);                      // phase 0 for the first use
-
-    // The TMA wrote [TILE_M][TILE_K] row-major (no swizzle here).
-    float* flat = reinterpret_cast<float*>(&tile[0][0]);
-    for (int i = threadIdx.x; i < TILE_M * TILE_K; i += blockDim.x)
-        out[i] = flat[i];
-}
-```
+This technique requires Hopper (sm_90+) hardware. The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 

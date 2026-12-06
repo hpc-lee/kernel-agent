@@ -15,53 +15,17 @@ This is the Blackwell mainline GEMM: warp specialization is carried one step fur
 - TMA multicast and the required cluster shapes are available
 
 ## Code Example
-```cuda
-// Pseudocode: helper calls and tile sizes are placeholders; see the PTX ISA.
-// sm_100a GEMM, 128x128x64 tile, Stages = 4, AccumulatorPipelineStageCount = 2
-// Warp roles: Sched(w0), MainloopLoad(w1, one lane), MMA(w2), EpilogueLoad(w3), Epilogue(w4+)
-// [warp_specialization]
 
-// --- TMEM budget: 2 accumulator buffers + double-buffered accumulation [tmem_allocation_tuning]
-// 256 KB TMEM per CTA (512 cols x 128 rows x 32b); 128x128 fp32 acc = 64 KB per buffer
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-// ---------------- MAINLOOP LOAD warp (single elected lane) ---------------------
-void producer_loop() {
-  int pipe = 0;
-  while (k_tiles--) {
-    pipeline.producer_acquire(pipe);                  // wait stage free
-    mbarrier* bar = pipeline.producer_get_barrier(pipe);
-    if (elect_one_sync()) {                           // [tma_async_copy]
-      tma_a.copy_async(sA[pipe], gA + k*BLK_K, bar, mcast_a);   // TMA load / multicast
-      tma_b.copy_async(sB[pipe], gB + k*BLK_K, bar, mcast_b);   // or 2-SM TMA load
-    }
-    pipe = (pipe + 1) % STAGES;
-  }
-}
+- `include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp` — the Blackwell TMA warp-specialized kernel (line 67).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp#L67
+- `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` — the tcgen05 collective mainloop (line 81).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp#L81
+- `examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu` — a complete Blackwell GEMM built from this kernel (schedule at line 138).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu#L138
 
-// ---------------- MMA warp (single thread issues tcgen05) -----------------------
-void mma_loop() {
-  // accumulators double-buffered in TMEM
-  tmem_t acc[2] = tmem_alloc(ACC_STAGES=2);          // slice per AccumulatorPipelineStageCount
-  int acc_pipe = 0;
-  for (int k = 0; k < K_TILES; ++k) {
-    int st = k % STAGES;
-    pipeline.consumer_wait(st);                       // [async_pipeline_sync_reduction]
-    accumulator_pipeline.producer_acquire(acc_pipe);  // wait TMEM buffer empty
-
-    tmem_t C = acc[acc_pipe];
-    tcgen05_mma_begin(C, sA_desc[st], sB_desc[st], scale_d = ZERO);   // first K-block
-    for (int kb = 1; kb < BLK_K/MMA_K; ++kb) {        // [tcgen05_blackwell]
-      tcgen05_mma_begin(C, sA_desc[st], sB_desc[st], kb, scale_d = ONE);
-    }
-    tcgen05_mma_commit();                             // async MMA; C lives in TMEM
-    pipeline.consumer_release(st);
-    acc_pipe ^= 1;
-  }
-  tcgen05_mma_wait();
-}
-// EpilogueLoad/Epilogue warps then read C from TMEM (tcgen05.ld) and store to gmem;
-// register_blocking now applies to the A/B operand fragments only, not to C.
-```
+This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The project's verified workers are sm_86 (A40), which do not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ClusterShape, ArchTag>`; `PipelineTmaUmmaAsync`, `is_tmem` accumulators, `accumulator_pipeline.producer_acquire`, `UMMA::ScaleOut`, TMA 2SM atoms)

@@ -46,54 +46,14 @@ data tile size without reducing occupancy.
 
 ## Code Example
 
-```cuda
-// Warp-specialized register reallocation (requires sm_90a, PTX ISA 8.0+).
-// Compile with: nvcc -arch=sm_90a -O3
-// __launch_bounds__(384, 1) caps the initial allocation at 65536/384 = 168
-// registers/thread (multiple-of-8 rounding), so the producer's .dec and the
-// consumers' .inc targets are both legal relative to the starting count.
-#include <cuda_runtime.h>
+Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
 
-constexpr int kThreads   = 384;   // 3 warpgroups: 1 producer + 2 consumers
-constexpr int kTile      = 2048;  // floats staged in shared memory
-constexpr int kProducers = 128;   // threads in the producer warpgroup
+- `include/cutlass/arch/reg_reconfig.h` — `warpgroup_reg_alloc` (line 81) and `warpgroup_reg_dealloc` (line 89) wrap `setmaxnreg.inc` / `setmaxnreg.dec`.
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/arch/reg_reconfig.h#L81
+- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp` — the producer warp releases registers with `warpgroup_reg_dealloc` (line 562) while the MMA warp claims them with `warpgroup_reg_alloc` (line 772).
+  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L562
 
-__global__ void __launch_bounds__(kThreads, 1)
-specialized_reduce(const float* __restrict__ in,
-                   float* __restrict__ out,
-                   int n)
-{
-    __shared__ float smem[kTile];
-    const int tid = threadIdx.x;
-
-    if (tid < kProducers) {
-        // Producer warpgroup: give back registers, keep 40 per thread.
-        asm volatile("setmaxnreg.dec.sync.aligned.u32 40;\n");
-        for (int i = tid; i < kTile; i += kProducers) {
-            const int g = blockIdx.x * kTile + i;
-            smem[i] = (g < n) ? in[g] : 0.0f;
-        }
-    } else {
-        // Consumer warpgroups: raise to 232 registers per thread. This blocks
-        // until the producer's released registers reach the CTA pool.
-        asm volatile("setmaxnreg.inc.sync.aligned.u32 232;\n");
-    }
-
-    __syncthreads();  // producer's shared-memory stores are now visible
-
-    if (tid >= kProducers) {
-        // Registers obtained via .inc have undefined contents: initialize.
-        float acc = 0.0f;
-        const int c = tid - kProducers;                  // 0..255
-        for (int i = c; i < kTile; i += kThreads - kProducers)
-            acc += smem[i];
-        for (int off = 16; off > 0; off >>= 1)
-            acc += __shfl_down_sync(0xffffffffu, acc, off);
-        if ((c & 31) == 0)  // one partial sum per consumer warp
-            out[blockIdx.x * ((kThreads - kProducers) / 32) + c / 32] = acc;
-    }
-}
-```
+This technique requires the sm_90a target (Hopper). The project's verified workers are sm_86 (A40), which do not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
 
 ## Caveats
 
