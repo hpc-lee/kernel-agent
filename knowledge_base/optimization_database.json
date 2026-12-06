@@ -393,7 +393,7 @@
   },
   "instruction_cache_bound": {
     "bottleneck_definition": "Instruction fetch or the constant cache is the limit: a large unrolled hot loop thrashes the I-cache, or constant-memory loads miss, so warps stall waiting for instructions rather than data",
-    "profiler_signals": "Primary signal: `no_instruction` or `imc_miss` dominant; the SASS hot loop is large or deeply unrolled, or the hot path reads `__constant__`; instruction/constant cache hit rates are low. If the grid is smaller than one wave, insufficient_parallelism is also plausible.",
+    "profiler_signals": "Primary signal: `no_instruction` or `imc_miss` stall dominant; the SASS hot loop is large or deeply unrolled, or the hot path reads `__constant__`. If the grid is smaller than one wave, insufficient_parallelism is also plausible.",
     "optimizations": [
       {
         "technique": "loop_fusion_optimization",
