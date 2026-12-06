@@ -556,3 +556,124 @@ allowlist 并实际运行通过。`shared_memory_optimization` 的 before 内核
 22:24 左右按用户要求停止实验，`run_kernel_agent.sh` 与 `run_optimization.py`
 进程均已退出；已提交版本和 `output/.../round1-4ops/` 下的日志保留。已经提交
 到共享 GPU 队列的作业可能短暂跑完，但不会再产生新的优化迭代。
+
+---
+
+## 5. 第 2 轮复核的逐条分析与执行（2026-12-06）
+
+### 5.0 总评与事实核对
+
+R2-1..R2-5 与代码现状一致，接受并实施。R2-6 的约定本身正确，但复核说的
+“25 个文档”实际是 **24 个**（99 篇策略中 11 篇 + 35 篇组合中 13 篇）。R2-7 的担心
+部分成立，但 `fixed-4ops` / `round1-4ops` 的数据不支持改早停行为。R2-8 的前提不成立：
+全库只有 **1 篇**策略文档提到 H800（`tma_swizzle_bank_conflicts` 的目标架构列表，
+H800 本身是 sm_90a），不是“10+ 篇”，也不是历史统计来源；18 篇提 H100，与用户
+“历史统计来自 H100”的澄清一致，因此不按 R2-8 去改这些文档。R2-9 的 level1 事实
+成立（100 个 driver，0 个 `kb_poison`），但它属于 `kernel-cuda-init` 的改动，
+按 Fable 自己的前置条件需要用户批准，本轮只记录、不改。
+
+### 5.1 R2-1 真空探针失败时 `verified` 记 unknown —— 接受
+
+- 现状确认：`_probe_vacuous_verification` 捕获异常后直接 return，`self.vacuous`
+  保持 False，所有记录写 `verified=true`；这确实把“探针失败/未知”伪装成“校验可信”。
+- 方案：增加 `self.verification_known`（初始 False）；探针成功后才置 True；
+  `verified` 记为 `True`（known 且不空）／`False`（known 且空）／`None`（unknown）。
+  `versions.jsonl` 和 `log_step` 的 `verified` 字段允许 `None`，注释写明 `null = unknown`。
+  `UNVERIFIED.txt` 只在 `vacuous=True` 时写，unknown 只写 warning 日志。
+- 测试：探针抛异常时 V0 的 `verified` 为 `None`，不写 `UNVERIFIED.txt`；现有 vacuous
+  测试保持 `False`。风险低，历史读取把 `true/false` 当布尔值仍成立。
+
+### 5.2 R2-2 无法解析的 LLM 回复仍是静默回退 —— 接受
+
+- 现状确认：`diagnose` 的 `match_name` 失败直接返回 `names[0]`，`choose_technique`
+  的未知选择走确定性 fallback，两者都没有设置 `fallback`，也没有 error event。
+  `parse_field` 只接受行首 `FIELD:`，markdown 前缀会静默丢字段。
+- 方案：新增 `UNPARSED_FALLBACK = "unparsed answer"`；字段缺失或名字不匹配时设置
+  fallback，并写 `error_events.jsonl`（raw 回复截到 500 字符）。`parse_field` 用正则
+  容忍行首 `-`、`*`、`+`、`1.`/`1)`、`**`、反引号和空格，不改 prompt。
+- 测试：`- SELECTED_BOTTLENECK: ...` 能正确选中且 fallback 为空；完全缺字段时
+  fallback 标记与 error event 都存在；选策略同样覆盖。风险：解析更宽松，但只影响
+  `parse_field` 的调用方（诊断/选策略/早停/生成重排）。
+
+### 5.3 R2-3 方向阶段的 LLM 故障被标成编译错误 —— 接受，并扩大修正面
+
+- 现状确认：`classify_error(NoResponseError)` 走 `classify_failure` 的默认分支，
+  返回 COMPILATION ERROR；`repair_stop_text(exc)` 默认 phase 是 repair，文案说修复。
+- 方案：新增 `direction_error_type` 和 `repair_stop_text(..., phase="direction")`；
+  方向阶段所有异常（不只是 NoResponseError）都用方向文案，避免 `NcuError` 等也被
+  默认成编译错误。`error_kind` 对方向异常记 `direction`（LLM 故障仍记 `llm`）。
+- 测试：构造 `NoResponseError(kb_stop=empty-response)` 跑一步，`error_events.jsonl`
+  的 `error_type` 不含 COMPILATION，step 行提到 direction/方向而不是 repair。
+- 风险：只改日志/文案，不改控制流。
+
+### 5.4 R2-4 真空提交写两条测量行 —— 接受
+
+- 现状确认：commit 分支先写一条带 `e2e_ms` 的 WARNING 行，再写正常提交行，
+  按测量行统计会重复计数。
+- 方案：删除额外的 WARNING 行，把 `WARNING: committed Vn is UNVERIFIED ...`
+  并入正常提交行的 message；该行仍是唯一的 e2e 行，`verified=false`。
+- 测试：真空提交一次，该 step 只有一条 `e2e_ms != None` 的行，且 message 含 WARNING。
+- 风险：低；`UNVERIFIED.txt` 和文件末尾提示保留。
+
+### 5.5 R2-5 `STEP_LLM_BUDGET_S` 的语义与初始化超时 —— 接受第二种语义
+
+- 现状确认：config 注释说“一次优化步内所有 LLM 调用”，agent 注释和实现却从 step
+  开始计时，GPU/NCU/编译时间也计入；`initialize()` 完全没有 deadline。两处矛盾。
+- 选择：保留名字 `STEP_LLM_BUDGET_S`，**从该 step 的第一次 LLM 调用开始计时**。
+  用一个惰性时钟在首次调用时写入 deadline，之后本 step 的所有 LLM 调用共享；
+  GPU/NCU/编译时间不再消耗预算。这样名字与语义一致，也比改名/改所有调用方小。
+- `initialize()` 给 `repair_until_valid` 传 `2 × STEP_LLM_BUDGET_S` 的 deadline；
+  到期按初始化失败处理，错误信息里带 budget 原因。
+- 测试：惰性时钟在“先等 GPU、再第一次调用”时从第一次调用起算；initialize 传入的
+  deadline 约为 now + 2×budget；预算异常走初始化失败路径。风险低。
+
+### 5.6 R2-6 “Upstream reference” 约定 —— 接受，修正文档数
+
+- 现状核对：24 篇（不是 25）以 `Upstream reference:` 开头；其余 110 篇以
+  ` ```cuda ` 开头；注入区没有 http 链接（已用 `KnowledgeBase.load()` 全量扫描）。
+- 方案：在 `_load_strategy_docs` / `_load_combinations` 加载期校验 Code Example
+  必须是闭合的 ` ```cuda ` 块或以 `Upstream reference:` 开头，违反抛 `KnowledgeError`。
+  把 24 篇尾部的“project's verified workers are sm_86 (A40)”改为中性的
+  “the current deployment targets sm_86”；`arch_compatible` 的过滤逻辑不变。
+  新增测试：加载期校验（合成违反样例）+ 全量注入区无 http。
+- 说明：不删除 `knowledge_base/gpu/h800_*.md` 等硬件文档；它们是硬件事实，不是统计来源。
+
+### 5.7 R2-7 早停可能在提交后过快触发 —— 先出数据，不改行为
+
+两轮回归的数据（`versions.jsonl` + `run.log`）：
+
+| 实验/算子 | 提交步 | 停止步 | 停止距最后提交 | 最后提交增益 |
+|---|---|---|---|---|
+| fixed-4ops/003 | 1,3,7,9,13 | 13 | 0 | 1.074x |
+| fixed-4ops/021 | 无 | 5 | — | — |
+| fixed-4ops/050 | 2,3,4,7 | 7 | 0 | 1.135x |
+| fixed-4ops/089 | 1 | 5 | 4 | 7.12x（唯一提交） |
+| round1-4ops/003 | 1 | 5 | 4 | 6.73x（唯一提交） |
+| round1-4ops/021 | 无 | 5 | — | — |
+| round1-4ops/050 | 1,2,4,9,10 | 13（用户停止） | 3 | 1.065x |
+| round1-4ops/089 | 1 | 5 | 4 | 6.89x（唯一提交） |
+
+结论：8 个算子里 2 个在最后提交的同一步停止（fixed-4ops 的 003/050），但它们分别
+已有 5 次和 4 次提交，且早停理由分别给出 78.67% SM SOL 和 77.27%/77.27% 的
+compute/memory 双饱和；没有证据表明再走 1–2 步能找到过门槛的增益。其余算子在提交后
+4 步（或用户停止前 3 步）才停。**不加 `EARLY_STOP_MIN_SINCE_COMMIT`**；若以后出现
+“首次提交后 1 步内停止”的样本，再按 Fable 的默认 2 实施。
+
+### 5.8 R2-8 H100/H800 来源一致性 —— 部分拒绝
+
+- 事实核对：`grep -rl H800 knowledge_base/strategies/*.md` 只有 1 个文件：
+  `tma_swizzle_bank_conflicts.md` 的 “Target architecture is sm_90+ (H100 / H800 / H200)”。
+  这是架构兼容列表，不是“历史统计来自 H800”的声明；H800 是 sm_90a，和 H100 同族。
+  另有 4 篇 `knowledge_base/gpu/h800_*.md`/`h100_*.md` 是硬件参考文档，不是统计来源。
+- 因此不执行“统一 10+ 篇策略文档”的改动（前提不成立）。在 `docs/open_issues.md`
+  记录：历史统计来源是 H100（用户澄清）；H800 只作为 sm_90a 硬件文档/兼容目标保留。
+- 风险：无代码改动；避免把正确的硬件文档误删/误改。
+
+### 5.9 R2-9 level1 多 shape 驱动加固 —— 待用户批准
+
+- 事实核对：`level1/` 100 个目录，`grep kb_poison` 0 个；`level1-oneshape/` 已加固。
+- 当前 agent 回归使用 `level1-oneshape/`，`level1/` 不在本轮范围；且 Fable 自己写明
+  “改动仍在 kernel-cuda-init，需用户确认”。本轮不动 kernel-cuda-init，只把事实和
+  建议（同样加 poison + 尖峰用例，跑 level1 100 seeds + 两个作弊内核）记录在这里。
+- 风险：若 level1 后续被用于真实评测，未加固的 driver 仍可能接受抽样/欠写作弊；
+  这是已知缺口，不是本轮可静默修改的范围。
