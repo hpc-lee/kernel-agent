@@ -10,14 +10,14 @@ echo "=========================================="
 echo "KernelAgent Single-Shape Optimization"
 echo "=========================================="
 
-EXPERIMENT_NAME="level1-oneshape"
+EXPERIMENT_NAME="fixed-4ops"
 
 # Gateway model name (sent in the API request).
 export MODEL=deepseek-flash
 # Output directory name under output/ (filesystem-safe; may differ from MODEL).
 export OUTPUT_MODEL_NAME=deepseek-v4.1-flash
 
-export NUM_ITERATIONS=200
+export NUM_ITERATIONS=30
 # Reasoning effort: low / high / max.
 export REASONING_EFFORT=max
 
@@ -33,12 +33,16 @@ COMPILE_SERVER_URL="http://localhost:2011"
 GPU_SERVER_URL="http://localhost:2002"
 export COMPILE_SERVER_URL GPU_SERVER_URL
 
+# Keep one operator at a time so timings are comparable across runs.
 CONCURRENCY=1
 
-# Every operator task must be listed explicitly.
+# Fixed regression set: every run uses exactly these four operators.
+# Do not add or remove entries here unless the regression protocol changes.
 OPERATOR_PATHS=(
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/001_Square_matrix_multiplication"
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/002_Standard_matrix_multiplication"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/003_Batched_matrix_multiplication"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/021_Sigmoid"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/050_conv_standard_2D__square_input__square_kernel"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/089_cumsum"
 )
 
 echo "Checking shared services and resolving GPU target..."
@@ -54,7 +58,7 @@ echo "  Gateway model: $MODEL"
 echo "  Output model dir: $OUTPUT_MODEL_NAME"
 echo "  Experiment: $EXPERIMENT_NAME"
 echo "  GPU: $GPU_MODEL / $GPU_FORM_FACTOR ($GPU_SM)"
-echo "  Iterations: $NUM_ITERATIONS"
+echo "  Max steps: $NUM_ITERATIONS"
 echo "  Compile service: $COMPILE_SERVER_URL"
 echo "  GPU service: $GPU_SERVER_URL"
 echo "  Concurrency: $CONCURRENCY"

@@ -107,7 +107,7 @@ async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
 
             phase = "optimization"
             job_logger.info(
-                f"Starting optimization with {config.NUM_ITERATIONS} iterations"
+                f"Starting optimization with {config.NUM_ITERATIONS} max steps"
             )
             await agent.run()
             job_logger.info(

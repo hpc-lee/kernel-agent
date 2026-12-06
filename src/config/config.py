@@ -82,7 +82,7 @@ class SystemConfig:
 - GPU: {cls.GPU_MODEL} / {cls.GPU_FORM_FACTOR} ({cls.GPU_SM})
 - Compiler server: {cls.COMPILE_SERVER_URL}
 - GPU server: {cls.GPU_SERVER_URL}
-- Iterations: {cls.NUM_ITERATIONS}
+- Max steps: {cls.NUM_ITERATIONS}
 """
         logger.info(f"Config:\n{config_str}")
 
