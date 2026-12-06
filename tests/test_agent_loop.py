@@ -456,6 +456,48 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["stage"], "generate_llm")
         self.assertEqual(self.agent.version_count, 2)
 
+    async def test_step_budget_fault_ends_the_step_but_continues(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        budget = NoResponseError("step budget")
+        budget.kb_stop = "step-budget"
+        patches = self._loop_patches(
+            AsyncMock(return_value=choice()),
+            [validation("candidate", 0.5)],
+        )
+        generate = AsyncMock(side_effect=[budget, "candidate"])
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.technique_fails, {})
+        first_step = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if json.loads(line)["step"] == 1
+        ][-1]
+        self.assertIn("LLM time budget", first_step["message"])
+        self.assertEqual(self.agent.version_count, 2)
+
+    async def test_direction_budget_fault_does_not_trip_the_limit(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        budget = NoResponseError("step budget")
+        budget.kb_stop = "step-budget"
+        patches = self._loop_patches(
+            AsyncMock(return_value=choice()),
+            [validation("candidate", 0.5)],
+        )
+        diagnose = AsyncMock(side_effect=[budget, diagnosis()])
+        with patches[0], patch(
+            "src.agents.selection.diagnose", new=diagnose
+        ), patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.direction_failures, 0)
+        self.assertEqual(self.agent.version_count, 2)
+
     async def test_failed_step_logs_the_real_stop_reason_and_repair_count(self):
         """Through the real repair loop: three identical errors, two repairs."""
         from tests.test_selection import FakeChat, FakeEvaluator

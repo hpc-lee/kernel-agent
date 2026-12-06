@@ -42,6 +42,10 @@ class SystemConfig:
     LLM_MAX_LENGTH_ATTEMPTS = int(
         os.getenv("LLM_MAX_LENGTH_ATTEMPTS", "10")
     )
+    # Wall-clock budget for all LLM calls in one optimization step. When it
+    # expires the step ends as an LLM fault (not a technique failure) and the
+    # loop continues. Zero or negative disables the budget.
+    STEP_LLM_BUDGET_S = float(os.getenv("STEP_LLM_BUDGET_S", "1800"))
     # Only consider early stopping after this many optimization steps and
     # only immediately after a new version has been committed.
     EARLY_STOP_MIN_STEPS = max(1, int(os.getenv("EARLY_STOP_MIN_STEPS", "5")))

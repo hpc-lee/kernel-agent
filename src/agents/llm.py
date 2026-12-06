@@ -64,6 +64,7 @@ class ChatModel(Protocol):
         step: int,
         purpose: str = "",
         attempt: int | None = None,
+        deadline: float | None = None,
     ) -> str: ...
 
 
@@ -219,6 +220,7 @@ class OpenAIChatModel:
         step: int,
         purpose: str = "",
         attempt: int | None = None,
+        deadline: float | None = None,
     ) -> str:
         base_call_id = f"step{step}_{self._purpose_slug(purpose)}"
         if attempt is not None:
@@ -242,15 +244,47 @@ class OpenAIChatModel:
                     request_prompt,
                 )
 
+            remaining = (
+                None
+                if deadline is None
+                else deadline - time.monotonic()
+            )
+            if remaining is not None and remaining <= 0:
+                self._warn(
+                    f"LLM call {base_call_id} skipped: the step's LLM time "
+                    "budget is already exhausted"
+                )
+                raise _budget_error(base_call_id)
+
             start = time.monotonic()
             try:
-                response = await llm_request_retry(
+                request = llm_request_retry(
                     [{"role": "user", "content": request_prompt}],
                     model=self.model,
                     logger=self.logger,
                     max_retries=self.max_retries,
                     max_tokens=config.LLM_MAX_TOKENS,
                 )
+                if remaining is None:
+                    response = await request
+                else:
+                    # The retry loop and its backoff also live inside this
+                    # deadline: a hung gateway cannot outlast the step.
+                    response = await asyncio.wait_for(request, timeout=remaining)
+            except asyncio.TimeoutError as exc:
+                elapsed_s = time.monotonic() - start
+                self._record_call(
+                    call_id,
+                    step,
+                    attempt,
+                    request_prompt,
+                    error=exc,
+                    elapsed_s=elapsed_s,
+                )
+                self._warn(
+                    f"LLM call {base_call_id} hit the step's LLM time budget"
+                )
+                raise _budget_error(base_call_id) from exc
             except Exception as exc:
                 elapsed_s = time.monotonic() - start
                 self._record_call(
@@ -404,6 +438,15 @@ def _no_response_error(message: str) -> NoResponseError:
     """An LLM call that produced no usable text (empty or fully truncated)."""
     exc = NoResponseError(message)
     exc.kb_stop = "empty-response"
+    return exc
+
+
+def _budget_error(call_id: str) -> NoResponseError:
+    """The step's LLM wall-clock budget expired."""
+    exc = NoResponseError(
+        f"LLM call {call_id} exceeded the step's LLM time budget"
+    )
+    exc.kb_stop = "step-budget"
     return exc
 
 

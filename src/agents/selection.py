@@ -289,6 +289,7 @@ _REPAIR_STOP_TEXT = {
     "repeated-error": "it kept failing with the same error",
     "llm-error": "the repair request itself failed",
     "empty-response": "the repair reply was empty",
+    "step-budget": "the step's LLM time budget was exhausted",
     "parse-error": "the repair reply contained no code block",
 }
 
@@ -314,6 +315,7 @@ def stopped_on_llm_fault(exc: BaseException) -> bool:
         "llm-error",
         "parse-error",
         "empty-response",
+        "step-budget",
     )
 
 
@@ -324,6 +326,11 @@ def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
     budget runs out, so the log must not claim exhaustion unconditionally.
     """
     if phase == "generate":
+        if getattr(exc, "kb_stop", "") == "step-budget":
+            return (
+                "the step's LLM time budget was exhausted before any "
+                "candidate was validated"
+            )
         return "generation failed before any candidate was validated"
     attempts = getattr(exc, "kb_attempts", None)
     label = _REPAIR_STOP_TEXT.get(getattr(exc, "kb_stop", ""))
@@ -529,6 +536,7 @@ async def diagnose(
     history: str = "",
     exclude=None,
     verification_warning: str = "",
+    deadline: float | None = None,
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
@@ -583,7 +591,9 @@ async def diagnose(
         measurement.ncu_kernels[0] if measurement.ncu_kernels else None
     )
     try:
-        text = await chat.complete(prompt.text, step=step, purpose="diagnose")
+        text = await chat.complete(
+            prompt.text, step=step, purpose="diagnose", deadline=deadline
+        )
         _require_answer(text, "diagnosis")
     except Exception as exc:
         logger.warning(f"LLM bottleneck selection failed: {exc}")
@@ -711,6 +721,7 @@ async def choose_technique(
     history=None,
     exclude=(),
     verification_warning: str = "",
+    deadline: float | None = None,
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted.
 
@@ -750,7 +761,7 @@ async def choose_technique(
     fallback = ""
     try:
         text = await chat.complete(
-            prompt.text, step=step, purpose="technique"
+            prompt.text, step=step, purpose="technique", deadline=deadline
         )
         _require_answer(text, "technique")
     except Exception as exc:
@@ -869,6 +880,7 @@ async def generate(
     logger,
     commit_rule: str = "",
     verification_warning: str = "",
+    deadline: float | None = None,
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -889,7 +901,9 @@ async def generate(
         selection_reason=choice.reason,
         commit_rule=commit_rule,
     )
-    text = await chat.complete(prompt.text, step=step, purpose="generate")
+    text = await chat.complete(
+        prompt.text, step=step, purpose="generate", deadline=deadline
+    )
     _require_answer(text, "generation")
     try:
         return parse_code_fence(text)
@@ -904,7 +918,9 @@ async def generate(
         target_kernel=diagnosis.target_kernel or "",
         driver_code=driver_code,
     )
-    text = await chat.complete(reformat.text, step=step, purpose="reformat")
+    text = await chat.complete(
+        reformat.text, step=step, purpose="reformat", deadline=deadline
+    )
     _require_answer(text, "reformat")
     try:
         return parse_code_fence(text)
@@ -928,6 +944,7 @@ async def should_stop_early(
     commit_gate: float | None = None,
     recent_results: str = "",
     verification_warning: str = "",
+    deadline: float | None = None,
 ) -> bool:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
@@ -956,7 +973,7 @@ async def should_stop_early(
     )
     try:
         text = await chat.complete(
-            prompt.text, step=step, purpose="early_stop"
+            prompt.text, step=step, purpose="early_stop", deadline=deadline
         )
     except Exception as exc:
         logger.warning(
@@ -1007,6 +1024,7 @@ async def repair_until_valid(
     route: str = "",
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
+    deadline: float | None = None,
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure.
 
@@ -1160,7 +1178,11 @@ async def repair_until_valid(
             )
             try:
                 text = await chat.complete(
-                    prompt.text, step=step, purpose="repair", attempt=attempt
+                    prompt.text,
+                    step=step,
+                    purpose="repair",
+                    attempt=attempt,
+                    deadline=deadline,
                 )
             except Exception as repair_exc:
                 artifacts.log_error(

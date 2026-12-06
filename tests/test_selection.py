@@ -43,11 +43,21 @@ class FakeChat:
         self.calls = []
         self.steps = []
         self.prompts = []
+        self.deadlines = []
 
-    async def complete(self, prompt, *, step=None, purpose="", attempt=None):
+    async def complete(
+        self,
+        prompt,
+        *,
+        step=None,
+        purpose="",
+        attempt=None,
+        deadline=None,
+    ):
         self.calls.append(purpose)
         self.steps.append((step, purpose, attempt))
         self.prompts.append(prompt)
+        self.deadlines.append(deadline)
         return self.responses.pop(0)
 
 

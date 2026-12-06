@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 
 from ..config import config
@@ -282,7 +283,11 @@ class KernelAgent:
         return excluded
 
     async def _check_early_stop(
-        self, current_code: str, current_e2e: float, measurement=None
+        self,
+        current_code: str,
+        current_e2e: float,
+        measurement=None,
+        deadline: float | None = None,
     ) -> bool:
         """Ask whether the current kernel is at its practical ceiling.
 
@@ -320,6 +325,7 @@ class KernelAgent:
                     f"- {lesson}" for lesson in self.lessons[-6:]
                 ),
                 verification_warning=self._verification_warning(),
+                deadline=deadline,
                 logger=self.agent_logger,
             )
         except Exception as exc:
@@ -343,6 +349,13 @@ class KernelAgent:
             self.agent_logger.info(
                 f"=== Step {self.step_count}/{self.num_iterations} "
                 f"(current e2e: {current_e2e} ms) ==="
+            )
+            # Cap the LLM wall clock for this step; a hung gateway must not
+            # stall the whole operator. GPU work also counts toward the
+            # deadline, so the budget is deliberately conservative.
+            step_budget = config.STEP_LLM_BUDGET_S
+            deadline = (
+                time.monotonic() + step_budget if step_budget > 0 else None
             )
 
             code_key = hashlib.sha256(
@@ -403,6 +416,7 @@ class KernelAgent:
                     history=self._diagnosis_history(),
                     exclude=excluded,
                     verification_warning=self._verification_warning(),
+                    deadline=deadline,
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
@@ -424,6 +438,7 @@ class KernelAgent:
                         history=self._diagnosis_history(),
                         exclude=excluded,
                         verification_warning=self._verification_warning(),
+                        deadline=deadline,
                     )
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
@@ -442,10 +457,41 @@ class KernelAgent:
                     history=self._technique_history(),
                     exclude=frozenset(self.tried_on_version),
                     verification_warning=self._verification_warning(),
+                    deadline=deadline,
                 )
             except Exception as exc:
-                self.direction_failures += 1
                 report = extract_error_report(exc)
+                if selection.stopped_on_llm_fault(exc):
+                    # A budget/empty-reply fault says nothing about whether
+                    # the direction itself is workable; end this step only.
+                    self.direction_failures = 0
+                    stop_text = selection.repair_stop_text(exc)
+                    artifacts.log_error(
+                        self.folder,
+                        step=self.step_count,
+                        attempt=None,
+                        stage="direction_llm",
+                        error_kind="llm",
+                        error_type=classify_error(exc),
+                        raw_error=str(exc),
+                        report=report,
+                        code=current_code,
+                    )
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: direction LLM fault: "
+                        f"{stop_text}"
+                    )
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=None,
+                        technique=None,
+                        success=False,
+                        e2e_ms=None,
+                        message=f"step {self.step_count}: {stop_text}",
+                    )
+                    continue
+                self.direction_failures += 1
                 artifacts.log_error(
                     self.folder,
                     step=self.step_count,
@@ -547,6 +593,7 @@ class KernelAgent:
                     logger=self.agent_logger,
                     commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
+                    deadline=deadline,
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -565,6 +612,7 @@ class KernelAgent:
                     logger=self.agent_logger,
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
+                    deadline=deadline,
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -777,7 +825,10 @@ class KernelAgent:
                     self.next_drought_ask = drought * 2
                 probe = None if committed else measurement
                 if await self._check_early_stop(
-                    current_code, current_e2e, measurement=probe
+                    current_code,
+                    current_e2e,
+                    measurement=probe,
+                    deadline=deadline,
                 ):
                     break
 

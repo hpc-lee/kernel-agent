@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,7 @@ class FakeChat:
         step: int,
         purpose: str = "",
         attempt: int | None = None,
+        deadline: float | None = None,
     ) -> str:
         return "ok"
 
@@ -305,6 +307,22 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[0]["truncation"], "answer")
             self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
+
+    async def test_expired_step_deadline_skips_the_request(self):
+        chat = OpenAIChatModel(model="m")
+        mock = AsyncMock()
+        with patch("src.agents.llm.llm_request_retry", new=mock):
+            with self.assertRaises(NoResponseError) as ctx:
+                await chat.complete(
+                    "prompt",
+                    step=1,
+                    purpose="generate",
+                    deadline=time.monotonic() - 1,
+                )
+        self.assertEqual(
+            getattr(ctx.exception, "kb_stop", ""), "step-budget"
+        )
+        mock.assert_not_awaited()
 
     async def test_empty_answer_with_a_normal_finish_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
