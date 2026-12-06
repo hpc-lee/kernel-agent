@@ -946,38 +946,45 @@ class KernelEvaluator:
         except Exception as e:
             raise CompileError(str(e)) from e
 
+        binary = Path(binary_path)
         try:
-            run_result = await run_gpu_executable(
-                Path(binary_path),
-                3600,
-                job_name=f"{filepath} (validate)",
-            )
-            stdout, stderr = run_result
-            self.last_e2e_device = getattr(run_result, "device", None)
-        except ExecutionError as e:
-            # A numerics failure makes the driver exit non-zero, so the GPU
-            # service reports it as an execution failure. Re-classify it from
-            # the driver's FAIL/failed lines; only true runtime errors remain
-            # ExecutionError.
-            text = str(e)
-            if "FAIL " in text or "failed:" in text:
-                raise NumericsError(text) from e
+            try:
+                run_result = await run_gpu_executable(
+                    binary,
+                    3600,
+                    job_name=f"{filepath} (validate)",
+                )
+                stdout, stderr = run_result
+                self.last_e2e_device = getattr(run_result, "device", None)
+            except ExecutionError as e:
+                # A numerics failure makes the driver exit non-zero, so the
+                # GPU service reports it as an execution failure. Re-classify
+                # it from the driver's FAIL/failed lines; only true runtime
+                # errors remain ExecutionError.
+                text = str(e)
+                if "FAIL " in text or "failed:" in text:
+                    raise NumericsError(text) from e
+                raise
+
+            if not has_passed(stdout):
+                raise NumericsError(
+                    "The numerics verification failed. Please check your "
+                    "implementation carefully and try again.\n"
+                    f"stdout:\n{stdout}\nstderr:\n{stderr}"
+                )
+
+            bench = parse_bench_lines(stdout)
+            self.last_shape_bench = bench
+            self.last_e2e_geomean = e2e_geomean(bench)
+
+            if self._stress_driver:
+                await self._run_stability_stress(binary, filepath)
+        except BaseException:
+            # The caller only receives the path on success; a rejected
+            # candidate must not leave its ~1 MB binary behind.
+            binary.unlink(missing_ok=True)
             raise
-
-        if not has_passed(stdout):
-            raise NumericsError(
-                "The numerics verification failed. Please check your "
-                "implementation carefully and try again.\n"
-                f"stdout:\n{stdout}\nstderr:\n{stderr}"
-            )
-
-        bench = parse_bench_lines(stdout)
-        self.last_shape_bench = bench
-        self.last_e2e_geomean = e2e_geomean(bench)
-
-        if self._stress_driver:
-            await self._run_stability_stress(Path(binary_path), filepath)
-        return Path(binary_path)
+        return binary
 
     async def _run_stability_stress(self, binary_path: Path, filepath: Path):
         """Run 1 + 16 repeated launches; judge execution faults only."""

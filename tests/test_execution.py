@@ -368,6 +368,34 @@ class EvaluatorDeviceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.evaluator.last_e2e_geomean, 1.5)
         self.assertEqual(self.evaluator.last_e2e_device, "2")
 
+    async def test_failed_validation_removes_the_binary(self):
+        binary_name = self._binary()
+        with patch(
+            "src.agents.execution.compile_cu",
+            new=AsyncMock(return_value=binary_name),
+        ), patch(
+            "src.agents.execution.run_gpu_executable",
+            new=AsyncMock(
+                side_effect=ExecutionError("Timeout: killed after 3600 s")
+            ),
+        ):
+            with self.assertRaises(ExecutionError):
+                await self.evaluator.compile_and_validate(Path("current.cu"))
+        self.assertFalse(Path(binary_name).exists())
+
+    async def test_numerics_failure_removes_the_binary(self):
+        binary_name = self._binary()
+        with patch(
+            "src.agents.execution.compile_cu",
+            new=AsyncMock(return_value=binary_name),
+        ), patch(
+            "src.agents.execution.run_gpu_executable",
+            new=AsyncMock(return_value=("failed: 0/2 checks\n", "")),
+        ):
+            with self.assertRaises(NumericsError):
+                await self.evaluator.compile_and_validate(Path("current.cu"))
+        self.assertFalse(Path(binary_name).exists())
+
     async def test_missing_device_on_the_result_leaves_it_unset(self):
         binary_name = self._binary()
         stdout = 'passed: 1/1 checks\nBENCH_LINE {"key": "s", "e2e_ms": 1.0}\n'
