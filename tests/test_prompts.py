@@ -374,8 +374,9 @@ class PromptBoundaryTests(unittest.TestCase):
                 self.assertNotIn("ANTI-CHEAT", self.names(prompt))
                 self.assertIn("FULL value range", prompt.text)
                 self.assertIn("Do not infer an input range", prompt.text)
-                self.assertIn("fp16/bf16/fp8 overflow", prompt.text)
-                self.assertIn("three-MMA big/small split", prompt.text)
+                self.assertIn("fp16/fp8 have a narrower exponent", prompt.text)
+                self.assertIn("3xTF32", prompt.text)
+                self.assertIn("Keep the harness dtype", prompt.text)
 
     def test_generation_carries_reasons_and_commit_rule(self):
         prompt = build_generation_prompt(

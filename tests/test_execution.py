@@ -421,7 +421,7 @@ class NarrowFloatTests(unittest.TestCase):
         from src.agents.errors import ContractError
         text = repair_guidance(classify_error(ContractError("x")), 1, "", "")
         self.assertIn("TF32", text)
-        self.assertIn("Remove every half-precision operand", text)
+        self.assertIn("Remove every fp16/bf16/fp8 operand", text)
 
 
 class VacuityProbeTests(unittest.IsolatedAsyncioTestCase):

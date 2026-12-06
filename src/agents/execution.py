@@ -527,16 +527,17 @@ def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) ->
         )
     if "contract" in kind:
         return (
-            "The kernel routes fp32 data through a half-precision type. FP16 "
-            "and BF16 have a narrower exponent than fp32, so large inputs "
-            "overflow to inf and small ones flush to zero - the driver's "
-            "O(1) inputs do not exercise that. Remove every half-precision "
-            "operand: keep "
-            "the tensor-core path only if it uses TF32 (which keeps fp32's "
-            "exponent) with the three-MMA big/small split and still meets the "
-            "harness tolerance over the full value range; otherwise compute "
-            "in fp32. Do NOT keep the half types and merely rescale or clamp "
-            "the inputs.\n"
+            "The kernel routes fp32/fp64 data through a narrower float type. "
+            "FP16/FP8 have a narrower exponent than fp32 and overflow or "
+            "underflow outside it; BF16/TF32 keep fp32's exponent but lose "
+            "mantissa bits (7 and 10 respectively), and for fp64 all of them "
+            "have a narrower exponent. The driver's O(1) inputs do not "
+            "exercise that. Remove every fp16/bf16/fp8 operand. For an fp32 "
+            "tensor-core path, keep TF32 only with a compensated hi/lo split "
+            "(the '3xTF32' big/small form with three MMAs) that still meets "
+            "the harness tolerance over the full value range; otherwise "
+            "compute in the harness dtype. Do NOT keep the narrow types and "
+            "merely rescale or clamp the inputs.\n"
         )
     if "stability" in kind:
         return (
@@ -839,9 +840,15 @@ def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
     This catches one concrete, repeatedly observed shortcut: an fp32 GEMM
     rewritten as an FP16 hi/lo split so it can use FP16 tensor cores. It
     passes a driver that only feeds O(1)-O(10) values and returns inf or
-    zeros outside roughly [1e-6, 6.5e4]. It is a type-level check only - it
-    does not see a single-pass TF32 downgrade or a function-level value-range
-    assumption (overflow in expf, x*x, etc.).
+    zeros outside roughly [1e-6, 6.5e4].
+
+    The policy is conservative: fp16/fp8 are exponent-unsafe for fp32,
+    bf16 is a mantissa downgrade on fp32 and exponent-unsafe for fp64, so
+    all three are rejected on fp32/fp64 harnesses.  TF32 is not flagged: it
+    keeps fp32's exponent and is handled by the tolerance contract instead.
+    This is a type-level check only - it does not see a single-pass TF32
+    downgrade or a function-level value-range assumption (overflow in expf,
+    x*x, etc.).
     """
     if harness_float_dtype(driver_code) is None:
         return []

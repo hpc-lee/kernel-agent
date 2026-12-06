@@ -881,9 +881,12 @@ async def repair_until_valid(
                     "narrower floating-point constructs: "
                     + ", ".join(narrow)
                     + f". A {dtype} operator must be correct for every "
-                    "finite input; FP16/BF16/FP8 do not preserve that "
-                    "range/precision (FP16 overflows above ~6.5e4 and "
-                    "flushes below ~1e-6)."
+                    "finite input; fp16/fp8 have a narrower exponent range, "
+                    "bf16 keeps fp32's exponent but only 7 mantissa bits, "
+                    "and all of them are exponent-unsafe for fp64. Keep the "
+                    "harness dtype; a TF32-based fp32 path is allowed only "
+                    "if it meets the harness tolerance over the full value "
+                    "range."
                 )
             failed_stage = "lint"
             lint_start = time.monotonic()
