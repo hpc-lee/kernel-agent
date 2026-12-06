@@ -19,7 +19,7 @@ class KnowledgeLoadTests(unittest.TestCase):
             "bottlenecks": 19,
             "optimizations": 139,
             "unique_techniques": 102,
-            "combination_refs": 36,
+            "combination_refs": 38,
             "strategy_docs": 102,
             "combination_docs": 30,
             "synergy": 39,
@@ -79,6 +79,41 @@ class KnowledgeLoadTests(unittest.TestCase):
         }
         self.assertIn("sm80_gemm_cpasync_multistage", compute)
         self.assertNotIn("api_overhead_stack", compute)
+
+    def test_architecture_filter_uses_family_not_numeric_order(self):
+        def techniques(sm):
+            return {
+                t.name
+                for t in self.kb.techniques_for(
+                    "compute_throughput_saturated", sm
+                )
+            }
+
+        sm90 = techniques("sm_90")
+        sm90a = techniques("sm_90a")
+        sm103a = techniques("sm_103a")
+        sm120 = techniques("sm_120")
+
+        # sm_90a features do not follow the numeric floor to later families.
+        self.assertNotIn("wgmma_async", sm90)
+        self.assertIn("wgmma_async", sm90a)
+        self.assertNotIn("wgmma_async", sm103a)
+        self.assertNotIn("wgmma_async", sm120)
+
+        # tcgen05 is Blackwell-datacenter, not consumer Blackwell.
+        self.assertNotIn("tcgen05_blackwell", sm90a)
+        self.assertIn("tcgen05_blackwell", sm103a)
+        self.assertNotIn("tcgen05_blackwell", sm120)
+
+        combos120 = {
+            c.name
+            for c in self.kb.combinations_for(
+                "compute_throughput_saturated", "sm_120"
+            )
+        }
+        self.assertNotIn("sm90_gemm_tma_warpspecialized", combos120)
+        self.assertNotIn("sm100_gemm_tcgen05_mainline", combos120)
+        self.assertIn("sm80_gemm_cpasync_multistage", combos120)
 
 
 class MatcherTests(unittest.TestCase):

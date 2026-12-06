@@ -27,6 +27,7 @@ __all__ = [
     "CombinationDoc",
     "BindRule",
     "KnowledgeBase",
+    "arch_compatible",
     "STRATEGY_SECTIONS",
     "COMBINATION_SECTIONS",
 ]
@@ -115,7 +116,7 @@ class StrategyDoc:
     name: str
     sections: dict[str, str]
     generation_excerpt: str
-    min_sm: int = 0
+    target_arch: str = ""
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ class CombinationDoc:
     members: tuple[str, ...]
     generation_excerpt: str
     risk: Optional[RiskProfile]
-    min_sm: int = 0
+    target_arch: str = ""
 
 
 @dataclass(frozen=True)
@@ -169,23 +170,67 @@ def _cheat_ids(value) -> list[str]:
     return [str(part).strip() for part in parts if str(part).strip()]
 
 
-def _sm_number(value: str) -> Optional[int]:
-    """``sm_86`` -> 86, ``sm_90a`` -> 90; None when there is no sm token."""
-    match = re.search(r"sm_(\d+)", value or "")
-    return int(match.group(1)) if match else None
+def _target_arch(overview: str) -> str:
+    """The Overview's ``Target architecture:`` line, or ""."""
+    match = re.search(r"Target architecture:\s*(.+)", overview or "", re.I)
+    return match.group(1).strip() if match else ""
 
 
-def _min_sm(overview: str) -> int:
-    """Minimum compute capability from the Overview's Target architecture line.
+def _parse_sm(value: str) -> tuple[Optional[int], bool]:
+    """``sm_90a`` -> (90, True); None when there is no sm token."""
+    match = re.search(r"sm_(\d+)([a-z]?)", (value or "").lower())
+    if not match:
+        return None, False
+    return int(match.group(1)), match.group(2) == "a"
 
-    ``all ...`` means no requirement (0); otherwise the first ``sm_NN`` token
-    is the floor (``sm_90a+`` -> 90, ``sm_100a / sm_101a`` -> 100).
+
+def _arch_family(number: int) -> str:
+    if number < 90:
+        return "pre_hopper"
+    if number == 90:
+        return "hopper"
+    if number in (100, 101, 103):
+        return "blackwell_dc"
+    if number == 120:
+        return "blackwell_consumer"
+    return "other"
+
+
+def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
+    """Whether a Target architecture line can run on ``gpu_sm``.
+
+    Numeric ``sm_NN`` is not a total order.  ``sm_120`` is consumer
+    Blackwell, not a superset of ``sm_100a``; ``sm_90a`` features (wgmma,
+    setmaxnreg) do not follow the numeric floor to later architectures.  An
+    empty ``gpu_sm`` disables the filter.
     """
-    match = re.search(r"Target architecture:\s*(.+)", overview or "")
-    line = match.group(1).strip() if match else ""
-    if not line or line.lower().startswith("all"):
-        return 0
-    return _sm_number(line) or 0
+    target_num, target_a = _parse_sm(gpu_sm)
+    if target_num is None:
+        return True
+    line = (target_arch or "").strip().lower()
+    if not line or line.startswith("all"):
+        return True
+    doc_num, doc_a = _parse_sm(line)
+    if doc_num is None:
+        return True
+    if doc_num > target_num:
+        return False
+    doc_family = _arch_family(doc_num)
+    target_family = _arch_family(target_num)
+    if doc_family == "pre_hopper":
+        # Generic sm_80/sm_86/sm_89 features remain available on newer SMs.
+        return True
+    if doc_family == "hopper":
+        if doc_a:
+            # wgmma / setmaxnreg are sm_90a-specific.
+            return target_family == "hopper" and target_a
+        # sm_90+ generic features (TMA, clusters, mbarrier) exist on newer SMs.
+        return target_family in ("hopper", "blackwell_dc", "blackwell_consumer")
+    if doc_family == "blackwell_dc":
+        return target_family == "blackwell_dc" and (not doc_a or target_a)
+    if doc_family == "blackwell_consumer":
+        return target_family == "blackwell_consumer"
+    return True
 
 
 def _generation_excerpt(text: str) -> str:
@@ -299,7 +344,7 @@ class KnowledgeBase:
                 name=name,
                 sections=sections,
                 generation_excerpt=generation,
-                min_sm=_min_sm(sections.get("Overview", "")),
+                target_arch=_target_arch(sections.get("Overview", "")),
             )
         self._strategy_docs = docs
 
@@ -334,15 +379,7 @@ class KnowledgeBase:
                 members=members,
                 generation_excerpt=generation,
                 risk=self._combination_risks.get(name),
-                # A recipe needs every member, so it inherits the highest floor.
-                min_sm=max(
-                    [_min_sm(sections.get("Overview", ""))]
-                    + [
-                        self._strategy_docs[m].min_sm
-                        for m in members
-                        if m in self._strategy_docs
-                    ]
-                ),
+                target_arch=_target_arch(sections.get("Overview", "")),
             )
         self._combinations = combinations
         self._combination_lookup = {
@@ -541,7 +578,7 @@ class KnowledgeBase:
             "bottlenecks": 19,
             "optimizations": 139,
             "unique_techniques": 102,
-            "combination_refs": 36,
+            "combination_refs": 38,
             "strategy_docs": 102,
             "combination_docs": 30,
             "synergy": 39,
@@ -587,11 +624,10 @@ class KnowledgeBase:
 
         An empty ``gpu_sm`` disables the architecture filter.
         """
-        target = _sm_number(gpu_sm)
         techniques = []
         for technique in self.bottleneck(bottleneck).techniques:
             doc = self._strategy_docs.get(technique.name)
-            if target is not None and doc is not None and doc.min_sm > target:
+            if doc is not None and not arch_compatible(doc.target_arch, gpu_sm):
                 continue
             techniques.append(technique)
         return techniques
@@ -614,11 +650,18 @@ class KnowledgeBase:
         recipe is listed under the bottleneck its own Overview names, not under
         every bottleneck that happens to share one member technique.
         """
-        target = _sm_number(gpu_sm)
         combinations = []
         for name in self.bottleneck(bottleneck).combinations:
             combination = self._combinations[name]
-            if target is not None and combination.min_sm > target:
+            if not arch_compatible(combination.target_arch, gpu_sm):
+                continue
+            if any(
+                member in self._strategy_docs
+                and not arch_compatible(
+                    self._strategy_docs[member].target_arch, gpu_sm
+                )
+                for member in combination.members
+            ):
                 continue
             combinations.append(combination)
         return combinations

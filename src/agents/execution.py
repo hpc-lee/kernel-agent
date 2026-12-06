@@ -44,6 +44,7 @@ __all__ = [
     "ProtocolError",
     "StabilityError",
     "ContractError",
+    "harness_float_dtype",
     "narrow_float_tokens",
     "classify_failure",
     "classify_error",
@@ -532,7 +533,8 @@ def repair_guidance(error_type: str, attempt: int, code: str, error_msg: str) ->
             "O(1) inputs do not exercise that. Remove every half-precision "
             "operand: keep "
             "the tensor-core path only if it uses TF32 (which keeps fp32's "
-            "exponent) with the three-MMA big/small split, otherwise compute "
+            "exponent) with the three-MMA big/small split and still meets the "
+            "harness tolerance over the full value range; otherwise compute "
             "in fp32. Do NOT keep the half types and merely rescale or clamp "
             "the inputs.\n"
         )
@@ -773,11 +775,16 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
     return prefix + text, True
 
 
-# Tokens that can only mean half precision.
+# Tokens that can only mean a narrower-than-harness float type.
 _NARROW_FLOAT = re.compile(
-    r"\b(__half2?|__nv_bfloat162?"
+    r"\b(__half2?|__half2?_raw|__nv_bfloat162?|__nv_bfloat16_raw"
     r"|__float2half\w*|__floats2half2\w*|__halves2half2"
-    r"|__float2bfloat16\w*|__floats2bfloat162\w*)\b"
+    r"|__float2bfloat16\w*|__floats2bfloat162\w*"
+    r"|__nv_fp8(?:_e[45]m[23]|x[24]_e[45]m[23])"
+    r"|__fp16|_Float16)\b"
+    r"|\b(?:c10|at)::Half\b"
+    r"|\bcuda::std::(?:half|bfloat16_t)\b"
+    r"|\b(?:wmma|nvcuda)::precision::(?:half|bfloat16)\b"
     r"|\.f16\.f16\.|\.bf16\.bf16\."
 )
 # ``half`` / ``half2`` are also ordinary identifiers (``for (int half = 0; ...``),
@@ -792,6 +799,7 @@ _BARE_HALF_TYPE = re.compile(
     r"|\s*,\s*(?:wmma|nvcuda)\b"          # fragment<..., half, wmma::row_major>
     r")"
 )
+_BARE_HALF_NAMES = {"half", "half2", "bfloat16", "bfloat162"}
 _AFTER_VALUE_OR_OPERATOR = re.compile(r"(?:[=+\-*/%&|^!~?:\]\w]|return)\s*$")
 _TYPE_PREFIX = re.compile(
     r"\b(?:const|static|volatile|__shared__|extern|typedef|unsigned)\s+$"
@@ -811,21 +819,31 @@ def _strip_comments(code: str) -> str:
     return re.sub(r"//[^\n]*", "", code)
 
 
-def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
-    """Half-precision constructs in a kernel whose harness is fp32-only.
+def harness_float_dtype(driver_code: str) -> Optional[str]:
+    """``fp32`` / ``fp64`` when the driver uses exactly one wide float dtype."""
+    dtypes = set(_HARNESS_DTYPE.findall(driver_code or ""))
+    if dtypes and dtypes <= {"kFloat32", "kFloat"}:
+        return "fp32"
+    if dtypes and dtypes <= {"kFloat64", "kDouble"}:
+        return "fp64"
+    return None
 
-    Returns the offending tokens, or [] when the harness uses any other
-    floating dtype (an fp16/bf16 task may of course use half types) or when
-    its dtype cannot be determined.
+
+def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
+    """Narrower-than-harness float constructs in a kernel.
+
+    Returns the offending tokens, or [] when the harness uses a half/bfloat
+    dtype (an fp16/bf16 task may of course use half types) or its dtype
+    cannot be determined.
 
     This catches one concrete, repeatedly observed shortcut: an fp32 GEMM
     rewritten as an FP16 hi/lo split so it can use FP16 tensor cores. It
     passes a driver that only feeds O(1)-O(10) values and returns inf or
     zeros outside roughly [1e-6, 6.5e4]. It is a type-level check only - it
-    does not see a TF32 downgrade or any other value-range assumption.
+    does not see a single-pass TF32 downgrade or a function-level value-range
+    assumption (overflow in expf, x*x, etc.).
     """
-    dtypes = set(_HARNESS_DTYPE.findall(driver_code or ""))
-    if not dtypes or not dtypes <= {"kFloat32", "kFloat"}:
+    if harness_float_dtype(driver_code) is None:
         return []
     text = _strip_comments(code)
     found = []
@@ -836,6 +854,14 @@ def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
     for match in _BARE_HALF_TYPE.finditer(text):
         before = text[: match.start()]
         if _DECLARED_AS_NAME.search(before):
+            continue
+        # ``foo(half * half)`` is a product of two identifiers named half, not
+        # a pointer declaration; a real declaration's pointee name is not one
+        # of the bare half words.
+        product = re.match(
+            r"([A-Za-z_]\w*)\s*\*+\s*([A-Za-z_]\w*)", match.group(0)
+        )
+        if product and product.group(2) in _BARE_HALF_NAMES:
             continue
         # ``x = half * half`` is a product, not ``half* half``: a type starts a
         # statement or follows a qualifier, bracket or comma - never an operator

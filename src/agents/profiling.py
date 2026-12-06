@@ -1,4 +1,4 @@
-"""NCU collection: a one-metric probe pass, then a 30-metric detail pass.
+"""NCU collection: a one-metric probe pass, then a detail-metric pass.
 
 Both passes run against the dedicated ``ncu_driver.cpp`` (one launch per
 kernel, no validation loop), so NCU replay does not time out. The probe
@@ -32,11 +32,11 @@ __all__ = [
     "format_ncu_details_as_csv",
     "PROFILE_METRIC_GROUPS",
     "PROFILE_METRICS",
-    "UTILIZATION_METRICS",
 ]
 
 # Detail metrics, grouped for prompt rendering: the 30 from ncu_profiling.md
 # plus the FP64 pipe, L2 atomic traffic, and the remaining warp-stall reasons.
+# Names and suffixes verified with `ncu --query-metrics` on NCU 2022.3 / A40.
 PROFILE_METRIC_GROUPS = [
     (
         "Duration & Throughput (SOL)",
@@ -165,10 +165,6 @@ PROFILE_METRIC_GROUPS = [
                 "Stall: math pipe throttle (execution pipe busy)",
             ),
             (
-                "smsp__warp_issue_stalled_not_selected_per_warp_active.pct",
-                "Stall: not selected (ready, scheduler picked another warp)",
-            ),
-            (
                 "smsp__warp_issue_stalled_no_instruction_per_warp_active.pct",
                 "Stall: no instruction (fetch / instruction cache)",
             ),
@@ -202,18 +198,6 @@ PROFILE_METRIC_GROUPS = [
 ]
 
 PROFILE_METRICS = [metric for _, items in PROFILE_METRIC_GROUPS for metric, _ in items]
-
-UTILIZATION_METRICS = [
-    "smsp__cycles_active.avg.pct_of_peak_sustained_elapsed",
-    "dram__throughput.avg.pct_of_peak_sustained_elapsed",
-    "lts__t_sectors.avg.pct_of_peak_sustained_elapsed",
-    "l1tex__data_pipe_lsu_wavefronts_mem_shared.avg.pct_of_peak_sustained_elapsed",
-    "smsp__inst_executed_pipe_fp64.avg.pct_of_peak_sustained_active",
-    "smsp__pipe_fma_cycles_active.avg.pct_of_peak_sustained_active",
-    "smsp__inst_executed_pipe_fp16.avg.pct_of_peak_sustained_active",
-    "sm__pipe_tensor_op_hmma_cycles_active.avg.pct_of_peak_sustained_active",
-    "smsp__sass_thread_inst_executed_op_integer_pred_on.avg.pct_of_peak_sustained_active",
-]
 
 
 def parse_csv_from_log(
@@ -359,19 +343,6 @@ class KernelProfiler:
             return float(value) * 1e-3
         return float(value)
 
-    def _select_top_kernel(self, df: pd.DataFrame) -> Tuple[str, dict]:
-        """Return (top kernel base name, {kernel: ms}) from a detail CSV."""
-        df = df.copy()
-        df["_kernel"] = self._base_kernel_names(df)
-        durations = {
-            str(name): self._duration_ms(group)
-            for name, group in df.groupby("_kernel")
-        }
-        if not durations:
-            return "", {}
-        top = max(durations, key=durations.get)
-        return top, durations
-
     async def profile_kernel_durations(
         self, binary_path: Path, filepath: Path
     ) -> dict:
@@ -481,7 +452,7 @@ class KernelProfiler:
         kernel_names: Optional[list] = None,
         durations: Optional[dict] = None,
     ) -> Tuple[str, list]:
-        """Detail pass: SOL section + 30 metrics for the selected kernel.
+        """Detail pass: SOL section + detail metrics for the selected kernel.
 
         Failure is fatal; there is no code-only fallback.
         """
@@ -609,7 +580,7 @@ class KernelProfiler:
         return note + "."
 
     def _build_ncu_summary(self, df: pd.DataFrame, kernel_name: str) -> str:
-        """Render the parsed detail CSV using the 30-metric group order."""
+        """Render the parsed detail CSV in PROFILE_METRIC_GROUPS order."""
         lines = [f"Kernel: {kernel_name}"]
         has_unit = "Metric Unit" in df.columns
 
@@ -621,6 +592,8 @@ class KernelProfiler:
                 by="Metric Name", key=lambda s: s.ne("Duration")
             )
         if not duration_rows.empty:
+            # Per-launch duration. The MEASURED EVIDENCE kernel_ms is the sum
+            # over launches inside the one-call NCU driver.
             row = duration_rows.iloc[0]
             unit = (
                 row["Metric Unit"]

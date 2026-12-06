@@ -358,9 +358,9 @@ _LAUNCH_DECL_RE = re.compile(
 )
 _DTYPE_RE = re.compile(r"\b(?:torch|at)::(k[A-Za-z0-9_]+)")
 _SHAPE_RE = re.compile(r"\{([^{}]+)\}")
-_CONST_LINE_RE = re.compile(
-    r"^\s*(?:const\s+)?(?:constexpr\s+)?"
-    r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+\w+\s*="
+_CONST_STMT_RE = re.compile(
+    r"(?m)^\s*(?:const\s+)?(?:constexpr\s+)?"
+    r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+\w+\s*=\s*[^;]+;"
 )
 _REFERENCE_RE = re.compile(
     r"\b(?:torch|at)::(?:matmul|mm|bmm|add|sub|mul|div|softmax|"
@@ -398,18 +398,36 @@ def _bullet_block(lines: list[str]) -> str:
 
 
 def _function_body(text: str, name: str) -> str:
-    """Body of the first ``name(...) { ... }`` definition in *text*."""
-    match = re.search(rf"\b{re.escape(name)}\s*\(", text)
-    if not match:
-        return ""
-    close = _scan_balanced(text, match.end() - 1, "(", ")")
-    if close < 0:
-        return ""
-    brace = text.find("{", close)
-    if brace < 0:
-        return ""
-    end = _scan_balanced(text, brace, "{", "}")
-    return text[brace + 1 : end] if end > 0 else ""
+    """Body of the first definition of ``name(...) { ... }`` in *text*.
+
+    Prefer a return type before the name so ``verify(...)`` calls in
+    ``main``/``if`` conditions are not mistaken for the definition.
+    """
+    pattern = re.compile(
+        rf"(?<![\w.])(?:bool|void|double|float|int|auto|[\w:<>]+)\s+"
+        rf"{re.escape(name)}\s*\("
+    )
+    for match in pattern.finditer(text):
+        if re.match(
+            r"\s*(?:return|if|while|for|switch|else|do|case)\b",
+            match.group(0),
+        ):
+            continue
+        close = _scan_balanced(text, match.end() - 1, "(", ")")
+        if close < 0:
+            continue
+        brace = text.find("{", close)
+        if brace < 0:
+            continue
+        between = text[close + 1 : brace].strip()
+        if between and not re.fullmatch(
+            r"(?:const|noexcept|override|final|\s)*", between
+        ):
+            continue
+        end = _scan_balanced(text, brace, "{", "}")
+        if end > 0:
+            return text[brace + 1 : end]
+    return ""
 
 
 def _distinct_launch_calls(text: str) -> set:
@@ -452,16 +470,19 @@ def extract_harness_contract(driver_code: str) -> str:
 
     verify_body = _function_body(text, "verify")
     bench_body = _function_body(text, "bench")
+    input_pattern = re.compile(
+        r"auto\s+\w+\s*=\s*[^;]*?"
+        r"\b(?:input\s*\(|torch::(?:randn|rand)\s*\()[^;]*;",
+        re.S,
+    )
     inputs = [
-        line.strip()
-        for line in verify_body.splitlines()
-        if re.match(r"auto\s+\w+\s*=", line.strip())
+        re.sub(r"\s+", " ", match.group(0)).strip()
+        for match in input_pattern.finditer(verify_body)
     ]
     constants = [
-        line
-        for line in lines
-        if _CONST_LINE_RE.search(line)
-        and not re.search(r"\bmid\b|\btimes\b|\bpassed\b", line)
+        re.sub(r"\s+", " ", match.group(0)).strip()
+        for match in _CONST_STMT_RE.finditer(text)
+        if not re.search(r"\bmid\b|\btimes\b|\bpassed\b", match.group(0))
     ]
     output_alloc = [line for line in lines if _OUTPUT_ALLOC_RE.search(line)]
     reference = [line for line in lines if _REFERENCE_RE.search(line)]
@@ -486,8 +507,8 @@ def extract_harness_contract(driver_code: str) -> str:
     inputs = _contract_lines(inputs, limit=6)
     if inputs:
         parts.append(
-            "- Input tensors (built in verify(); these are the real shapes "
-            "and value ranges):\n" + _bullet_block(inputs)
+            "- Input construction (in verify(); shapes and dtypes, not a "
+            "value-range promise):\n" + _bullet_block(inputs)
         )
     constants = _contract_lines(constants)
     if constants:
@@ -516,6 +537,27 @@ def _harness_contract_text(driver_code: str) -> str:
 
 def _kernel_text(code: str, title: str = "CURRENT KERNEL (complete file)") -> str:
     return f"{title}:\n```cuda\n{code}\n```"
+
+
+_NCU_SIGNAL_KEY = (
+    "- lg_throttle high: L1/LSU queue pressure (transaction/wavefront "
+    "inefficiency, not automatically DRAM bandwidth).\n"
+    "- mio_throttle high: shared-memory, special-math, or branch queue "
+    "pressure; check bank conflicts and the shared-memory path.\n"
+    "- math_pipe_throttle high: a math pipe is saturated; "
+    "compute_throughput_saturated.\n"
+    "- no_instruction high: instruction fetch / I-cache; if the grid is "
+    "smaller than one wave, insufficient_parallelism is also plausible.\n"
+    "- imc_miss high: constant-cache misses; memory_latency_bound if the hot "
+    "path reads constant memory.\n"
+    "- membar high: memory fences; synchronization_bound.\n"
+    "- drain high: stores pending at kernel exit; memory_bandwidth_saturated "
+    "or a tail/wave effect.\n"
+    "- branch_resolving high: branch/PC overhead; thread_divergence_high.\n"
+    "- L2 atomic sectors high: atomic contention. There is no dedicated "
+    "category in this run; use the closest memory/serialization category and "
+    "state the atomic evidence in REASON."
+)
 
 
 def build_bottleneck_prompt(
@@ -602,6 +644,7 @@ def build_bottleneck_prompt(
         _section("DIAGNOSIS HISTORY", history),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
+        _section("NCU SIGNAL KEY", _NCU_SIGNAL_KEY),
         _section("TARGET SELECTION", target_text),
         _section("STRONG SIGNATURES", render_strong_signatures(kb)),
         _section(
@@ -795,11 +838,23 @@ def build_launcher_prompt(
     driver_code: str,
     gpu_info: str,
     evidence: str = "",
+    history: str = "",
+    exclude=None,
 ) -> Prompt:
     """Launcher-route diagnosis: measured split + host launch path."""
-    launcher = {b.name: b for b in kb.bottlenecks_for_route(Route.LAUNCHER)}
+    exclude = dict(exclude or {})
+    launcher = {
+        b.name: b
+        for b in kb.bottlenecks_for_route(Route.LAUNCHER)
+        if b.name not in exclude
+    }
     category_a = launcher.get("transfer_bandwidth_limited")
     category_b = launcher.get("api_overhead_dominant")
+    excluded_text = "\n".join(
+        f"- {name}: {reason}" for name, reason in sorted(exclude.items())
+    )
+    available = sorted(launcher)
+    choices = "|".join(available + ["no_launcher_bottleneck"])
 
     split = evidence or "- (measured split not provided)"
     split = split.replace("kernel (NCU)", "kernel")
@@ -834,19 +889,38 @@ def build_launcher_prompt(
             "kernel.",
         ),
         _section("MEASURED TIME SPLIT", split),
+        _section("DIAGNOSIS HISTORY", history),
         _section(
             "CATEGORY A — TRANSFER_BANDWIDTH_LIMITED",
             "\n".join(_render_bottleneck_lines([category_a]))
             if category_a
-            else "- transfer_bandwidth_limited: host/device transfer is the "
-            "dominant non-kernel cost.",
+            else (
+                "- transfer_bandwidth_limited: host/device transfer is the "
+                "dominant non-kernel cost."
+                if "transfer_bandwidth_limited" not in exclude
+                else ""
+            ),
         ),
         _section(
             "CATEGORY B — API_OVERHEAD_DOMINANT",
             "\n".join(_render_bottleneck_lines([category_b]))
             if category_b
-            else "- api_overhead_dominant: launch/API/setup overhead is the "
-            "dominant non-kernel cost.",
+            else (
+                "- api_overhead_dominant: launch/API/setup overhead is the "
+                "dominant non-kernel cost."
+                if "api_overhead_dominant" not in exclude
+                else ""
+            ),
+        ),
+        _section(
+            "NOT SELECTABLE THIS STEP",
+            (
+                "These categories are removed from the menu for the current "
+                "code version; pick the best-supported remaining category:\n"
+                + excluded_text
+            )
+            if excluded_text
+            else "",
         ),
         _section(
             "NO LAUNCHER BOTTLENECK",
@@ -885,8 +959,7 @@ def build_launcher_prompt(
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
-            "BOTTLENECK: <transfer_bandwidth_limited|api_overhead_dominant|"
-            "no_launcher_bottleneck>\n"
+            f"BOTTLENECK: <{choices}>\n"
             "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
             "PROPOSAL_REASON: <required if a proposal is given>\n"
             "OPERATOR: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
@@ -1008,10 +1081,11 @@ def build_technique_prompt(
             "1. Applicability conditions match the current code and NCU "
             "evidence. A technique whose scenarios do not match loses to one "
             "whose scenarios match.\n"
-            "2. PREFER A NEVER-TRIED ENTRY. Measured history: a technique's "
-            "first use on a kernel commits about 3x more often than a retry. "
-            "Re-try an already-tried entry only when it committed on this "
-            "operator and the code has changed materially since.\n"
+            "2. PREFER A NEVER-TRIED ENTRY when applicability is equal: "
+            "retrying a strategy on the same code repeats the experiment, and "
+            "this operator's history already records the outcome. Re-try an "
+            "already-tried entry only when it committed on this operator and "
+            "the code has changed materially since.\n"
             "3. Never pick an entry that already failed twice on this "
             "operator unless nothing else fits.\n"
             "4. Lower measured risk, then a true lever over a position trap.\n"
@@ -1069,7 +1143,7 @@ def commit_rule_text() -> str:
     """The measured gate the candidate must clear (from config)."""
     from ..config import config
 
-    threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.02)
+    threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
     return (
         f"The harness benchmarks the whole launch_gpu_implementation() call "
         f"and commits this candidate only if it is at least {threshold:g}x "
@@ -1161,12 +1235,15 @@ def build_generation_prompt(
             "fixed tolerance.\n"
             "- The kernel must stay correct over the dtype's FULL value range, "
             "not just the values this driver happens to generate. Do not infer "
-            "an input range or distribution from the test inputs, and do not "
-            "pass operands through a narrower type than the harness dtype "
-            "(fp32 data through fp16/bf16/TF32, in whole or as a hi/lo split) "
-            "unless the result is exact for every finite input: a narrower "
-            "exponent range overflows large inputs to inf and flushes small "
-            "ones to zero even when the test tolerance is met.\n"
+            "an input range or distribution from the test inputs. Any "
+            "narrower operand type must preserve the harness dtype's exponent "
+            "range and meet the harness tolerance for every finite input: "
+            "fp16/bf16/fp8 overflow large inputs to inf and flush small ones "
+            "to zero. A TF32 tensor-core path keeps fp32's exponent but loses "
+            "mantissa bits, so it is allowed only when it meets the harness "
+            "tolerance over the full value range (for fp32 GEMM, use the "
+            "three-MMA big/small split); otherwise compute in the harness "
+            "dtype.\n"
             "- Apply only changes motivated by the strategy and measured "
             "evidence; keep unrelated code intact.\n"
             "- Do NOT include torch/ATen headers or call torch::/at:: APIs, "

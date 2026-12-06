@@ -63,6 +63,51 @@ class HarnessContractTests(unittest.TestCase):
         self.assertNotIn("randn", contract)
 
 
+class HarnessContractRealisticTests(unittest.TestCase):
+    DRIVER = """
+constexpr int kWarmup = 5;
+constexpr int kTrials = 10;
+const int n_offsets =
+    static_cast<int>(sizeof(kOffsets) / sizeof(kOffsets[0]));
+torch::Tensor input(int64_t n, float offset) {
+    return torch::randn({n}, torch::TensorOptions().dtype(torch::kFloat32)) + offset;
+}
+bool verify(int64_t n, float offset) {
+    auto A = input(n, offset);
+    auto B = input(n, offset);
+    auto ref = torch::matmul(A, B);
+    auto out = torch::zeros_like(ref);
+    launch_gpu_implementation(out.data_ptr(), A.data_ptr(), B.data_ptr(), n);
+    return torch::allclose(out, ref, kTol, kTol);
+}
+double bench(int64_t n) {
+    auto A = input(n, 0.0f);
+    auto out = torch::zeros_like(A);
+    for (int i = 0; i < kTrials; ++i) {
+        launch_gpu_implementation(out.data_ptr(), A.data_ptr(), A.data_ptr(), n);
+    }
+    return 1.0;
+}
+"""
+    ENTRY = "void launch_gpu_implementation(void* o, void* a, void* b, int64_t n);"
+
+    def test_inputs_are_not_outputs_and_constants_are_complete(self):
+        contract = extract_harness_contract(self.ENTRY + self.DRIVER)
+        input_section = contract.split("- Input construction", 1)[1].split(
+            "- Shape/constant setup", 1
+        )[0]
+        self.assertIn("auto A = input", input_section)
+        self.assertIn("auto B = input", input_section)
+        self.assertNotIn("auto ref", input_section)
+        self.assertNotIn("auto out", input_section)
+        self.assertIn(
+            "const int n_offsets = static_cast<int>(sizeof(kOffsets) / "
+            "sizeof(kOffsets[0]));",
+            contract,
+        )
+        self.assertIn("Kernel launches per timed call: 1", contract)
+
+
 class PromptBoundaryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -156,6 +201,23 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("no_launcher_bottleneck", prompt.text)
         self.assertIn("driver is fixed", prompt.text)
         self.assertIn("Use exactly these keys", prompt.text)
+
+    def test_launcher_excludes_closed_category(self):
+        prompt = build_launcher_prompt(
+            self.kb,
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=LAUNCHER_EVIDENCE,
+            exclude={"api_overhead_dominant": "tried on this version"},
+        )
+        self.assertIn("NOT SELECTABLE THIS STEP", self.names(prompt))
+        self.assertIn(
+            "BOTTLENECK: <transfer_bandwidth_limited|no_launcher_bottleneck>",
+            prompt.text,
+        )
+        self.assertIn("api_overhead_dominant: tried on this version", prompt.text)
+        self.assertNotIn("CATEGORY B — API_OVERHEAD_DOMINANT", self.names(prompt))
 
     def test_launcher_omits_kernel_body_and_other_gpu_sections(self):
         code = (
@@ -312,7 +374,8 @@ class PromptBoundaryTests(unittest.TestCase):
                 self.assertNotIn("ANTI-CHEAT", self.names(prompt))
                 self.assertIn("FULL value range", prompt.text)
                 self.assertIn("Do not infer an input range", prompt.text)
-                self.assertIn("hi/lo split", prompt.text)
+                self.assertIn("fp16/bf16/fp8 overflow", prompt.text)
+                self.assertIn("three-MMA big/small split", prompt.text)
 
     def test_generation_carries_reasons_and_commit_rule(self):
         prompt = build_generation_prompt(
@@ -328,12 +391,12 @@ class PromptBoundaryTests(unittest.TestCase):
             ncu_summary=NCU,
             diagnosis_reason="DRAM at 88% of peak",
             selection_reason="scalar loads dominate",
-            commit_rule="commits only if at least 1.02x FASTER",
+            commit_rule="commits only if at least 1.05x FASTER",
         )
         self.assertIn("Why this bottleneck: DRAM at 88% of peak", prompt.text)
         self.assertIn("Why this technique: scalar loads dominate", prompt.text)
         self.assertIn("COMMIT RULE", self.names(prompt))
-        self.assertIn("1.02x FASTER", prompt.text)
+        self.assertIn("1.05x FASTER", prompt.text)
 
     def test_generation_modification_scope(self):
         kernel_prompt = build_generation_prompt(

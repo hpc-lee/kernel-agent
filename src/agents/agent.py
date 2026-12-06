@@ -137,9 +137,12 @@ class KernelAgent:
         Path(validation.binary_path).unlink(missing_ok=True)
         self.init_code = validation.code
         if validation.code != original:
-            self.init_code_path.write_text(validation.code, encoding="utf-8")
+            # Keep the repaired seed in this run's V0/current copy; never
+            # modify the benchmark's seed directory.  A later run starts from
+            # the original seed again.
             self.agent_logger.info(
-                f"Seed repaired; wrote corrected code back to {self.init_code_path}"
+                "Seed repaired; using the corrected version in this run "
+                f"(the source seed {self.init_code_path} is left untouched)"
             )
         artifacts.write_current(self.folder, validation.code)
         self.initial_e2e = validation.e2e_ms
@@ -344,6 +347,19 @@ class KernelAgent:
 
             try:
                 measurement = await measure()
+                if (
+                    measurement.route == selection.Route.LAUNCHER
+                    and selection.bare_launcher(current_code)
+                ):
+                    # One bare launch with no host work: the non-kernel share
+                    # is fixed harness overhead and no launcher fix exists.
+                    # Do this before the exhaustion check: the kernel route
+                    # may still have untried strategies.
+                    self.agent_logger.info(
+                        "Launcher route with a bare single launch; "
+                        "diagnosing the kernel instead."
+                    )
+                    measurement = await measure(force_kernel=True)
                 excluded = self._excluded_bottlenecks(measurement.route)
                 if len(excluded) >= len(
                     self.knowledge.bottlenecks_for_route(measurement.route)
@@ -353,18 +369,6 @@ class KernelAgent:
                         "version without a commit; stopping."
                     )
                     break
-                if (
-                    measurement.route == selection.Route.LAUNCHER
-                    and selection.bare_launcher(current_code)
-                ):
-                    # One bare launch with no host work: the non-kernel share
-                    # is fixed harness overhead and no launcher fix exists.
-                    self.agent_logger.info(
-                        "Launcher route with a bare single launch; "
-                        "diagnosing the kernel instead."
-                    )
-                    measurement = await measure(force_kernel=True)
-                    excluded = self._excluded_bottlenecks(measurement.route)
                 diagnosis = await selection.diagnose(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -539,9 +543,13 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                     )
-                self.technique_fails[choice.name] = (
-                    self.technique_fails.get(choice.name, 0) + 1
-                )
+                if step_phase != "generate":
+                    # A generation/format failure is an LLM fault, not a
+                    # strike against the technique's validity. Only failed
+                    # validation counts toward the blacklist.
+                    self.technique_fails[choice.name] = (
+                        self.technique_fails.get(choice.name, 0) + 1
+                    )
                 self.lessons.append(
                     f"step {self.step_count} {choice.name}: never passed "
                     f"validation ({report[:200]})"
@@ -566,13 +574,15 @@ class KernelAgent:
                 continue
 
             Path(validation.binary_path).unlink(missing_ok=True)
+            # Producing a valid candidate clears this technique's failure
+            # streak even if the candidate is too slow to commit.
+            self.technique_fails.pop(choice.name, None)
             committed = False
             speedup = current_e2e / validation.e2e_ms
             if speedup > COMMIT_SPEEDUP_THRESHOLD:
                 committed = True
                 current_code = validation.code
                 current_e2e = validation.e2e_ms
-                self.technique_fails.pop(choice.name, None)
                 self.technique_commits[choice.name] = (
                     self.technique_commits.get(choice.name, 0) + 1
                 )
@@ -580,8 +590,12 @@ class KernelAgent:
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
                 self.last_commit_step = self.step_count
+                # A new version is a new kernel: earlier failures and lessons
+                # were about a different code base.
                 self.tried_on_version.clear()
                 self.diagnosed_on_version.clear()
+                self.technique_fails.clear()
+                self.lessons.clear()
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,

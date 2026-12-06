@@ -120,6 +120,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             (self.folder / "V0" / "init.cu").read_text(encoding="utf-8"),
             "repaired",
         )
+        self.assertEqual(
+            (self.folder / "init.cu").read_text(encoding="utf-8"),
+            "__global__ void k(){}\n",
+        )
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(self.agent.initial_e2e, 1.5)
 
@@ -340,7 +344,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         validations = [
             validation("c1", 0.99),  # no commit
             validation("c2", 0.50),  # commit -> new version
-            validation("c3", 0.499),  # no commit (1.002x < 1.02x)
+            validation("c3", 0.499),  # no commit (1.002x < 1.05x)
         ]
         patches = self._loop_patches(choose, validations)
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
@@ -352,6 +356,36 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(excluded[2], set())
         self.assertEqual(self.agent.version_count, 2)
         self.assertEqual(self.agent.tried_on_version, {"fused_operations"})
+
+    async def test_valid_candidate_clears_failure_streak_without_commit(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.technique_fails["algorithmic_changes"] = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [validation("c", 0.99)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertNotIn("algorithmic_changes", self.agent.technique_fails)
+
+    async def test_commit_clears_failure_and_lesson_state(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.technique_fails["stale"] = 2
+        self.agent.lessons.append("stale lesson")
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [validation("c", 0.50)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.technique_fails, {})
+        self.assertEqual(self.agent.lessons, [])
 
     async def test_measurement_is_reused_while_code_is_unchanged(self):
         await self._initialize()
@@ -499,7 +533,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
         # e2e is compared against the incumbent (1.0, then 0.50): keep the
-        # non-commits clearly under the 1.02x gate (0.98 would be 1.0204x).
+        # non-commits clearly under the 1.05x gate.
         validations = [
             validation("c1", 0.995),
             validation("c2", 0.995),  # drought 2 -> asked

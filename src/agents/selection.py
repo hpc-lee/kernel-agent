@@ -15,6 +15,7 @@ from .execution import (
     classify_error,
     classify_failure,
     extract_error_report,
+    harness_float_dtype,
     narrow_float_tokens,
     repair_guidance,
 )
@@ -211,7 +212,31 @@ def bare_launcher(code: str) -> bool:
         return False
     body = re.sub(r"//[^\n]*|/\*.*?\*/", "", host, flags=re.S)
     body = body[body.find("{") :]
-    return not any(token in body for token in _BEFORE_LAUNCH + _AROUND_LAUNCH)
+    if any(token in body for token in _BEFORE_LAUNCH + _AROUND_LAUNCH):
+        return False
+    # A helper called from the launch path can hide cudaMalloc/stream setup.
+    # Only a single launch plus harmless error/print calls is "bare".
+    calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", body))
+    allowed = {
+        "cudaGetLastError",
+        "cudaPeekAtLastError",
+        "cudaDeviceSynchronize",
+        "cudaGetErrorString",
+        "printf",
+        "fprintf",
+        "if",
+        "for",
+        "while",
+        "switch",
+        "return",
+        "sizeof",
+        "decltype",
+        "static_cast",
+        "reinterpret_cast",
+        "const_cast",
+        "dynamic_cast",
+    }
+    return not (calls - allowed)
 
 
 def _clean_kernel_token(name: str) -> str:
@@ -425,6 +450,8 @@ async def diagnose(
             driver_code=driver_code,
             gpu_info=gpu_info,
             evidence=measurement.evidence,
+            history=history,
+            exclude=exclude,
         )
     else:
         prompt = build_bottleneck_prompt(
@@ -848,12 +875,15 @@ async def repair_until_valid(
         try:
             narrow = narrow_float_tokens(code, driver_code)
             if narrow:
+                dtype = harness_float_dtype(driver_code) or "wider-float"
                 raise ContractError(
-                    "The harness dtype is fp32, but the kernel uses "
-                    "half-precision constructs: " + ", ".join(narrow) + ". "
-                    "An fp32 operator must be correct for every finite fp32 "
-                    "input; FP16/BF16 operands overflow above ~6.5e4 and "
-                    "flush to zero below ~1e-6."
+                    f"The harness dtype is {dtype}, but the kernel uses "
+                    "narrower floating-point constructs: "
+                    + ", ".join(narrow)
+                    + f". A {dtype} operator must be correct for every "
+                    "finite input; FP16/BF16/FP8 do not preserve that "
+                    "range/precision (FP16 overflows above ~6.5e4 and "
+                    "flushes below ~1e-6)."
                 )
             failed_stage = "lint"
             lint_start = time.monotonic()

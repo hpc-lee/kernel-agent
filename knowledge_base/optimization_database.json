@@ -249,7 +249,9 @@
     ],
     "diagnosis_method": "ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "cache_blocking_prefetch"
+    ]
   },
   "compute_throughput_saturated": {
     "bottleneck_definition": "Execution pipes are the limit: arithmetic throughput (FMA/tensor/ALU, or the XU special-function pipe for transcendental-heavy kernels like softmax/exp/sin/rsqrt) is maxed out and adding memory tricks will not help; also covers compute-bound kernels that should switch precision (tf32/fp16 tensor cores, fast-math approximations)",
@@ -358,7 +360,9 @@
     ],
     "diagnosis_method": "ncu",
     "route": "kernel",
-    "combinations": []
+    "combinations": [
+      "divergence_instruction_balance"
+    ]
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",

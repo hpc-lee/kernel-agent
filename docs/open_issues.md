@@ -113,8 +113,9 @@ harness 在提交 V0 后用同一个空 kernel 探测 driver；命中则写 `UNV
 ### 当前处置（只在 harness 侧，未改 driver）
 
 - 生成 prompt 对所有策略加入“必须对 dtype 完整值域正确、不得依据测试输入推断值域”的约束。
-- fp32 算子的候选出现半精度类型时在编译前拒绝（`narrow_float_tokens`）。只覆盖类型层面，
-  看不到其它形式的值域假设。
+- fp32/fp64 算子的候选出现窄浮点类型时在编译前拒绝（`narrow_float_tokens`）：
+  `__half`/`__half_raw`/`c10::Half`/`cuda::std::bfloat16_t`/FP8/`wmma::precision::half`
+  等。只覆盖类型层面，看不到函数级的值域假设（`expf` 溢出、`x*x` 溢出等）。
 
 ### 方案原型：给每个 driver 增加大、小量级两个用例
 
@@ -173,6 +174,9 @@ harness 在提交 V0 后用同一个空 kernel 探测 driver；命中则写 `UNV
 ---
 
 ## 问题 3：提交门槛 1.02x 与计时波动
+
+> 2026-12-06 决策：提交门槛已改为 **1.05x**（`COMMIT_SPEEDUP_THRESHOLD` 默认值）。
+> 下文的 1.02x 数据保留为问题记录和决策依据。
 
 ### 调度事实
 
@@ -274,6 +278,8 @@ GPU 服务每张卡一个 worker，各自固定 `CUDA_VISIBLE_DEVICES`，从同�
 
 建议 A + B，门槛保持 1.02x。理由：优化后期的真实改进多为 3–6% 的小步，方案 C 会把它们一并挡掉。
 
+> 2026-12-06 最终决策：采用方案 C，门槛改为 **1.05x**；A/B 暂不实施。
+
 ### 局限
 
 - 波动数据来自种子；优化后的 kernel 更快，波动占比可能不同。
@@ -284,6 +290,10 @@ GPU 服务每张卡一个 worker，各自固定 `CUDA_VISIBLE_DEVICES`，从同�
 
 ## 另记：初始化会回写种子目录
 
-`KernelAgent.initialize()` 在种子需要修复时，会把修复后的代码写回算子目录的 `init.cu`
-（`src/agents/agent.py`，本次工作之前的提交 `a8ed8da` 中已存在）。迄今所有运行均未触发（100 个种子都直接通过），
-但一旦触发会改动 `kernel-cuda-init` 中的初始实现。未改，待决定是否只在输出目录使用修复版本。
+**2026-12-06 已修**：`KernelAgent.initialize()` 不再把修复后的代码写回算子目录的
+`init.cu`，只在本轮输出目录的 `current` / `V0` 中使用修复版本。`kernel-cuda-init`
+中的初始实现保持不变；代价是后续运行若种子仍需修复，会重新执行一次修复流程。
+
+原问题记录：`KernelAgent.initialize()` 在种子需要修复时，会把修复后的代码写回算子目录
+的 `init.cu`（`src/agents/agent.py`，提交 `a8ed8da` 中已存在）。一旦触发会改动
+`kernel-cuda-init` 中的初始实现。

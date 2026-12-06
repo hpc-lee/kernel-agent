@@ -52,7 +52,7 @@ class SystemConfig:
     # A candidate is committed only when it is at least this much faster on
     # the driver's end-to-end geomean.
     COMMIT_SPEEDUP_THRESHOLD = float(
-        os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.02")
+        os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.05")
     )
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):

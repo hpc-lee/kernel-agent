@@ -62,21 +62,6 @@ class DurationTests(unittest.TestCase):
         )
         self.assertAlmostEqual(KernelProfiler._duration_ms(nsec), 0.00001)
 
-    def test_select_top_kernel(self):
-        df = pd.DataFrame(
-            {
-                "Kernel Name": ["a()", "a()", "b()"],
-                "Metric Name": [DURATION, DURATION, DURATION],
-                "Metric Unit": ["usecond", "usecond", "usecond"],
-                "Metric Value": ["10", "30", "5"],
-            }
-        )
-        profiler = KernelProfiler(logger=None)
-        top, durations = profiler._select_top_kernel(df)
-        self.assertEqual(top, "a")
-        self.assertAlmostEqual(durations["a"], 0.02)
-        self.assertAlmostEqual(durations["b"], 0.005)
-
     def test_coverage_note(self):
         note = KernelProfiler._coverage_note("a", {"a": 0.02, "b": 0.005})
         self.assertIn("80.0%", note)

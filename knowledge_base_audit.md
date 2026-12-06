@@ -460,7 +460,9 @@ shared_memory_tiled_swizzle
 - 原实现按“任一成员交集”挂载，112 条引用（论文 26 条），一个 GEMM recipe 会出现在 5-7 个
   不相关瓶颈下。改为在 `optimization_database.json` 里按各组合 Overview 自述的瓶颈**显式挂载**：
   36 条引用、30 个组合全部可达（`two_stage_reduction` 同时挂在 `high_level_inefficiency` 与
-  `insufficient_parallelism`，前者是 12-04 跑出 2.17x 的那条路）。
+  `insufficient_parallelism`，前者是 12-04 跑出 2.17x 的那条路）。后续补齐
+  `cache_blocking_prefetch` → `cache_inefficient`、`divergence_instruction_balance` →
+  `instruction_mix_suboptimal`，当前为 **38 条引用**。
 - 加载器现在校验“每个组合至少被一个瓶颈挂载”，避免静默失效。
 
 ### 8.4 架构过滤
@@ -600,7 +602,9 @@ MMA 拆分（半精度标记 0），提交的 V2 与 V5 在 1e-9 至 1e5 全量�
   比 H800 混合精度统计弱得多。若要让选型在 fp32 任务上少走这条路，需要按精度/架构分层的统计，
   目前知识库没有。
 
-### 9.7 提交门槛与计时噪声（`l1-30step-1206-v4`，001，仅记录，未改门槛）
+### 9.7 提交门槛与计时噪声（`l1-30step-1206-v4`，001）
+
+> 2026-12-06 决策：提交门槛已改为 **1.05x**。下文的 1.02x 数据保留为当时的测量记录。
 
 对 001 第四轮的全部提交版本用原 driver 各重测 6 次（版本交替运行；每次运行由 GPU 服务分配到四张卡之一，卡不固定——见 §9.9）：
 

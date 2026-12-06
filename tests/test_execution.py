@@ -18,6 +18,7 @@ from src.agents.execution import (
     KernelEvaluator,
     classify_error,
     extract_error_report,
+    harness_float_dtype,
     inject_stability_stress,
     narrow_float_tokens,
     null_kernel_source,
@@ -315,6 +316,7 @@ class StabilityJudgementTests(unittest.IsolatedAsyncioTestCase):
 
 class NarrowFloatTests(unittest.TestCase):
     FP32 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat32));"
+    FP64 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat64));"
     FP16 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat16));"
 
     # The committed shortcut this check exists for (001 V2, run l1-30step-1206-v2).
@@ -349,6 +351,11 @@ class NarrowFloatTests(unittest.TestCase):
 
     def test_half_precision_harness_may_use_half_types(self):
         self.assertEqual(narrow_float_tokens(self.FP16_SPLIT, self.FP16), [])
+
+    def test_fp64_harness_also_rejects_narrow_types(self):
+        self.assertEqual(harness_float_dtype(self.FP64), "fp64")
+        tokens = narrow_float_tokens("__half h = __float2half(x);", self.FP64)
+        self.assertIn("__half", tokens)
 
     def test_mixed_or_unknown_harness_dtype_is_not_judged(self):
         self.assertEqual(
@@ -385,6 +392,7 @@ class NarrowFloatTests(unittest.TestCase):
             "foo(half, n);",
             "const float half = 0.5f;",
             "int half2 = half * half;",
+            "foo(half * half);",
             "if (half == 0) { }",
             "sum += w[half];",
         ):
@@ -400,6 +408,11 @@ class NarrowFloatTests(unittest.TestCase):
             "wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> a;",
             "static_cast<half>(x)",
             "half2* q = (half2*)buf;",
+            "c10::Half x;",
+            "cuda::std::bfloat16_t x;",
+            "__half_raw x;",
+            "__nv_fp8_e4m3 x;",
+            "wmma::precision::half x;",
         ):
             with self.subTest(code=code):
                 self.assertTrue(narrow_float_tokens(code, self.FP32))

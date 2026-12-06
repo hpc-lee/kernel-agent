@@ -12,6 +12,7 @@ from src.agents.selection import (
     Measurement,
     NO_LAUNCHER_BOTTLENECK,
     TechniqueChoice,
+    bare_launcher,
     choose_technique,
     detail_kernel_names,
     diagnose,
@@ -89,6 +90,26 @@ def diagnosis(bottleneck="high_level_inefficiency", route=Route.KERNEL):
         evidence="- evidence",
         ncu_summary="NCU PROFILE BODY",
     )
+
+
+class BareLauncherTests(unittest.TestCase):
+    def test_single_launch_is_bare(self):
+        code = (
+            "void launch_gpu_implementation(float* x, int n) {\n"
+            "    kernel<<<1, 32>>>(x, n);\n"
+            "    cudaGetLastError();\n"
+            "}\n"
+        )
+        self.assertTrue(bare_launcher(code))
+
+    def test_helper_with_host_work_is_not_bare(self):
+        code = (
+            "void launch_gpu_implementation(float* x, int n) {\n"
+            "    setup(x, n);\n"
+            "    kernel<<<1, 32>>>(x, n);\n"
+            "}\n"
+        )
+        self.assertFalse(bare_launcher(code))
 
 
 class MatchNameTests(unittest.TestCase):
@@ -923,7 +944,10 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(errors[0]["stage"], "contract")
         self.assertEqual(errors[0]["error_kind"], "contract")
         prompt = (self.folder / "errors" / errors[0]["report_path"].split("/")[-1])
-        self.assertIn("half-precision constructs", prompt.read_text(encoding="utf-8"))
+        self.assertIn(
+            "narrower floating-point constructs",
+            prompt.read_text(encoding="utf-8"),
+        )
 
     async def test_default_budget_allows_ten_repairs(self):
         chat = FakeChat(["```cuda\nfixed;\n```"] * 10)

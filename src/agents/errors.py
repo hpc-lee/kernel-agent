@@ -79,7 +79,7 @@ class StabilityError(FeedbackError):
 
 
 class ContractError(FeedbackError):
-    """The candidate passes the driver but breaks a correctness contract."""
+    """The candidate violates a static full-value-range contract."""
 
     kind = FailureKind.CONTRACT
 
