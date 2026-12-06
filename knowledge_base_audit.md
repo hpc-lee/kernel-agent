@@ -10,6 +10,11 @@
   - NVIDIA CUTLASS 仓库（`include/cute/arch`、`include/cutlass/gemm`）
 - 审计方式：加载知识库、统计挂载关系、静态检查文档、token Jaccard 相似度、与官方 profiling 症状清单交叉对照
 
+> **2026-12-06 更新**：跨 GPU 迁移性不足的 `reference/` 统计已从运行时移除，
+> `knowledge_base/reference/` 目录已删除；synergy 和 risk 不再加载或注入 prompt。
+> 唯一保留的强特征是 DRAM saturation BIND 规则，存放于
+> `knowledge_base/bind_rules.json`。本文中关于 synergy/risk/reference 的段落是当时的审计记录。
+
 ---
 
 ## 1. 结论摘要

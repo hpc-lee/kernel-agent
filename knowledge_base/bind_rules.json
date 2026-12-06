@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {
+      "rule": "DRAM saturation",
+      "threshold": "DRAM >= 82% (85 for reduction/scan)",
+      "verdict": "memory_bandwidth_saturated",
+      "recall": "99%"
+    }
+  ]
+}

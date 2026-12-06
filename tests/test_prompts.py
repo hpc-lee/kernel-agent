@@ -146,6 +146,8 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("OPERATOR-TYPE DIAGNOSIS MIX", prompt.text)
         self.assertIn("DRAM saturation", prompt.text)
         self.assertIn("99%", prompt.text)
+        self.assertNotIn("four-low", prompt.text)
+        self.assertNotIn("barrier stall", prompt.text)
         self.assertNotIn("KERNEL_OPTIMAL", prompt.text)
         self.assertIn("TARGET_KERNEL", prompt.text)
         self.assertIn("Use exactly these keys", prompt.text)

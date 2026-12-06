@@ -149,16 +149,6 @@ def render_bottleneck_menu(
     return "\n\n".join(sections)
 
 
-def render_risk_line(risk) -> str:
-    if not risk:
-        return ""
-    adjx = f", adjx={risk.adjx}" if risk.adjx not in ("", "—") else ""
-    return (
-        f"    measured risk: n={risk.n}, numerics-fail={risk.numerics}, "
-        f"compile-fail={risk.compile}, cuda-error={risk.cuda}{adjx}"
-    )
-
-
 def _short_strategy_excerpt(doc) -> str:
     """Selection-stage summary: Overview + full Applicable Scenarios."""
     if doc is None:
@@ -231,9 +221,6 @@ def render_strategy_menu(kb: KnowledgeBase, techniques, history=None) -> str:
     for technique in techniques:
         lines.append(f"  - {technique.name}: {technique.description}")
         lines.append(render_history_line(history, technique.name))
-        risk_line = render_risk_line(kb.risk(technique.name))
-        if risk_line:
-            lines.append(risk_line)
         doc = kb.strategy_doc(technique.name)
         short = _short_strategy_excerpt(doc)
         if short:
@@ -251,9 +238,6 @@ def render_combination_menu(combinations, history=None) -> str:
             f"{' -> '.join(combination.members)}"
         )
         lines.append(render_history_line(history, combination.name))
-        risk_line = render_risk_line(combination.risk)
-        if risk_line:
-            lines.append(risk_line)
         short = _short_combination_excerpt(combination)
         if short:
             lines.append("    Applicability:")
@@ -1008,8 +992,7 @@ def build_technique_prompt(
             "the code has changed materially since.\n"
             "3. Never pick an entry that already failed twice on this "
             "operator unless nothing else fits.\n"
-            "4. Lower measured risk.\n"
-            "5. Otherwise prefer a single technique over a combination.\n\n"
+            "4. Otherwise prefer a single technique over a combination.\n\n"
             "If no listed entry is ideal, select the closest existing entry. "
             "You may also propose a new strategy in PROPOSED_STRATEGY with "
             "PROPOSED_STRATEGY_DESCRIPTION; the proposal is recorded for "

@@ -20,8 +20,6 @@ __all__ = [
     "KnowledgeError",
     "Route",
     "TechniqueRef",
-    "RiskProfile",
-    "SynergyRow",
     "Bottleneck",
     "StrategyDoc",
     "CombinationDoc",
@@ -79,28 +77,6 @@ class TechniqueRef:
 
 
 @dataclass(frozen=True)
-class RiskProfile:
-    n: str
-    numerics: str
-    compile: str
-    cuda: str
-    adjx: str
-
-
-@dataclass(frozen=True)
-class SynergyRow:
-    bottleneck: str
-    technique: str
-    n: str
-    commit: str
-    raw: str
-    adjx: str
-    log_share: str
-    ev: str
-    adjx_value: float
-
-
-@dataclass(frozen=True)
 class Bottleneck:
     name: str
     definition: str
@@ -125,7 +101,6 @@ class CombinationDoc:
     sections: dict[str, str]
     members: tuple[str, ...]
     generation_excerpt: str
-    risk: Optional[RiskProfile]
     target_arch: str = ""
 
 
@@ -135,22 +110,6 @@ class BindRule:
     threshold: str
     verdict: str
     recall: str
-
-
-def _table_rows(text: str) -> list[list[str]]:
-    """Return the cells of every markdown table row in *text*."""
-    rows = []
-    for line in text.splitlines():
-        if not line.strip().startswith("|"):
-            continue
-        cells = [
-            c.replace("**", "").strip()
-            for c in line.strip().strip("|").split("|")
-        ]
-        if not cells or all(set(c) <= set("-: ") for c in cells):
-            continue
-        rows.append(cells)
-    return rows
 
 
 def _parse_sections(text: str) -> dict[str, str]:
@@ -269,9 +228,6 @@ class KnowledgeBase:
         self._strategy_docs: dict[str, StrategyDoc] = {}
         self._combinations: dict[str, CombinationDoc] = {}
         self._combination_lookup: dict[str, str] = {}
-        self._synergy: list[SynergyRow] = []
-        self._strategy_risks: dict[str, RiskProfile] = {}
-        self._combination_risks: dict[str, RiskProfile] = {}
         self._bind_rules: list[BindRule] = []
         self._constraints: dict[str, dict] = {}
         self._cheat_by_strategy: dict[str, list[str]] = {}
@@ -289,7 +245,7 @@ class KnowledgeBase:
     def _load(self):
         if not self.root.exists():
             raise KnowledgeError(f"knowledge_base directory not found: {self.root}")
-        self._load_reference_stats()
+        self._load_bind_rules()
         self._load_bottlenecks()
         self._load_strategy_docs()
         self._load_combinations()
@@ -393,7 +349,6 @@ class KnowledgeBase:
                 sections=sections,
                 members=members,
                 generation_excerpt=generation,
-                risk=self._combination_risks.get(name),
                 target_arch=_target_arch(sections.get("Overview", "")),
             )
         self._combinations = combinations
@@ -401,81 +356,24 @@ class KnowledgeBase:
             name.lower(): name for name in combinations
         }
 
-    def _load_reference_stats(self):
-        reference = self.root / "reference"
-        if not reference.exists():
-            raise KnowledgeError(f"reference directory not found: {reference}")
-
-        synergy_path = reference / "technique_synergy.md"
-        if not synergy_path.exists():
-            raise KnowledgeError(f"synergy table not found: {synergy_path}")
-        for cells in _table_rows(synergy_path.read_text(encoding="utf-8")):
-            if len(cells) < 8:
-                raise KnowledgeError(f"malformed synergy row: {cells}")
-            if cells[0].lower() == "bottleneck":
-                continue
-            bottleneck, technique, n, commit, raw, adjx, log_share, ev = cells[:8]
-            try:
-                adjx_value = float(adjx)
-            except ValueError as exc:
-                raise KnowledgeError(
-                    f"invalid synergy adjx for {bottleneck} x {technique}: {adjx!r}"
-                ) from exc
-            self._synergy.append(
-                SynergyRow(
-                    bottleneck=bottleneck,
-                    technique=technique,
-                    n=n,
-                    commit=commit,
-                    raw=raw,
-                    adjx=adjx,
-                    log_share=log_share,
-                    ev=ev,
-                    adjx_value=adjx_value,
-                )
-            )
-
-        stats_path = reference / "strategy_combination_statistics.md"
-        if not stats_path.exists():
-            raise KnowledgeError(f"risk statistics not found: {stats_path}")
-        stats_text = stats_path.read_text(encoding="utf-8")
-        self._strategy_risks = self._parse_risk_section(
-            stats_text, r"^## 2\. 策略风险画像.*?(?=^## |\Z)", "策略"
-        )
-        self._combination_risks = self._parse_risk_section(
-            stats_text, r"^## 3\. 组合风险画像.*?(?=^## |\Z)", "组合"
-        )
-
-        bottleneck_path = reference / "bottleneck_statistics.md"
-        if not bottleneck_path.exists():
-            raise KnowledgeError(f"bottleneck statistics not found: {bottleneck_path}")
-        bottleneck_text = bottleneck_path.read_text(encoding="utf-8")
-        bind_match = re.search(
-            r"^## 1\. .*?(?=^## |\Z)", bottleneck_text, re.M | re.S
-        )
-        if not bind_match:
-            raise KnowledgeError("BIND section (## 1.) not found")
-        for cells in _table_rows(bind_match.group(0)):
-            if len(cells) < 5:
-                raise KnowledgeError(f"malformed BIND row: {cells}")
-            if cells[0].lower() == "rule":
-                continue
-            self._bind_rules.append(BindRule(*cells[:4]))
-
-    @staticmethod
-    def _parse_risk_section(text, pattern, header_label):
-        match = re.search(pattern, text, re.M | re.S)
-        if not match:
-            raise KnowledgeError(f"risk section not found: {header_label}")
-        risks = {}
-        for cells in _table_rows(match.group(0)):
-            if len(cells) < 6:
-                raise KnowledgeError(f"malformed risk row: {cells}")
-            if cells[0] == header_label:
-                continue
-            name, n, numerics, compile_fail, cuda, adjx = cells[:6]
-            risks[name] = RiskProfile(n, numerics, compile_fail, cuda, adjx)
-        return risks
+    def _load_bind_rules(self):
+        path = self.root / "bind_rules.json"
+        if not path.exists():
+            raise KnowledgeError(f"BIND rules not found: {path}")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        for entry in raw.get("rules", []):
+            fields = {
+                key: str(entry.get(key, "")).strip()
+                for key in ("rule", "threshold", "verdict", "recall")
+            }
+            if not all(fields.values()):
+                raise KnowledgeError(f"incomplete BIND rule: {entry}")
+            self._bind_rules.append(BindRule(**fields))
+        if not any(
+            rule.rule.lower() == "dram saturation"
+            for rule in self._bind_rules
+        ):
+            raise KnowledgeError("DRAM saturation BIND rule not found")
 
     def _load_cheating(self):
         path = self.root / "cheating_by_strategy.json"
@@ -581,9 +479,6 @@ class KnowledgeBase:
             ),
             "strategy_docs": len(self._strategy_docs),
             "combination_docs": len(self._combinations),
-            "synergy": len(self._synergy),
-            "strategy_risks": len(self._strategy_risks),
-            "combination_risks": len(self._combination_risks),
             "bind_rules": len(self._bind_rules),
             "constraints": len(self._constraints),
             "cheat_mappings": len(self._cheat_by_strategy),
@@ -596,10 +491,7 @@ class KnowledgeBase:
             "combination_refs": 38,
             "strategy_docs": 102,
             "combination_docs": 30,
-            "synergy": 39,
-            "strategy_risks": 85,
-            "combination_risks": 21,
-            "bind_rules": 3,
+            "bind_rules": 1,
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
@@ -680,16 +572,6 @@ class KnowledgeBase:
                 continue
             combinations.append(combination)
         return combinations
-
-    def synergy_for(self, bottleneck: str) -> list[SynergyRow]:
-        rows = [row for row in self._synergy if row.bottleneck == bottleneck]
-        return sorted(rows, key=lambda row: row.adjx_value, reverse=True)
-
-    def position_rows(self) -> list[SynergyRow]:
-        return list(self._synergy)
-
-    def risk(self, name: str) -> Optional[RiskProfile]:
-        return self._strategy_risks.get(name) or self._combination_risks.get(name)
 
     def bind_rules(self) -> list[BindRule]:
         return list(self._bind_rules)

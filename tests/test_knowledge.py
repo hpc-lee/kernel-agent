@@ -22,10 +22,7 @@ class KnowledgeLoadTests(unittest.TestCase):
             "combination_refs": 38,
             "strategy_docs": 102,
             "combination_docs": 30,
-            "synergy": 39,
-            "strategy_risks": 85,
-            "combination_risks": 21,
-            "bind_rules": 3,
+            "bind_rules": 1,
             "constraints": 10,
             "cheat_mappings": 19,
             "pitfalls": 12,
@@ -63,10 +60,12 @@ class KnowledgeLoadTests(unittest.TestCase):
             "ncu",
         )
 
-    def test_measured_stats(self):
-        self.assertIsNotNone(self.kb.risk("algorithmic_changes"))
-        self.assertTrue(self.kb.synergy_for("compute_throughput_saturated"))
-        self.assertEqual(len(self.kb.bind_rules()), 3)
+    def test_dram_bind_rule(self):
+        rules = self.kb.bind_rules()
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0].rule, "DRAM saturation")
+        self.assertEqual(rules[0].verdict, "memory_bandwidth_saturated")
+        self.assertEqual(rules[0].recall, "99%")
 
     def test_launcher_combinations_are_reachable(self):
         api = {c.name for c in self.kb.combinations_for("api_overhead_dominant")}
