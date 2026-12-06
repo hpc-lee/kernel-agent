@@ -37,11 +37,6 @@ COMPILE_SERVER_URL="http://localhost:2011"
 GPU_SERVER_URL="http://localhost:2002"
 export COMPILE_SERVER_URL GPU_SERVER_URL
 
-# Shared GPU service: each worker is pinned to a card, but jobs are taken from
-# one queue and are NOT bound to a particular card. A given operator's V0,
-# candidate and re-measurement can therefore land on different cards, and
-# other jobs may share the card. CONCURRENCY=4 matches the worker count so the
-# regression keeps the service queue busy.
 CONCURRENCY=4
 
 # Fixed regression set: every run uses exactly these four operators.
