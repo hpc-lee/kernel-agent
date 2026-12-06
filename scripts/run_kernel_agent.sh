@@ -33,8 +33,11 @@ COMPILE_SERVER_URL="http://localhost:2011"
 GPU_SERVER_URL="http://localhost:2002"
 export COMPILE_SERVER_URL GPU_SERVER_URL
 
-# Keep one operator at a time so timings are comparable across runs.
-CONCURRENCY=1
+# One operator per GPU: the GPU service pins each worker (and therefore each
+# running job) to a fixed card, so four concurrent operators use four cards
+# and never share one. That keeps timings comparable while not leaving three
+# cards idle. Do not raise this above the number of operators below.
+CONCURRENCY=4
 
 # Fixed regression set: every run uses exactly these four operators.
 # Do not add or remove entries here unless the regression protocol changes.
