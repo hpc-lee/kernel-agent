@@ -252,6 +252,19 @@ local 固定卡只作硬件噪声基线；不实现“每算子固定卡”（�
 - 不改 GPU 服务路由，不阻塞其他任务。
 等 `fixed-4ops` 结束后运行，数据写 `docs/evidence/timing_shared_gpu_<date>.jsonl`。
 
+### 4.3b 历史统计的跨卡适用性（用户补充 3，2026-12-06）
+
+用户明确：**公司所有历史统计信息都来自 H100 上的大量实验**。当前部署是 A40，因此：
+
+- 运行时不再把历史 recall / commit rate 当作本卡保证。`render_strong_signatures` 的来源从
+  “H800/sm_90a” 改为 “historical company experiments on H100/sm_90a”，规则标签从
+  `deterministic` 改为 `high-recall on H100`，并明确“re-verify on the current GPU”。
+- 跨卡性能先验（synergy / position / reference）此前已移除；本轮新增的 5 篇 playbook 是
+  定性配方，不含跨卡统计。
+- 生成 prompt 新增 `MEASURED-EXAMPLE SCOPE`：策略文档里的加速比只对其标注的硬件/运行成立，
+  是机制证据，不是当前 GPU 的预测；候选是否提交由本机 harness 测量决定。
+- **1.05x 门槛仍固定**，不随卡变化；历史 commit rate 不参与门槛判定。
+
 ### 4.4 P2-3 只读分析：容差漏洞成立，采样作弊可通过（证据如下）
 
 **驱动现状（100 个全部扫描）**

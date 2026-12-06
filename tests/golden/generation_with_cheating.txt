@@ -21,6 +21,9 @@ Apply the algorithmic change.
 PARAMETERIZE FOR THIS OPERATOR:
 Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
 
+MEASURED-EXAMPLE SCOPE:
+Speedup numbers quoted inside the technique document were measured on the hardware and run named there, often a different GPU. They show that the mechanism worked in that setting, not what this target will do. Use them for the mechanism and for correctness pitfalls; the harness measurement on this GPU decides.
+
 NCU PROFILE:
 ```
 Kernel: k

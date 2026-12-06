@@ -146,6 +146,9 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("OPERATOR-TYPE DIAGNOSIS MIX", prompt.text)
         self.assertIn("DRAM saturation", prompt.text)
         self.assertIn("99%", prompt.text)
+        self.assertIn("historical company experiments on H100", prompt.text)
+        self.assertNotIn("H800", prompt.text)
+        self.assertNotIn("[deterministic]", prompt.text)
         self.assertNotIn("four-low", prompt.text)
         self.assertNotIn("barrier stall", prompt.text)
         self.assertNotIn("KERNEL_OPTIMAL", prompt.text)
@@ -735,6 +738,22 @@ class PromptGoldenTests(unittest.TestCase):
         self.assertIn("expected-value constants", prompt.text)
         self.assertIn("sampling/subsampling of reduction inputs", prompt.text)
         self.assertIn("outside the timed window", prompt.text)
+
+    def test_generation_scopes_measured_examples_to_their_hardware(self):
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="algorithmic_changes",
+            generation_excerpt="Apply the algorithmic change.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+        )
+        self.assertIn("MEASURED-EXAMPLE SCOPE", prompt.text)
+        self.assertIn("often a different GPU", prompt.text)
 
     def test_repair_with_pitfall(self):
         error = "error: expression must have a constant value"

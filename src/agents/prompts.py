@@ -246,22 +246,27 @@ def render_combination_menu(combinations, history=None) -> str:
 
 
 def render_strong_signatures(kb: KnowledgeBase) -> str:
-    """Compact deterministic/high-confidence NCU signatures only."""
+    """Compact historical high-recall NCU signatures, with their source."""
     rules = kb.bind_rules()
     if not rules:
         return ""
     lines = [
         "STRONG SIGNATURES (check before the category menu):",
-        "  source: H800/sm_90a mixed-precision runs; only the 99%-recall "
-        "rule is treated as deterministic. Re-verify thresholds on the "
-        "current GPU.",
+        "  source: historical company experiments on H100/sm_90a. The "
+        "recall below is from that distribution, not a guarantee on the "
+        "current GPU; re-verify the threshold on this target before "
+        "treating a signature as decisive.",
     ]
     for rule in rules:
         recall_text = (rule.recall or "").strip()
-        label = "deterministic" if recall_text.startswith("99") else "candidate"
+        label = (
+            "high-recall on H100"
+            if recall_text.startswith("99")
+            else "candidate"
+        )
         lines.append(
             f"- {rule.rule} [{label}]: IF {rule.threshold} THEN "
-            f"{rule.verdict} (validated recall {rule.recall})."
+            f"{rule.verdict} (historical H100 recall {rule.recall})."
         )
     return "\n".join(lines)
 
@@ -1132,6 +1137,15 @@ def build_generation_prompt(
             "Choose block size, tile depth, unroll factor and launch geometry "
             "for THIS operator's dimensions and precision, not for a generic "
             "example.",
+        ),
+        _section(
+            "MEASURED-EXAMPLE SCOPE",
+            "Speedup numbers quoted inside the technique document were "
+            "measured on the hardware and run named there, often a different "
+            "GPU. They show that the mechanism worked in that setting, not "
+            "what this target will do. Use them for the mechanism and for "
+            "correctness pitfalls; the harness measurement on this GPU "
+            "decides.",
         ),
         _section(
             "NCU PROFILE",
