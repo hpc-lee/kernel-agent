@@ -523,6 +523,36 @@ allowlist 并实际运行通过。`shared_memory_optimization` 的 before 内核
   Code Example 注入生成 prompt（人工阅读保留，模型提示保持无 vendor 名称）。
 - `test_code_examples_are_native_cuda` 跳过上游参考文档；
   `test_complex_strategy_keeps_code_example_from_prompt` 改为
-  `test_sm90_upstream_reference_is_not_injected`，断言 TMA 文档不再注入示例。
+  `test_sm90_upstream_reference_is_not_injected`，并新增
+  `test_upstream_reference_stays_out_of_the_prompt`，断言 prompt 保留
+  实现/API 说明但不含参考材料。
 - 重新运行编译核对与 runtime 汇总，刷新 evidence 中的状态和原因说明。
-- 258 个单元测试通过，`validate_knowledge.py` 通过。
+- 259 个单元测试通过，`validate_knowledge.py` 通过。
+
+### 4.11 round1-4ops 四算子进展与停止（2026-12-06）
+
+回归实验 `round1-4ops` 使用 `--concurrency 4`，算子为 003/021/050/089，
+20:37 启动。优化任务共享 GPU 队列，按用户说明 GPU 作业是排队执行的，不会同时
+跑多个算子任务。结果：
+
+| 算子 | 状态 | 基线 → 最佳 (ms) | 加速比 | 最佳版本/技术 |
+| --- | --- | ---: | ---: | --- |
+| `003_Batched_matrix_multiplication` | step 5/30 提前停止 | 12.007424 → 1.782784 | 6.73x | V1 `register_blocking` |
+| `021_Sigmoid` | step 5/30 提前停止 | 1.854880 → 1.854880 | 1.00x | V0（无提交） |
+| `089_cumsum` | step 5/30 提前停止 | 6.833632 → 0.992256 | 6.89x | V1 `algorithmic_changes` |
+| `050_conv_standard_2D...` | 用户停止时 step 13/30 | 1.042352 → 0.151552 | 6.88x | V5 `tail_effect_mitigation` |
+
+- `003`：提前停止理由是 compute-bound，FP32 FMA/SM 吞吐主导，DRAM 仅 22.5%；
+  后续 tensor-core、cp.async、multistage 候选只有 0.70–0.84x。
+- `021`：提前停止理由是 DRAM 已达 91.8% SOL；单读单写 elementwise，没有数据
+  复用或融合空间，剩余差距是实际流式带宽上限。
+- `089`：提前停止理由是单遍流式 cumsum，DRAM 89.33% SOL，读一次写一次，
+  最近变体只有约 1–3% 变化。
+- `050`：step 12 的候选 0.145408 ms（相对 seed 7.17x）实际比当前快约 4.2%，
+  但相对当前只有 1.042x，低于固定的 1.05x 提交门槛，因此未提交。step 9/10 的
+  early-stop 判断均为“仍有 occupancy/barrier/bank-conflict/spill 余量”，
+  所以继续迭代；step 13 选中的技术是 `ampere_3xtf32_gemm`。
+
+22:24 左右按用户要求停止实验，`run_kernel_agent.sh` 与 `run_optimization.py`
+进程均已退出；已提交版本和 `output/.../round1-4ops/` 下的日志保留。已经提交
+到共享 GPU 队列的作业可能短暂跑完，但不会再产生新的优化迭代。
