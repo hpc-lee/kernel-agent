@@ -37,8 +37,8 @@ CONCURRENCY=1
 
 # Every operator task must be listed explicitly.
 OPERATOR_PATHS=(
-    "/data/lihl/code/kernel-cuda/level1-oneshape/001_Square_matrix_multiplication"
-    "/data/lihl/code/kernel-cuda/level1-oneshape/002_Standard_matrix_multiplication"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/001_Square_matrix_multiplication"
+    "/data/lihl/code/kernel-cuda-init/level1-oneshape/002_Standard_matrix_multiplication"
 )
 
 echo "Checking shared services and resolving GPU target..."
