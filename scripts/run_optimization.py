@@ -27,6 +27,20 @@ if INIT_CONCURRENCY < 1:
     raise SystemExit("INIT_CONCURRENCY must be >= 1")
 
 
+def experiment_conflict(out_dir: Path, overwrite: bool) -> bool:
+    """True when a non-empty experiment directory would be replaced.
+
+    Re-running an experiment name used to rmtree every operator folder
+    silently, destroying the previous V*/ versions, logs and error samples.
+    """
+    if overwrite:
+        return False
+    try:
+        return out_dir.exists() and any(out_dir.iterdir())
+    except OSError:
+        return False
+
+
 def build_entries_from_operator_paths(operator_paths):
     """Build problem entries from operator directory paths."""
     entries = []
@@ -137,6 +151,11 @@ async def async_main():
         help="Number of problems to process in parallel (default: 1)",
     )
     parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing experiment directory (default: refuse)",
+    )
+    parser.add_argument(
         "operator_paths",
         nargs="+",
         help="Operator directories to optimize; each must contain init.cu, "
@@ -152,6 +171,16 @@ async def async_main():
     # set output directory: output/<output-model-name>/<experiment>
     model_name = config.OUTPUT_MODEL_NAME
     OUT_DIR = ROOT_DIR / "output" / model_name / args.experiment_name
+
+    if experiment_conflict(OUT_DIR, args.overwrite):
+        print(
+            f"Error: experiment directory already exists: {OUT_DIR}\n"
+            "Refusing to delete its versions, logs and error samples. "
+            "Re-run with --overwrite to replace it, or choose a new "
+            "--experiment-name.",
+            file=sys.stderr,
+        )
+        return 1
 
     # configure loggers
     log_file = OUT_DIR / "run.log"
