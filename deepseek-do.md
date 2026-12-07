@@ -724,7 +724,8 @@ C1/C4/C5/C6/C7/C8/C9/C10 中可落地且证据充分的部分已实现，C2 的 
 - A3 的数字有误：99 个技术、24 个瓶颈成立，但组合是 **35 篇文档、45 条组合引用**，
   不是“30 个组合、41 条引用”。B9 引用的“24/155/99/41/30”同样是过期口径。
   已在 `knowledge_base_audit.md` 把 41 改为 45，并让校验脚本以后自动发现这种漂移。
-- A6 的“一卡一 worker、并发=算子数时四卡独占”与用户裁定一致，不再把卡号当变量。
+- A6 的“一卡一 worker”成立；但并发数不受卡数限制——GPU 服务按队列共享，40 个并发任务
+  跑在 2 张卡上是正常用法，不再把卡号或并发/卡数比例当变量。
 
 ### 6.2 B1 单次测量决定提交 —— 成立
 
@@ -799,8 +800,9 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
   `create_subprocess_exec`，不再经过 shell。带 `prefix_command` 的 NCU 路径仍走 shell，
   因为 prefix 里有 `NVIDIA_TF32_OVERRIDE=0` 这类环境赋值，属于服务端可信包装而非客户端
   args。
-- Runner 启动时读取 `/gpu/info`，`concurrency > gpu_count` 直接拒绝；服务不可达时只告警
-  并继续（否则离线/服务未起时连参数错误都无法报出）。
+- Runner 的并发数不受 GPU 卡数限制：GPU 服务按队列共享，40 个并发任务跑在 2 张卡上是
+  正常用法；原 `concurrency <= gpu_count` preflight 与 `/gpu/info` 的 `gpu_count` 字段
+  按用户裁定删除，保留 `--concurrency >= 1` 基本校验与 `asyncio.Semaphore` 并发控制。
 - 其余 `create_subprocess_shell`（nvidia-smi 等）保持原样，命令是服务端常量。
 
 ### 6.10 B9 知识库只做计数校验 —— 部分成立
@@ -823,7 +825,7 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 | C5 | 部分接受 | `technique_attempts` 移到生成成功后；保留 name-global 黑名单并在代码中写明理由 |
 | C6 | 部分接受 | 早停决策落 `optimization_log`；medium-confidence STOP 每版本延迟一次（默认 2 步）；adaptive drought 与“最近 k 步无 >1.0x”未做 |
 | C7 | 部分接受 | 合并 CODE CONTRACT/LIBRARY BAN 重复禁令并更新 golden；NCU 按需与分阶段 reasoning effort 未做 |
-| C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 并发 preflight。prefix_command 路径保留 shell |
+| C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 保留 `--concurrency >= 1` 与 Semaphore，不限制并发数与卡数的关系。prefix_command 路径保留 shell |
 | C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`driver_sha`、`ncu_driver_sha`、`base_kernel_ms`、`shapes`；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
 | C10 | 部分接受 | 加载期 Target architecture 校验、cheat id 校验、审计计数一致性；不逐篇加时间戳 |
 
@@ -839,6 +841,7 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 | C6 自适应 drought、“最近 k 步无 >1.0x” | 降级 | 没有数据证明需要；采用“每版本最多延迟一次”的有限保护，成本有上界。050 的 0.1786 与 v4 的 0.1423 不是受控对比 |
 | C7 NCU 按需、分阶段 reasoning effort | 降级 | NCU 已按代码 hash 缓存，不是每步一次；降低 diagnose/technique effort 没有质量实测。只做了无争议的 prompt 去重 |
 | C8 prefix_command 改 exec | 保留 shell | prefix 含 `NVIDIA_TF32_OVERRIDE=0` 环境赋值，属于服务端可信包装；客户端 args 已改为 JSON 数组 + exec |
+| C8 runner 并发 <= 卡数 preflight | 已删除 | 用户裁定 GPU 服务按队列共享，40 个并发任务跑在 2 张卡上是正常用法；保留 `--concurrency >= 1` 与 `asyncio.Semaphore` |
 | C9 候选 kernel-only、汇总去重 | 降级 | 需要为每个候选额外跑 NCU，与 C7 降低开销的方向冲突；仓库中没有汇总脚本，无去重对象 |
 | C10 逐篇时间戳/统计口径头 | 拒绝 | 134 篇文档的机械改动，信息价值低；来源已由 git 历史、审计文档和 prompt 说明承担 |
 | B4“组合被提前耗尽” | 不成立 | 菜单排除使用 `technique_fails`；`technique_attempts` 只影响 prompt 历史。003/050 的停止来自饱和判据 |
@@ -849,8 +852,8 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 ### 6.13 执行结果
 
 - 代码提交：`b247b78`（第 3 轮实现，其中 C2 标定部分已按新裁定删除）；
-  `b42de0f`（删除 per-GPU 标定；门槛固定 1.05x）。
-- 全量单测：**284 tests OK**（相对第 2 轮结束的 271，净新增 13 个测试方法）。
+  `b42de0f`（删除 per-GPU 标定；门槛固定 1.05x）；`cc1e985`（删除并发数/卡数 preflight）。
+- 全量单测：**281 tests OK**（相对第 2 轮结束的 271，净新增 10 个测试方法）。
 - `scripts/validate_knowledge.py`：EXIT=0；审计计数 24/99/155/45 与磁盘一致。
 - 门槛语义：`commit_gate = config.COMMIT_SPEEDUP_THRESHOLD`（默认 1.05x），
   与 GPU 型号无关；`COMMIT_CONFIRM_RUNS=3` 仅做同一卡上的交替复测。
@@ -858,8 +861,10 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
   `load_calibration`、`suggested_gate`、`noise_p95`、`*_calibration.json`；
   `grep calibration` 只剩 `agent.py` 的一句说明性注释（“No per-GPU calibration...”）
   和 `prompts.py` 中 BIND 规则“在 H100 上标定”的历史说明，均与提交门槛无关。
-- 新增测试（删除标定测试后）：`tests/test_agent_loop.py` 5 个、
-  `tests/test_knowledge.py` 3 个、`tests/test_compile_server.py` 2 个、
-  `tests/test_run_optimization.py` 3 个；`tests/test_prompts.py` 与现有
-  generation-failure 测试增加了断言。
+- 新增测试（删除标定测试与并发 preflight 测试后）：`tests/test_agent_loop.py` 5 个、
+  `tests/test_knowledge.py` 3 个、`tests/test_compile_server.py` 2 个；
+  `tests/test_prompts.py` 与现有 generation-failure 测试增加了断言。
+- 并发语义：`--concurrency >= 1` 与 `asyncio.Semaphore` 保留；删除
+  `concurrency_error` / `check_concurrency_against_gpu_count` 及其调用点，
+  `/gpu/info` 不再返回 `gpu_count`。残留 grep 只命中本节对删除的说明。
 - 未改动 `fabel-command.md`（它在本轮由 Fable 更新，保持未提交状态）；未提交 `.env`。
