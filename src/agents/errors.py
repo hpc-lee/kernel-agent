@@ -89,13 +89,21 @@ class ContractError(FeedbackError):
 
 
 class NetworkError(RuntimeError):
-    """The lint/compile service was unreachable.
+    """The lint/compile service failed before it could judge the candidate.
 
-    Deliberately not a ``FeedbackError``: the candidate was never judged, so
-    its text must not be fed back as a code defect.
+    Covers connection failures, client timeouts, and HTTP infrastructure
+    responses (408/422/429/5xx, or a 4xx whose body is not a compiler
+    diagnostic). Deliberately not a ``FeedbackError``: the candidate was
+    never judged, so its text must not be fed back as a code defect.
     """
 
     kind = FailureKind.NETWORK
+
+    def __init__(self, message: str, reason: str = "connection"):
+        # Machine-readable sub-reason (connection, client-timeout,
+        # service-5xx, service-timeout, ...) surfaced in logs/error events.
+        self.reason = reason
+        super().__init__(message)
 
 
 class NcuError(RuntimeError):

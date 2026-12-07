@@ -328,7 +328,7 @@ _REPAIR_STOP_TEXT = {
     "empty-response": "the repair reply was empty",
     "step-budget": "the step's LLM time budget was exhausted",
     "parse-error": "the repair reply contained no code block",
-    "network-error": "the lint/compile service was unreachable",
+    "network-error": "the lint/compile service failed before judging the candidate",
 }
 
 
@@ -348,7 +348,7 @@ def stopped_on_llm_fault(exc: BaseException) -> bool:
 
     The candidate then never got its repairs, so the stop says nothing about
     whether the technique can be made to work. ``network-error`` belongs here:
-    the lint/compile service was unreachable, so the code was never judged.
+    the lint/compile service failed before judging the code.
     """
     return getattr(exc, "kb_stop", "") in (
         "llm-error",
@@ -1250,6 +1250,7 @@ async def repair_until_valid(
                 raw_error=str(exc),
                 report=report,
                 code=code,
+                reason=getattr(exc, "reason", None),
             )
             artifacts.log_step(
                 folder,
@@ -1269,7 +1270,8 @@ async def repair_until_valid(
                 # must not consume a repair attempt or ask the model to fix a
                 # syntax error that was never reported.
                 logger.warning(
-                    f"Step {step}: lint/compile service unreachable; "
+                    f"Step {step}: lint/compile service failed before judging "
+                    f"the candidate (reason={getattr(exc, 'reason', 'connection')}); "
                     "abandoning this step without a repair request."
                 )
                 tag_repair_stop(exc, attempt, "network-error")

@@ -123,6 +123,7 @@ def log_error(
     raw_error: str,
     report: str,
     code: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """Persist raw and cleaned failure text for extraction analysis.
 
@@ -157,6 +158,7 @@ def log_error(
                 "stage": stage,
                 "error_kind": error_kind,
                 "error_type": error_type,
+                "reason": reason,
                 "raw_chars": len(raw_error or ""),
                 "report_chars": len(report or ""),
                 "raw_path": str(raw_path.relative_to(folder)),

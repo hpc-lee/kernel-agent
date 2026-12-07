@@ -748,7 +748,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.technique_fails, {})
         self.assertEqual(self.agent.tried_on_version, set())
         self.assertIn(
-            "lint/compile service was unreachable", self.agent.lessons[-1]
+            "lint/compile service failed before judging",
+            self.agent.lessons[-1],
         )
         row = [
             json.loads(line)
@@ -756,7 +757,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()
         ][-1]
-        self.assertIn("service was unreachable", row["message"])
+        self.assertIn("service failed before judging", row["message"])
         self.assertNotIn("LINT", row["message"])
 
     async def test_diagnosis_fallback_is_marked_on_the_step_row(self):

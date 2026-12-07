@@ -905,9 +905,9 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 - 新增 `NetworkError`（`src/agents/errors.py`）与 `FailureKind.NETWORK`；它是
   `RuntimeError`，不是 `FeedbackError`，因此不会被当作代码缺陷反馈给模型。
 - `_post_sources` 对连接失败/断连原地指数退避重试，默认 3 次
-  （`NETWORK_RETRY_ATTEMPTS`，基数 `NETWORK_RETRY_BASE_DELAY_S=1.0`）；HTTP 400 等
-  真实代码错误不重试。客户端超时不重试（服务端可能仍在编译同一请求），但同样归类为
-  `NetworkError`。
+  （`NETWORK_RETRY_ATTEMPTS`，基数 `NETWORK_RETRY_BASE_DELAY_S=1.0`）；带 nvcc/规则
+  检查诊断的 4xx 是真实代码错误，不重试。客户端超时不重试（服务端可能仍在编译同一
+  请求），但同样归类为 `NetworkError`。HTTP 状态码的细分见 §7.6。
 - `KernelEvaluator.compile_and_validate` 先 `except NetworkError: raise`，不再把它包成
   `CompileError`。
 - `repair_until_valid` 在 `FailureKind.NETWORK` 时打 `kb_stop="network-error"` 后直接
@@ -941,3 +941,54 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 - `tests/test_agent_loop.py`：网络故障不计 `technique_fails`、不占用
   `tried_on_version`、step 行写明服务不可达而不是 LINT。
 - 全量单测：**289 tests OK**；提交 `035a75c`。
+
+### 7.6 收紧原则：HTTP 状态码分流（第二轮）
+
+原则：只有规则检查给出的语法性/契约性错误才能进入 LLM 修复请求；连接失败、超时、
+服务端 5xx 等基础设施问题一律不进。
+
+上一轮只处理了连接异常与客户端超时。`_post_once` 仍对所有非 200 响应
+`raise error_cls`，于是 `/lint` 的 500/502/503/504/429、以及服务端自己超时后返回的
+400 `{"message": "lint timeout"}`（`src/servers/compile.py:377`）、422 校验错误都被
+归成 `LintError`，触发一次修复 LLM。
+
+判定改为**正向识别代码诊断**：
+
+| 响应 | 判定 | 处理 |
+|---|---|---|
+| 4xx，body 含源文件位置（`*.cu(12):`、`*.cpp:12:`）或 `undefined reference` | 规则检查/编译器诊断 | 代码错误：原样抛 `LintError`/`CompileError`，进修复，不重试 |
+| 400，body 为 `lint timeout`、编译 360s 超时、UTF-8 解码失败、头文件定位失败等 | 服务端/请求基础设施 | 3 次退避重试；仍失败抛 `NetworkError(reason=service-timeout / service-request / service-internal)` |
+| 408 / 429 / 5xx | 基础设施 | 同上，`reason=service-timeout / service-throttled / service-5xx` |
+| 422 | 请求校验失败 | 同上，`reason=service-validation` |
+| 其他非 200（如 404） | 非规则诊断 | 同上，`reason=service-request` |
+
+- 只有明确匹配 cuda/C++ 源文件位置或链接错误标记的 body 才算代码错误；不匹配的
+  一律不进 LLM，避免把 Python 异常名里的 `Error:` 误当 nvcc 诊断。
+- body 明确写着 `Unexpected error` / `Unhandled exception` 时优先判为
+  `service-internal`，即使内部异常文本含有源文件位置也不进修复。
+- `NetworkError` 新增 `reason` 字段；`classify_error` 在类型文本后追加
+  `[reason=...]`；`error_events.jsonl` 新增 `reason` 字段；adapters 的每次重试日志
+  带 `reason` 和 HTTP 状态。修复环日志与 step 行因此能区分
+  `service-5xx`、`service-timeout`、`service-validation`、`service-throttled`、
+  `connection`、`client-timeout`。
+- 测试：`tests/test_network_retry.py` 新增
+  `test_infrastructure_statuses_never_reach_the_repair_llm`，用 subTest 覆盖
+  500、503、429、400+`lint timeout`、422 五种情况，断言各重试 3 次、最终抛
+  `NetworkError`、LLM 调用数为 0、`error_events` 的 `reason` 正确、step 行
+  `retry=0`；`test_http_status_error_is_not_retried` 改用真实 nvcc 诊断 body，
+  确认诊断型 400 仍抛 `LintError`、不重试。
+- 全量单测：**290 tests OK**。
+
+### 7.7 `force_close=True` 评估（结论，本轮未改）
+
+按当前约 200 秒一次请求的节奏，连接池复用几乎没有收益：本地 TCP 握手约 0.1 ms，
+相对 200 秒的 LLM 生成和 120/600 秒的 lint/compile 可忽略。`force_close=True` 会
+让每个请求新建连接、响应后关闭，**从结构上消除“池中死连接被复用”这一类问题**，
+也不再依赖“客户端 4s < 服务端 5s”的时序假设；届时 `keepalive_timeout` 不再生效。
+
+代价是每次请求多一次握手和客户端 `TIME_WAIT`。按 40 并发、约 0.4 req/s 估算，
+同时存在的 `TIME_WAIT` 只有几十个，远低于本机临时端口上限；40 个并发 lint/compile
+同时建连对 uvicorn 也是正常负载。因此判断是：**可以做，且更简单可靠**，但它是
+一行独立改动，不能替代本轮的状态码分流——5xx/429/超时/服务重启仍然需要
+`NetworkError` 与重试。建议在状态码分流稳定后单独落地；若将来请求频率大幅提高或
+接入代理/LB，再重新评估 keepalive 的收益。

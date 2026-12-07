@@ -726,6 +726,7 @@ class KernelAgent:
                         raw_error=str(exc),
                         report=report,
                         code=current_code,
+                        reason=getattr(exc, "reason", None),
                     )
                     self.agent_logger.warning(
                         f"Step {self.step_count}: {error_type}; "

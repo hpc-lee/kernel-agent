@@ -403,7 +403,14 @@ _ERROR_TYPE_TEXT = {
 
 def classify_error(error) -> str:
     """Human-readable failure type used by the repair prompt."""
-    return _ERROR_TYPE_TEXT[classify_failure(error)]
+    kind = classify_failure(error)
+    text = _ERROR_TYPE_TEXT[kind]
+    reason = getattr(error, "reason", None)
+    if kind is FailureKind.NETWORK and reason:
+        # Keep the infrastructure sub-reason (service-5xx, service-timeout,
+        # connection, ...) visible in step rows and error events.
+        return f"{text} [reason={reason}]"
+    return text
 
 
 _FAIL_LEGACY = re.compile(

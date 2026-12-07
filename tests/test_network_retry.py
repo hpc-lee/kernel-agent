@@ -101,17 +101,24 @@ class NetworkRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(session.calls), 3)
         self.assertNotIsInstance(ctx.exception, (LintError, CompileError))
+        self.assertEqual(ctx.exception.reason, "connection")
         self.assertEqual(
             classify_failure(ctx.exception), FailureKind.NETWORK
         )
         text = classify_error(ctx.exception)
         self.assertIn("NETWORK", text)
+        self.assertIn("reason=connection", text)
         self.assertNotIn("LINT", text)
         self.assertNotIn("COMPILATION", text)
 
     async def test_http_status_error_is_not_retried(self):
         session = _FakeSession(
-            [_FakeResponse(400, b'{"message": "syntax error"}')]
+            [
+                _FakeResponse(
+                    400,
+                    b'{"message": "cuda_model.cu(12): error: expected a \\";\\""}',
+                )
+            ]
         )
         sleep = AsyncMock()
         with patch.object(TCPClient, "get_session", return_value=session), patch(
@@ -200,6 +207,7 @@ class RepairNetworkTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(events[-1]["stage"], "lint")
             self.assertEqual(events[-1]["error_kind"], "network")
+            self.assertEqual(events[-1]["reason"], "connection")
             self.assertNotIn("LINT", events[-1]["error_type"])
             rows = [
                 json.loads(line)
@@ -209,6 +217,107 @@ class RepairNetworkTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(rows[-1]["retry"], 0)
             self.assertIn("NETWORK", rows[-1]["message"])
+
+    async def test_infrastructure_statuses_never_reach_the_repair_llm(self):
+        cases = [
+            (
+                500,
+                b'{"message": "Unexpected error during compilation"}',
+                "service-5xx",
+            ),
+            (
+                503,
+                b'{"message": "Service Unavailable"}',
+                "service-5xx",
+            ),
+            (
+                429,
+                b'{"message": "Too Many Requests"}',
+                "service-throttled",
+            ),
+            (
+                400,
+                b'{"message": "lint timeout"}',
+                "service-timeout",
+            ),
+            (
+                422,
+                b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}',
+                "service-validation",
+            ),
+        ]
+        attempts = 3
+        for status, body, expected_reason in cases:
+            with self.subTest(status=status):
+                with tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    driver = folder / "driver.cpp"
+                    driver.write_text(
+                        "void launch_gpu_implementation(float*, int);\n",
+                        encoding="utf-8",
+                    )
+                    chat = _CountingChat()
+                    session = _FakeSession(
+                        [_FakeResponse(status, body)] * attempts
+                    )
+                    with patch.object(
+                        config, "NETWORK_RETRY_ATTEMPTS", attempts
+                    ), patch.object(
+                        config, "NETWORK_RETRY_BASE_DELAY_S", 0
+                    ), patch.object(
+                        TCPClient, "get_session", return_value=session
+                    ), patch(
+                        "src.agents.adapters.asyncio.sleep", new=AsyncMock()
+                    ):
+                        with self.assertRaises(NetworkError) as ctx:
+                            await selection.repair_until_valid(
+                                evaluator=AsyncMock(),
+                                chat=chat,
+                                kb=None,
+                                driver_path=driver,
+                                gpu_sm="sm_86",
+                                code="__global__ void k() {}\n",
+                                driver_code=(
+                                    "void launch_gpu_implementation(float*, int);\n"
+                                ),
+                                gpu_info="",
+                                folder=folder,
+                                step=1,
+                                bottleneck="b",
+                                technique="t",
+                                logger=_DummyLogger(),
+                            )
+
+                    self.assertEqual(
+                        ctx.exception.reason, expected_reason
+                    )
+                    # The candidate was never judged: no repair request.
+                    self.assertEqual(chat.calls, 0)
+                    self.assertEqual(len(session.calls), attempts)
+
+                    events = [
+                        json.loads(line)
+                        for line in (folder / "error_events.jsonl")
+                        .read_text(encoding="utf-8")
+                        .splitlines()
+                    ]
+                    self.assertEqual(events[-1]["stage"], "lint")
+                    self.assertEqual(events[-1]["error_kind"], "network")
+                    self.assertEqual(
+                        events[-1]["reason"], expected_reason
+                    )
+                    self.assertNotIn("LINT", events[-1]["error_type"])
+
+                    rows = [
+                        json.loads(line)
+                        for line in (folder / "optimization_log.jsonl")
+                        .read_text(encoding="utf-8")
+                        .splitlines()
+                    ]
+                    self.assertEqual(rows[-1]["retry"], 0)
+                    self.assertIn(
+                        f"reason={expected_reason}", rows[-1]["message"]
+                    )
 
 
 if __name__ == "__main__":

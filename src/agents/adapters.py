@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
@@ -73,6 +74,56 @@ def _error_message(text: str) -> str:
         return text
 
 
+# A compiler/rule-check report names the offending source location:
+# ``cuda_model.cu(12): error:`` (nvcc) or ``main.cpp:12:5: error:`` (g++).
+# Link failures instead say ``undefined reference``.
+_DIAGNOSTIC_LOCATION = re.compile(
+    r"\.(?:cu|cuh|cpp|cc|cxx|h|hpp)(?:\(\d+\)|:\d+)"
+)
+
+
+def _looks_like_code_diagnostic(message: str) -> bool:
+    return bool(_DIAGNOSTIC_LOCATION.search(message or "")) or (
+        "undefined reference" in (message or "").lower()
+    )
+
+
+class _ServiceHTTPError(Exception):
+    """A non-200 response that reports infrastructure, not the candidate."""
+
+    def __init__(self, status: int, reason: str, message: str):
+        self.status = status
+        self.reason = reason
+        super().__init__(message)
+
+
+def _service_failure_reason(status: int, message: str) -> str | None:
+    """Return an infrastructure reason for ``status``, or None for code errors.
+
+    Only a positive compiler/rule-check diagnostic may become a repair
+    request. Everything else (server 5xx/429/408, request-validation 422,
+    and 4xx bodies such as "lint timeout" or a UTF-8 decode failure) means
+    the candidate was never judged.
+    """
+    if status == 408:
+        return "service-timeout"
+    if status == 429:
+        return "service-throttled"
+    if 500 <= status < 600:
+        return "service-5xx"
+    if status == 422:
+        return "service-validation"
+
+    lowered = (message or "").lower()
+    if "unexpected error" in lowered or "unhandled exception" in lowered:
+        return "service-internal"
+    if _looks_like_code_diagnostic(message):
+        return None
+    if "timeout" in lowered or "timed out" in lowered:
+        return "service-timeout"
+    return "service-request"
+
+
 def _source_form(
     main_filepath: Path,
     cuda_filepath: Optional[Path],
@@ -114,8 +165,12 @@ async def _post_once(
     ) as response:
         body = await response.read()
         if response.status != 200:
-            # nvcc/service rejected the source: a real code failure.
-            raise error_cls(_error_message(body.decode("utf-8", "replace")))
+            message = _error_message(body.decode("utf-8", "replace"))
+            reason = _service_failure_reason(response.status, message)
+            if reason is not None:
+                raise _ServiceHTTPError(response.status, reason, message)
+            # A positive nvcc/rule-check diagnostic: a real code failure.
+            raise error_cls(message)
         return body
 
 
@@ -146,16 +201,36 @@ async def _post_sources(
         )
         try:
             return await _post_once(url, data, timeout, endpoint, error_cls)
+        except _ServiceHTTPError as exc:
+            # HTTP 5xx/429/408/422 or a non-diagnostic 4xx: the service did
+            # not judge the candidate, so this must never become a repair.
+            if attempt >= attempts:
+                raise NetworkError(
+                    f"{endpoint} service failed after {attempts} attempts "
+                    f"(reason={exc.reason}, HTTP {exc.status}: {exc}); "
+                    "the candidate was not judged",
+                    reason=exc.reason,
+                ) from exc
+            logger.warning(
+                f"{endpoint} service failure (reason={exc.reason}, "
+                f"HTTP {exc.status}, attempt {attempt}/{attempts}): {exc}; "
+                f"retrying in {delay:g}s"
+            )
+            await asyncio.sleep(delay)
+            delay *= 2
         except aiohttp.ClientError as exc:
             # Connection failure / server disconnect: the candidate was never
             # judged, so this must not become a LintError or CompileError.
             if attempt >= attempts:
                 raise NetworkError(
                     f"{endpoint} service unreachable after {attempts} attempts "
-                    f"({type(exc).__name__}: {exc}); the candidate was not judged"
+                    f"(reason=connection, {type(exc).__name__}: {exc}); "
+                    "the candidate was not judged",
+                    reason="connection",
                 ) from exc
             logger.warning(
-                f"{endpoint} connection failed (attempt {attempt}/{attempts}): "
+                f"{endpoint} connection failed (reason=connection, "
+                f"attempt {attempt}/{attempts}): "
                 f"{type(exc).__name__}: {exc}; retrying in {delay:g}s"
             )
             await asyncio.sleep(delay)
@@ -164,8 +239,9 @@ async def _post_sources(
             # Do not retry a timed-out request: the server may still be
             # compiling it, and a retry could duplicate a long compile.
             raise NetworkError(
-                f"{endpoint} request timed out after {timeout:g}s; "
-                "the candidate was not judged"
+                f"{endpoint} request timed out after {timeout:g}s "
+                "(reason=client-timeout); the candidate was not judged",
+                reason="client-timeout",
             ) from exc
 
 
