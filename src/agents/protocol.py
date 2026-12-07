@@ -10,8 +10,7 @@ __all__ = [
     "find_kernel_names",
     "find_kernel_launch_header",
     "has_passed",
-    "parse_bench_lines",
-    "e2e_geomean",
+    "parse_bench_e2e_ms",
 ]
 
 
@@ -57,32 +56,35 @@ def has_passed(stdout: str) -> bool:
     )
 
 
-def parse_bench_lines(stdout: str) -> dict:
-    """Parse BENCH_LINE records into {shape_key: payload}."""
-    bench: dict = {}
+def parse_bench_e2e_ms(stdout: str) -> float:
+    """Return the driver's end-to-end time for its single shape.
+
+    The framework currently supports a single shape only, so exactly one
+    BENCH_LINE is required; multiple records are a protocol error rather
+    than something to aggregate. Only ``e2e_ms`` is read - shape metadata
+    in the driver payload (key/params/bytes/ncu_argv) is ignored.
+    """
+    values: list[float] = []
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("BENCH_LINE "):
             continue
         try:
             payload = json.loads(line[len("BENCH_LINE "):])
-            key = str(payload["key"])
             e2e_ms = float(payload["e2e_ms"])
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ProtocolError(f"Invalid BENCH_LINE record: {line}") from exc
         if not math.isfinite(e2e_ms) or e2e_ms <= 0.0:
             raise ProtocolError(f"Invalid e2e_ms in BENCH_LINE record: {line}")
-        bench[key] = payload
+        values.append(e2e_ms)
 
-    if not bench:
+    if not values:
         raise ProtocolError(
             "The driver produced no BENCH_LINE record; e2e timing is required."
         )
-    return bench
-
-
-def e2e_geomean(bench: dict) -> float:
-    """Geometric mean of the per-shape e2e_ms values."""
-    return math.exp(
-        sum(math.log(float(p["e2e_ms"])) for p in bench.values()) / len(bench)
-    )
+    if len(values) > 1:
+        raise ProtocolError(
+            "The driver produced multiple BENCH_LINE records; the framework "
+            "currently supports a single shape only."
+        )
+    return values[0]

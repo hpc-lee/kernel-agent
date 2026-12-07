@@ -55,7 +55,7 @@ class SystemConfig:
     # steps at ~1.00x (the drought x DRAM prior in the knowledge base).
     EARLY_STOP_DROUGHT = max(1, int(os.getenv("EARLY_STOP_DROUGHT", "4")))
     # A candidate is committed only when it is at least this much faster on
-    # the driver's end-to-end geomean.
+    # the driver's single-shape end-to-end time.
     COMMIT_SPEEDUP_THRESHOLD = float(
         os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.05")
     )

@@ -964,7 +964,7 @@ class FakeEvaluator:
         self.e2e = e2e
         self.same_error = same_error
         self.calls = 0
-        self.last_e2e_geomean = 1.0
+        self.last_e2e_ms = 1.0
 
     async def compile_and_validate(self, path):
         self.calls += 1
@@ -973,7 +973,7 @@ class FakeEvaluator:
             # unless the test asks for a stuck candidate.
             suffix = "" if self.same_error else f" {self.calls}"
             raise CompileError(f"error: bad thing{suffix}")
-        self.last_e2e_geomean = self.e2e
+        self.last_e2e_ms = self.e2e
         return "/tmp/bin"
 
 

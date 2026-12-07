@@ -1012,8 +1012,8 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
   gate/base_kernel_ms/message` 与 `version`；speedup 与 committed 状态仍由既有
   `message` 文本表达，不新增结构化字段。
 - 删除只服务该字段的整条链路：`artifacts.flat_shapes()`、
-  `Validation.shape_bench`、`KernelEvaluator.last_shape_bench`。内部
-  `parse_bench_lines()` / `e2e_geomean()` 保留，仍用于计算 e2e。
+  `Validation.shape_bench`、`KernelEvaluator.last_shape_bench`。
+  per-shape 聚合逻辑随后在 §9 一并删除。
 - `harness.json` 删除 `driver_sha256` / `ncu_driver_sha256`，保留
   `frozen_at`、`driver_source`、`ncu_driver_source`。harness 冻结机制不变：
   run 内仍只编译 `harness/` 下的冻结副本；内存中的 sha 只用于“源文件在运行中
@@ -1056,3 +1056,42 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 - `tests/test_agent_loop.py`：harness 冻结测试改为断言 `harness.json` 不含
   `driver_sha256` / `ncu_driver_sha256`；删除 measured/version 行上的 sha 断言。
 - 全量单测：**291 tests OK**。
+
+---
+
+## 9. 单 shape 语义：删除多 shape 聚合路径（2026-12-07）
+
+### 9.1 口径
+
+当前实现只做单 shape 优化，框架不为多 shape 预留输出或代码路径。
+`kernel-cuda-init` 的 level1 多 shape 算子套件保持不动，但框架侧不再解析或聚合
+多 shape 结果。
+
+### 9.2 删除与简化
+
+| 位置 | 处理 |
+|---|---|
+| `src/agents/protocol.py` | 删除 `parse_bench_lines()`（`{shape_key: payload}`）与 `e2e_geomean()`；新增 `parse_bench_e2e_ms()`：要求**恰好一条** `BENCH_LINE`，0 条或多条都抛 `ProtocolError`；只读 `e2e_ms`，忽略 `key`/`params`/`bytes`/`ncu_argv` |
+| `src/agents/execution.py` | `last_e2e_geomean` 改为 `last_e2e_ms`；`compile_and_validate()` / `measure_binary()` 直接保存/返回单值，不再做 per-shape 聚合 |
+| `src/agents/selection.py` | `Validation.e2e_ms` 读取 `last_e2e_ms` |
+| `src/config/config.py` | 注释从 “end-to-end geomean” 改为 “single-shape end-to-end time” |
+| artifacts | `shapes` 字段及写入在 §8 已删除；本轮确认 `versions.jsonl` / `optimization_log.jsonl` 无任何 shape 键 |
+| measurement / profile | 检查后没有 per-shape 循环：NCU profiling 按 kernel 取 top-1，`measure_and_route` 的循环是 kernel 选择，均与 shape 无关，保留 |
+| run 日志 | 初始化摘要已是 `Initial e2e: … ms`，不含 shape 信息 |
+| tests | `test_protocol` 改为单条解析、多条拒绝、0 条/非法值拒绝；`test_selection` 的 fake 属性改名；多 shape 聚合断言删除 |
+
+多 shape 驱动（如 level1）现在会在解析阶段得到明确的
+`ProtocolError: ... currently supports a single shape only`，而不是被静默地做几何平均。
+
+### 9.3 当前 `versions.jsonl` 完整样例
+
+```json
+{"time": "2026-12-07 10:00:00", "step": 3, "version": 2, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "verified": true, "gate": 1.05, "message": "passed, speedup 1.05x"}
+```
+
+### 9.4 测试
+
+- `tests/test_protocol.py`：单条 `BENCH_LINE`（payload 带 params/bytes/ncu_argv）
+  返回 1.25；两条记录抛 `ProtocolError`；0 条、`e2e_ms<=0` 继续抛错。
+- `tests/test_selection.py`：`FakeEvaluator.last_e2e_ms`。
+- 全量单测：**292 tests OK**。

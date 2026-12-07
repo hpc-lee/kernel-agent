@@ -1227,7 +1227,7 @@ async def repair_until_valid(
             return Validation(
                 code=code,
                 binary_path=Path(binary_path),
-                e2e_ms=getattr(evaluator, "last_e2e_geomean", 0.0),
+                e2e_ms=getattr(evaluator, "last_e2e_ms", 0.0),
                 attempt=attempt,
                 first_error=first_error,
             )

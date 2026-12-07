@@ -28,10 +28,9 @@ from .errors import (
     classify_failure,
 )
 from .protocol import (
-    e2e_geomean,
     find_kernel_launch_header,
     has_passed,
-    parse_bench_lines,
+    parse_bench_e2e_ms,
 )
 
 __all__ = [
@@ -930,7 +929,7 @@ class KernelEvaluator:
         self.test_code_path = test_code_path
         self.sm_version = sm_version
         self.logger = logger
-        self.last_e2e_geomean: float = 0.0
+        self.last_e2e_ms: float = 0.0
         self._stress_driver = stress_available(
             test_code_path.read_text(encoding="utf-8", errors="replace")
         )
@@ -983,8 +982,7 @@ class KernelEvaluator:
                     f"stdout:\n{stdout}\nstderr:\n{stderr}"
                 )
 
-            bench = parse_bench_lines(stdout)
-            self.last_e2e_geomean = e2e_geomean(bench)
+            self.last_e2e_ms = parse_bench_e2e_ms(stdout)
 
             if self._stress_driver:
                 await self._run_stability_stress(binary, filepath)
@@ -998,7 +996,7 @@ class KernelEvaluator:
     async def measure_binary(
         self, binary_path: Path, *, job_name: str = ""
     ) -> float:
-        """Re-run an already-validated binary and return its e2e geomean.
+        """Re-run an already-validated binary and return its single-shape e2e.
 
         Used only for commit confirmation: the binary passed numerics during
         validation, so this measures timing without repeating the checks.
@@ -1008,7 +1006,7 @@ class KernelEvaluator:
             600,
             job_name=job_name or f"{binary_path} (confirm)",
         )
-        return e2e_geomean(parse_bench_lines(stdout))
+        return parse_bench_e2e_ms(stdout)
 
     async def _run_stability_stress(self, binary_path: Path, filepath: Path):
         """Run 1 + 16 repeated launches; judge execution faults only."""
