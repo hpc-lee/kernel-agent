@@ -1184,8 +1184,8 @@ flags、arch、120 s 超时与错误裁剪（`clip_error_output`）。
   1. 型号必须能匹配 `GPU_CAPABILITIES`；匹配不上（自动识别失败或显式型号
      未知）必须显式指定 `GPU_MODEL` 并报错；
   2. form factor 必须在表内受支持；
-  3. 实机 `compute_cap` 与表内声明一致；b300 表内为 None，用 SM 目标推断
-     算力比对，推断不出则跳过，避免误报。
+  3. 实机 `compute_cap` 与表内声明一致；表内未声明算力的条目用 SM 目标
+     推断算力比对，推断不出则跳过，避免误报（b300 现已声明 10.3）。
 - 显式 `GPU_MODEL` 与实机识别不符时仍打 stderr NOTE，并使用显式值。
 - `/info` 仍返回 nvcc 版本与 archs 供展示；预检单独尝试读取，失败只打
   NOTE，不影响预检（不再依赖）。
@@ -1204,6 +1204,58 @@ nvcc 过旧、不认识该目标，会在第一次真实编译时以 nvcc 的直
 - `tests/test_check_shared_services.py`：H800 + compute 9.0 → sm_90a；
   `/info` 的 archs 故意不含 compute_90a 仍通过（证明不再查 archs）；
   A100 实机 + 显式 H100 → 算力不符报错；未知型号/未知显式型号报错；
-  b300（无声明算力）按 sm 推断通过、推断不出时跳过；显式型号与实机不符
-  → 警告但仍用显式值；form factor 不受支持报错；`/info` 不可用不阻塞。
+  b300 声明 10.3 并通过；表内无声明算力时按 sm 推断、推断不出时跳过；
+  显式型号与实机不符 → 警告但仍用显式值；form factor 不受支持报错；
+  `/info` 不可用不阻塞。
 - 全量单测：**325 tests OK**。
+
+## 12. GPU_CAPABILITIES 按 NVIDIA 官方资料校准（2026-12-07）
+
+### 12.1 数据来源
+
+- 算力表：<https://developer.nvidia.com/cuda-gpus>（查证日期 2026-12-07）
+- nvcc `--gpu-architecture` 合法取值：
+  <https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html#gpu-architecture>
+
+校准后的型号 → 算力 → 编译目标：
+
+| 算力 | 型号 | target |
+|---|---|---|
+| 12.1 | GB10 / DGX Spark | `sm_121a` |
+| 12.0 | RTX PRO 6000 Blackwell（RTX 50 系同为 12.0） | `sm_120a` |
+| 11.0 | Jetson Thor T5000/T4000 | `sm_110a` |
+| 10.3 | GB300 / B300 | `sm_103a` |
+| 10.0 | GB200 / B200 / B100 | `sm_100a` |
+| 9.0 | GH200 / H200 / H100 | `sm_90a` |
+| 8.9 | L4 / L40 / L40S / RTX 6000 Ada | `sm_89` |
+| 8.6 | A40 / A10 / A16 / A2 / RTX A6000 | `sm_86` |
+| 8.0 | A100 / A30 | `sm_80` |
+
+具体修正：`b300` 的 `compute_cap` 由 `None` 改为 `"10.3"`；`rtx_pro_6000`
+的 target 由 `sm_120` 改为 `sm_120a`；新增 gh200/gb200/gb300/a30/a10/a16/
+a2/l4/gb10(dgx spark)/jetson_thor 等条目。
+
+### 12.2 a 变体策略
+
+只要该架构有 a 变体就固定写成 a 变体：`sm_90a`、`sm_100a`、`sm_103a`、
+`sm_110a`、`sm_120a`、`sm_121a`；Ampere/Ada（sm_80/86/87/88/89）没有
+a 变体，保持 `sm_80`/`sm_86`/`sm_89`。
+
+### 12.3 区域特供型号
+
+H800/H20 与 A800 不在 NVIDIA 官方算力表里，按同为 GH100/GA100 硅片处理：
+H800/H20 = 9.0/`sm_90a`，A800 = 8.0/`sm_80`；表中注释已写明依据。
+
+### 12.4 名称匹配
+
+型号 token 先按长度降序、再按完整词匹配：`gb200` 不会被 `b200` 抢、
+`gb300` 不会被 `b300` 抢、`a100` 不会被 `a10` 抢、`a30` 不会误中
+`RTX A3000`。
+
+### 12.5 测试
+
+- `tests/test_gpu_models.py`：逐型号断言 `compute_cap` 与 `target`
+  （表键集合与期望表完全一致）；断言凡有 a 变体的架构一律用 a 变体、
+  Ampere/Ada 不带 a；新增型号的检测用例及整词匹配反例。
+- `tests/test_check_shared_services.py`：b300 改为断言声明 10.3。
+- 全量单测：**328 tests OK**。

@@ -34,8 +34,8 @@ class ResolveGpuTargetTests(unittest.TestCase):
         with self.assertRaisesRegex(GpuTargetError, "unknown GPU_MODEL"):
             resolve_gpu_target("NVIDIA A100", "8.0", explicit_model="rtx_4090")
 
-    def test_b300_without_declared_capability_uses_the_sm_inference(self):
-        self.assertIsNone(GPU_CAPABILITIES["b300"]["compute_cap"])
+    def test_b300_declares_capability_10_3(self):
+        self.assertEqual(GPU_CAPABILITIES["b300"]["compute_cap"], "10.3")
         target = resolve_gpu_target("NVIDIA B300", "10.3")
         self.assertEqual(target.model, "b300")
         self.assertEqual(target.sm, "sm_103a")
