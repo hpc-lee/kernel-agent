@@ -1336,7 +1336,8 @@ NCU 只在 step 起点对**当前已提交代码（incumbent）**做 duration �
   §一 `wgmma_async` 的 ```cuda 块（m64n128k16 inline PTX、commit/wait 批次与多级
   在飞流水线）。其余段落未动。
 - `tma_async_copy.md`：`## Code Example` 替换为 §一 `tma_async_copy` 的 3D TMA
-  完整示例。`## Implementation Notes` 第 2 条原本写「`cuTensorMapEncodeTiled`
+  完整示例（其中 `cp.async.bulk.tensor.3d` 一行按 PTX ISA 补 `.tile`，见 §14.7）。
+  `## Implementation Notes` 第 2 条原本写「`cuTensorMapEncodeTiled`
   (driver API) 或 `cudaTensorMapEncodeTiled` (runtime API)」，替换为「只能用
   `cuTensorMapEncodeTiled`（`#include <cuda.h>`）；运行时拼写
   `cudaTensorMapEncodeTiled` 在 CUDA 12.x 头文件中不存在」——依据材料 §二
@@ -1440,6 +1441,9 @@ NCU 只在 step 起点对**当前已提交代码（incumbent）**做 duration �
   - 新增材料 §五第三条护栏 `test_hopper_code_examples_reach_the_prompt`：
     `wgmma_async` / `setmaxnreg_register_reallocation` / `tma_async_copy` 必须
     以 ```cuda 代码块进入 generation excerpt；
+  - 新增 `test_bulk_tensor_ptx_uses_the_tile_qualifier`：扫描 knowledge_base
+    所有 ```cuda 块中的 `cp.async.bulk.tensor.<n>d.` 指令，必须带 `.tile`
+    （im2col / tile::gather4 / tile::scatter4 变体除外），否则失败；
   - 材料 §五第一、二条护栏（`test_code_examples_are_native_cuda`、
     `test_generation_excerpts_are_vendor_free`）仓库已有，保留并随本次内容通过。
 
@@ -1453,9 +1457,9 @@ playbook 与外层模板）。
 | ---- | -----: | -----: | ---: |
 | strategies 注入文档数 | 12 | 20 | +8 |
 | combinations 注入文档数 | 4 | 16 | +12 |
-| strategy excerpt 字符 | 535,869 | 563,174 | +27,305（+5.1%） |
+| strategy excerpt 字符 | 535,869 | 563,179 | +27,310（+5.1%） |
 | combination excerpt 字符 | 54,719 | 92,426 | +37,707（+68.9%） |
-| **合计字符** | **590,588** | **655,600** | **+65,012（+11.0%）** |
+| **合计字符** | **590,588** | **655,605** | **+65,017（+11.0%）** |
 
 策略侧新增 10 份示例、其中 2 份被显式隐藏，净增 8 份；组合侧 12 份全部生效，
 与材料 §五「20 个策略 / 16 个组合注入」一致。
@@ -1463,12 +1467,13 @@ playbook 与外层模板）。
 ### 14.5 自检与校验
 
 - 代码块逐字符比对：一次性脚本从材料每个文档节提取第一个 ```cuda fence 内容，
-  与对应 `## Code Example` 段内容逐行比较；**22/22 文件完全一致，0 行差异**。
+  与对应 `## Code Example` 段内容逐行比较；**21/22 文件完全一致；
+  `tma_async_copy.md` 有 1 行刻意偏离材料（补 `.tile`，见 §14.7），其余 0 差异**。
 - Caveats 三个 text 片段与材料逐字比对：**3/3 完全一致**。
 - 厂商名扫描（Code Example 段与全部 generation excerpt，含注释，排除仍为
   Upstream reference 的文档）：**0 命中**。
 - `python3 scripts/validate_knowledge.py`：通过（exit 0，计数 24/155/99/45/99/35）。
-- 全量单测：**334 tests OK**（较上轮 +1，为新增的 Hopper prompt 护栏）。
+- 全量单测：**335 tests OK**（较上轮 +2：Hopper prompt 护栏 + `.tile` 护栏）。
 
 ### 14.6 需要人工判断的结构差异
 
@@ -1483,4 +1488,35 @@ playbook 与外层模板）。
    `PipelineAsyncMmaStages = 3`，紧接着 `#define MMA_STAGES 2` 并解释「3 < 3
    FAILS」。按用户要求未改材料，原样拷贝；正文未写入具体取值，未受影响。
 4. 材料 §五的校验结果写的是 `pytest 327 passed, 1 skipped`，与本仓库的
-   unittest 套件（334 tests OK）不是同一套测试，仅作信息记录。
+   unittest 套件（335 tests OK）不是同一套测试，仅作信息记录。
+
+### 14.7 材料核查与偏离（2026-12-07）
+
+- **核对方法**：以 PTX ISA 官方文档
+  （docs.nvidia.com/cuda/parallel-thread-execution）与 CCCL libcu++ 的 PTX
+  指令页，对公司材料逐条核对；核对日期 2026-12-07。
+- **核对结论：材料整体正确**。已确认包括：`tcgen05.alloc` /
+  `tcgen05.dealloc`；`tcgen05.mma [d_tmem], a_desc, b_desc, idesc,
+  enable_input_d` 形式；`wgmma` m64n8..256k16 与 `commit_group` /
+  `wait_group`；`setmaxnreg.dec.sync.aligned.u32`；
+  `fence.proxy.async.shared::cta`；
+  `mbarrier.arrive.expect_tx.shared::cta.b64`；
+  `mbarrier.try_wait.parity.shared::cta.b64`；`sm_101a` 为合法架构；
+  `cuTensorMapEncodeTiled` 只有 driver API 拼写；`cudaLaunchKernelEx` 模板
+  重载按值传参。
+- **发现并修正的一处材料错误**：`knowledge_base/strategies/tma_async_copy.md`
+  （材料 §一 `tma_async_copy` 代码块）的内联 PTX 原为
+  `cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes`，
+  缺少 `.tile`。PTX ISA 中 tiled 形式必须写成
+  `cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes`
+  （CCCL 生成的 541 个形式中，除 im2col / tile::gather4 / tile::scatter4
+  变体外全部带 `.tile`；缺 `.tile` 会直接 PTX 语法错误）。
+- **修正内容**：仅补 `.tile`，保留合法的 `.shared::cta` 单 CTA 形式（不改成
+  `shared::cluster`），其余内容不变。该文件 `## Implementation Notes` 第 3 条
+  正文原本就是带 `.tile` 的
+  `cp.async.bulk.tensor.2d.shared::cluster.global.tile...`，修正后文件内部
+  不再自相矛盾。此处是「按官方文档替换材料」，也是 §14.5 中唯一一处与材料
+  不一致的代码行。
+- **护栏**：新增 `test_bulk_tensor_ptx_uses_the_tile_qualifier`，扫描
+  knowledge_base 所有 ```cuda 块中的 `cp.async.bulk.tensor.<n>d.` 指令，
+  缺少 `.tile`（且非 im2col / tile::gather4 / tile::scatter4 变体）即失败。

@@ -129,7 +129,7 @@ __device__ __forceinline__ void cp_async_bulk_tensor_3d(
     uint32_t smem_addr = __cvta_generic_to_shared(smem_ptr);
     uint32_t bar_addr  = __cvta_generic_to_shared(bar);
     asm volatile(
-        "cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes "
+        "cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes "
         "[%0], [%1, {%2, %3, %4}], [%5];"
         :: "r"(smem_addr),
            "l"(tensor_map),

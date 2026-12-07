@@ -164,6 +164,31 @@ class KnowledgeLoadTests(unittest.TestCase):
                 for token in _VENDOR_CODE_TOKENS:
                     self.assertNotIn(token, code.lower(), f"{path.name}: {token}")
 
+    def test_bulk_tensor_ptx_uses_the_tile_qualifier(self):
+        # PTX ISA: the tiled form of cp.async.bulk.tensor requires `.tile`
+        # after the source state space; a missing `.tile` is a syntax error.
+        # Only the im2col / tile::gather4 / tile::scatter4 variants differ.
+        pattern = re.compile(r"cp\.async\.bulk\.tensor\.\d+d\.[^\s\"'\\]+")
+        for path in sorted(Path(self.kb.root).rglob("*.md")):
+            blocks = re.findall(
+                r"```cuda\n(.*?)```",
+                path.read_text(encoding="utf-8"),
+                flags=re.S,
+            )
+            for block in blocks:
+                for token in pattern.findall(block):
+                    parts = token.split(".")
+                    if not any(
+                        part == "tile"
+                        or part.startswith("tile::")
+                        or part == "im2col"
+                        for part in parts
+                    ):
+                        self.fail(
+                            f"{path.name}: cp.async.bulk.tensor without "
+                            f".tile: {token}"
+                        )
+
     def test_code_example_convention_is_validated(self):
         _validate_code_example(
             "ok.md", {"Code Example": "```cuda\nint x;\n```"}
