@@ -136,9 +136,6 @@ class KernelAgent:
         self._medium_grace_used_on_version = False
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
-        # False until the vacuity probe succeeds. A failed probe means the
-        # verification strength is unknown, not that the driver is sound.
-        self.verification_known = False
         # Fixed for every GPU: 1.05x by default (config/env override for
         # experiments). No per-GPU calibration may change the commit gate.
         self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
@@ -218,14 +215,6 @@ class KernelAgent:
                 f"{', '.join(changed)} changed after the run started; the "
                 "frozen copy under harness/ is still used for every compile."
             )
-
-    def _evidence(self) -> dict:
-        """Run-level evidence every measured artifact row carries (C9).
-
-        The harness hashes are deliberately not here: they are recorded once
-        in harness.json and would otherwise be repeated on every version row.
-        """
-        return {"gate": self.commit_gate}
 
     async def _confirm_speedup(
         self,
@@ -350,8 +339,6 @@ class KernelAgent:
             version=0,
             code=validation.code,
             e2e_ms=validation.e2e_ms,
-            verified=self._verified(),
-            **self._evidence(),
             message="initialization succeeded (seed)",
         )
         self.version_count = 1
@@ -362,8 +349,6 @@ class KernelAgent:
             technique=None,
             success=True,
             e2e_ms=validation.e2e_ms,
-            verified=self._verified(),
-            **self._evidence(),
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
@@ -377,13 +362,11 @@ class KernelAgent:
                 self.folder
             )
         except Exception as exc:
-            self.verification_known = False
             self.agent_logger.warning(
                 f"Vacuity probe could not run ({exc}); verification strength "
                 "is unknown for this operator."
             )
             return
-        self.verification_known = True
         if not self.vacuous:
             return
         message = (
@@ -408,12 +391,6 @@ class KernelAgent:
             e2e_ms=None,
             message=message,
         )
-
-    def _verified(self) -> bool | None:
-        """True/False when the probe ran, None when verification is unknown."""
-        if not self.verification_known:
-            return None
-        return not self.vacuous
 
     def _verification_warning(self) -> str:
         """Warning prepended to model evidence on a vacuous operator."""
@@ -997,10 +974,12 @@ class KernelAgent:
                     version=self.version_count,
                     code=validation.code,
                     e2e_ms=candidate_e2e,
-                    verified=self._verified(),
+                    # Step-start incumbent profiling: the candidate itself
+                    # was measured e2e only, never profiled with NCU.
+                    kernel_ms=measurement.kernel_ms,
+                    non_kernel_ms=measurement.non_kernel_ms,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
-                    **self._evidence(),
                     message=(
                         f"passed, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed)"
@@ -1028,9 +1007,9 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=candidate_e2e,
-                    verified=self._verified(),
-                    base_kernel_ms=measurement.kernel_ms,
-                    **self._evidence(),
+                    # Step-start incumbent profiling, not the candidate.
+                    kernel_ms=measurement.kernel_ms,
+                    non_kernel_ms=measurement.non_kernel_ms,
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -1081,9 +1060,9 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     e2e_ms=candidate_e2e,
-                    verified=self._verified(),
-                    base_kernel_ms=measurement.kernel_ms,
-                    **self._evidence(),
+                    # Step-start incumbent profiling, not the candidate.
+                    kernel_ms=measurement.kernel_ms,
+                    non_kernel_ms=measurement.non_kernel_ms,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "

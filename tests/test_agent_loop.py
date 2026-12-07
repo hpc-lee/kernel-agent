@@ -291,6 +291,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(measured), 1)
         self.assertAlmostEqual(measured[0]["e2e_ms"], 0.99)
+        # Step-start incumbent profiling, not the candidate's kernel time.
+        self.assertAlmostEqual(measured[0]["kernel_ms"], 0.9)
+        self.assertAlmostEqual(measured[0]["non_kernel_ms"], 0.1)
+        for key in ("gate", "verified", "base_kernel_ms"):
+            self.assertNotIn(key, measured[0])
         self.assertIn("below the 1.05x gate", measured[0]["message"])
 
     async def test_commit_confirmation_accepts_a_real_gain(self):
@@ -340,7 +345,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(version_row["version"], 1)
         self.assertAlmostEqual(version_row["e2e_ms"], 0.8)
-        self.assertEqual(version_row["gate"], self.agent.commit_gate)
+        # The timing split is the step-start incumbent's, not the candidate's.
+        self.assertAlmostEqual(version_row["kernel_ms"], 0.9)
+        self.assertAlmostEqual(version_row["non_kernel_ms"], 0.1)
+        for key in ("gate", "verified", "base_kernel_ms"):
+            self.assertNotIn(key, version_row)
         self.assertIn("confirmed over 3 paired runs", version_row["message"])
 
     async def test_early_stop_decision_is_written_to_the_log(self):
@@ -449,7 +458,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()[-1]
         )
-        self.assertFalse(v0["verified"])
+        self.assertNotIn("verified", v0)
 
     async def test_vacuous_operator_warns_the_model_and_marks_the_commit(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
@@ -484,7 +493,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .splitlines()[-1]
         )
         self.assertEqual(version_row["version"], 1)
-        self.assertFalse(version_row["verified"])
+        self.assertNotIn("verified", version_row)
         rows = [
             json.loads(line)
             for line in (self.folder / "optimization_log.jsonl")
@@ -499,7 +508,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(measured), 1)
         self.assertIn("committed V1", measured[0]["message"])
         self.assertIn("UNVERIFIED", measured[0]["message"])
-        self.assertFalse(measured[0]["verified"])
+        self.assertNotIn("verified", measured[0])
 
     async def test_sound_verification_leaves_no_marker(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
@@ -515,15 +524,14 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         await self._initialize()
         self.assertFalse(self.agent.vacuous)
-        self.assertFalse(self.agent.verification_known)
         self.assertEqual(self.agent.version_count, 1)
-        # A failed probe means "unknown", not "verified".
+        # Verification is no longer recorded on artifact rows.
         v0 = json.loads(
             (self.folder / "versions.jsonl")
             .read_text(encoding="utf-8")
             .splitlines()[-1]
         )
-        self.assertIsNone(v0["verified"])
+        self.assertNotIn("verified", v0)
         self.assertFalse((self.folder / "UNVERIFIED.txt").exists())
         rows = [
             json.loads(line)
@@ -533,9 +541,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         step0 = [row for row in rows if row["step"] == 0 and row["e2e_ms"] is not None]
         self.assertTrue(step0)
-        self.assertIsNone(step0[-1]["verified"])
+        self.assertNotIn("verified", step0[-1])
 
-    async def test_unknown_verification_propagates_to_commits(self):
+    async def test_unknown_verification_does_not_block_commits(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
             side_effect=RuntimeError("probe unavailable")
         )
@@ -564,7 +572,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .splitlines()[-1]
         )
         self.assertEqual(version_row["version"], 1)
-        self.assertIsNone(version_row["verified"])
+        self.assertNotIn("verified", version_row)
 
     async def test_run_commits_improvements(self):
         await self._initialize()

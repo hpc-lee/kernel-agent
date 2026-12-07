@@ -29,6 +29,10 @@ class ArtifactTests(unittest.TestCase):
         )
         self.assertEqual(entry["version"], 0)
         self.assertEqual(entry["e2e_ms"], 1.5)
+        self.assertIsNone(entry["kernel_ms"])
+        self.assertIsNone(entry["non_kernel_ms"])
+        self.assertNotIn("gate", entry)
+        self.assertNotIn("verified", entry)
         self.assertTrue(entry["time"])
 
     def test_log_step_fields(self):
@@ -51,6 +55,9 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["retry_max"], 10)
         self.assertEqual(entry["bottleneck"], "b")
         self.assertFalse(entry["success"])
+        self.assertIsNone(entry["e2e_ms"])
+        self.assertIsNone(entry["kernel_ms"])
+        self.assertIsNone(entry["non_kernel_ms"])
 
     def test_rows_carry_only_result_fields(self):
         artifacts.log_step(
@@ -61,8 +68,8 @@ class ArtifactTests(unittest.TestCase):
             success=True,
             e2e_ms=1.2,
             message="committed",
-            gate=1.05,
-            base_kernel_ms=0.9,
+            kernel_ms=0.9,
+            non_kernel_ms=0.3,
         )
         artifacts.log_version(
             self.folder,
@@ -72,13 +79,17 @@ class ArtifactTests(unittest.TestCase):
             technique="t",
             e2e_ms=1.2,
             message="committed",
-            gate=1.05,
+            kernel_ms=0.9,
+            non_kernel_ms=0.3,
         )
         removed = (
             "driver_sha",
             "ncu_driver_sha",
             "noise_p95",
             "shapes",
+            "gate",
+            "verified",
+            "base_kernel_ms",
         )
         for name in ("optimization_log.jsonl", "versions.jsonl"):
             entry = json.loads(
@@ -89,8 +100,9 @@ class ArtifactTests(unittest.TestCase):
                 # Old artifacts may still contain the key; readers must
                 # treat it as optional.
                 self.assertIsNone(entry.get(key))
-            self.assertEqual(entry["gate"], 1.05)
             self.assertEqual(entry["e2e_ms"], 1.2)
+            self.assertEqual(entry["kernel_ms"], 0.9)
+            self.assertEqual(entry["non_kernel_ms"], 0.3)
 
     def test_log_check(self):
         artifacts.log_check(

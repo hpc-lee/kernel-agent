@@ -53,10 +53,18 @@ def log_step(
     message: str,
     retry=None,
     retry_max=None,
-    verified: bool | None = True,
-    gate=None,
-    base_kernel_ms=None,
+    kernel_ms=None,
+    non_kernel_ms=None,
 ) -> None:
+    """Append one optimization_log row.
+
+    ``e2e_ms`` is the candidate's end-to-end time.  ``kernel_ms`` (sum of
+    NCU durations) and ``non_kernel_ms`` (e2e minus kernel) describe the
+    incumbent code profiled at the step start: only the step-start code is
+    profiled with NCU, the candidate is measured e2e only, so these are NOT
+    candidate kernel times.  Both are null whenever NCU data is unavailable
+    (never 0 or an estimate).
+    """
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
         {
@@ -68,16 +76,8 @@ def log_step(
             "technique": technique,
             "success": success,
             "e2e_ms": e2e_ms,
-            # Only a measured row has a verification verdict; null there
-            # means the vacuity probe did not run or failed (unknown).
-            "verified": verified if e2e_ms is not None else None,
-            # C9: the gate behind a row, so a later analysis does not have to
-            # reconstruct it. Harness identity is not recorded per row (or
-            # anywhere else): the frozen copy is a run-internal detail.
-            "gate": gate,
-            # kernel-only duration of the pre-step code (NCU); the candidate
-            # itself is not re-profiled just to fill this column.
-            "base_kernel_ms": base_kernel_ms,
+            "kernel_ms": kernel_ms,
+            "non_kernel_ms": non_kernel_ms,
             "message": message,
         },
     )
@@ -199,6 +199,8 @@ def log_early_stop(
             "deferred": deferred,
             # Kept for readers that filter measured rows on this key.
             "e2e_ms": None,
+            "kernel_ms": None,
+            "non_kernel_ms": None,
         },
     )
 
@@ -212,9 +214,15 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
-    verified: bool | None = True,
-    gate=None,
+    kernel_ms=None,
+    non_kernel_ms=None,
 ) -> None:
+    """Append one versions row.
+
+    As in ``log_step``, ``kernel_ms``/``non_kernel_ms`` describe the
+    incumbent code profiled at the step start, not the just-committed
+    candidate; they are null when NCU data is unavailable.
+    """
     append_jsonl(
         Path(folder) / "versions.jsonl",
         {
@@ -225,8 +233,8 @@ def log_version(
             "technique": technique,
             "success": True,
             "e2e_ms": e2e_ms,
-            "verified": verified,
-            "gate": gate,
+            "kernel_ms": kernel_ms,
+            "non_kernel_ms": non_kernel_ms,
             "message": message,
         },
     )
@@ -242,8 +250,8 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
-    verified: bool | None = True,
-    gate=None,
+    kernel_ms=None,
+    non_kernel_ms=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -257,8 +265,8 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
-        verified=verified,
-        gate=gate,
+        kernel_ms=kernel_ms,
+        non_kernel_ms=non_kernel_ms,
     )
     return target
 
