@@ -711,10 +711,11 @@ compute/memory 双饱和；没有证据表明再走 1–2 步能找到过门槛�
 
 ### 6.0 口径与总评
 
-复核基准为 `fabel-command.md` 2026-12-06 23:03 追加的第 3 轮（文件共 522 行），HEAD
-`b247b78`。总体判断：A 的框架优点成立；B1/B2/B3/B5/B6/B8 的主体成立，B4/B7/B9 部分成立；
-C1/C2/C4/C5/C6/C7/C8/C9/C10 中可落地且证据充分的部分已实现，C3 按用户要求不动
-`kernel-cuda-init`。第 3 轮引用的知识库数字有一处过期（见 6.1、6.9），不影响改进方向。
+复核基准为 `fabel-command.md` 2026-12-06 23:03 追加的第 3 轮（文件共 522 行）。总体判断：
+A 的框架优点成立；B1/B2/B3/B5/B6/B8 的主体成立，B4/B7/B9 部分成立；
+C1/C4/C5/C6/C7/C8/C9/C10 中可落地且证据充分的部分已实现，C2 的 per-GPU 标定按用户
+2026-12-07 新裁定整体删除，C3 按用户要求不动 `kernel-cuda-init`。第 3 轮引用的知识库
+数字有一处过期（见 6.1、6.9），不影响改进方向。
 
 ### 6.1 A 优点核对
 
@@ -731,17 +732,19 @@ C1/C2/C4/C5/C6/C7/C8/C9/C10 中可落地且证据充分的部分已实现，C3 �
 的噪声都支持“单次 10-trial 计时在门槛附近不可靠”。处理见 C1：达到门槛的候选先做
 incumbent/candidate 交替复测，再按中位数决定。没有采用“按算子族改静态门槛”：现有数据
 不足以给出每族的门槛，提高门槛会同时挡掉 3–6% 的真实收益；确认复测降低的是估计噪声，
-不牺牲灵敏度。C2 的标定文件可以为将来按族配置提供数据。
+不牺牲灵敏度。门槛固定为 1.05x，不按 GPU 型号或算子族调整（用户 2026-12-07 裁定）。
 
-### 6.3 B2 无 per-GPU 标定 —— 成立
+### 6.3 B2 无 per-GPU 标定 —— 原判断成立，但按用户新裁定不做
 
-处理见 C2：新增 `scripts/calibrate_gpu.py`、`src/agents/calibration.py`，agent 读取
-`knowledge_base/gpu/<model>_<form>_calibration.json` 的 `suggested_gate`/`noise_p95`，
-没有文件时回退 config 并记录 “uncalibrated”。已在 A40 上实跑 3 个种子 × 6 次：
-`noise_p95=1.0091`、`suggested_gate=1.05`，与现行门槛一致；文件已提交。
-“已知变体、带宽/SALU、A40 与另一型号对比”没有做：仓库里没有可复用的已知变体，
-种子核的 SOL 不能代表优化后内核；本机也只有 A40，无法完成跨型号验收。这三项在
-6.12 标为降级。
+- 用户 2026-12-07 新裁定：**提交门槛固定 1.05x，与卡无关，不允许任何 per-GPU 标定
+  修改它**。上一轮按 C2 引入的实现已整体删除：`src/agents/calibration.py`、
+  `scripts/calibrate_gpu.py`、`knowledge_base/gpu/*_calibration.json`，以及 agent 的
+  `load_calibration`/`_calibrated_gate`/`noise_p95` 接线。
+- 现行语义：`commit_gate` 恒取 `config.COMMIT_SPEEDUP_THRESHOLD`（默认 1.05），
+  artifact 行只记录该固定值；没有“uncalibrated”回退分支，也没有按卡 JSON。
+- `COMMIT_CONFIRM_RUNS=3` 保留：它是在同一张卡上对 incumbent/candidate 做交替复测、
+  取中位数后用固定 1.05 判断，属于测量降噪，不读取任何按卡数据，不属于“按卡定阈值”。
+- C2 原提的“已知变体、带宽/SALU、跨型号验收”不再有落点。
 
 ### 6.4 B3 level1 未加固 —— 成立，但按用户要求不动
 
@@ -791,7 +794,7 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 ### 6.9 B8 服务契约 —— 部分成立，可落地部分已修
 
 - `/compile` 增加显式 `inject_stress` 表单字段，服务端不再按上传文件名推断；客户端在
-  step-start NCU、vacuity probe、calibration 三处显式传 False。
+  step-start NCU 与 vacuity probe 两处显式传 False。
 - `/gpu/binary` 的 `args` 改为 JSON 字符串数组；无 prefix 时用
   `create_subprocess_exec`，不再经过 shell。带 `prefix_command` 的 NCU 路径仍走 shell，
   因为 prefix 里有 `NVIDIA_TF32_OVERRIDE=0` 这类环境赋值，属于服务端可信包装而非客户端
@@ -814,23 +817,23 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 | 条目 | 判定 | 实现/落点 |
 |---|---|---|
 | C1 | 部分接受 | `COMMIT_CONFIRM_RUNS=3`：达到门槛后 incumbent/candidate 交替各 3 次，取中位数再判；`versions.jsonl` 记录确认后的 e2e 与 `confirmed over 3 paired runs`。**不**按算子族改静态门槛；不要求同卡（用户裁定卡号非变量），用交替顺序抵消漂移 |
-| C2 | 部分接受 | 新增 `scripts/calibrate_gpu.py`（A40 实跑：3 算子 ×6 次，noise_p95=1.0091，suggested_gate=1.05）、`src/agents/calibration.py`、`knowledge_base/gpu/a40_pcie_calibration.json`；gate 贯通 commit 判断、`commit_rule_text`、早停 prompt 与 artifact 行。未做已知变体/带宽 SALU/跨型号 |
+| C2 | 不做（已删除） | 用户 2026-12-07 裁定门槛固定 1.05x、与卡无关；标定模块/脚本/JSON 及 agent 接线全部删除，`commit_gate` 恒取 config |
 | C3 | 未执行 | 按用户要求不动 `kernel-cuda-init`；level1 缺口保留在 5.9 |
 | C4 | 接受 | `harness/` 冻结副本、sha256 写入 `harness.json`/`versions.jsonl`、源变更警告一次；种子和已提交候选的二进制保留给确认复测，运行结束清理 |
 | C5 | 部分接受 | `technique_attempts` 移到生成成功后；保留 name-global 黑名单并在代码中写明理由 |
 | C6 | 部分接受 | 早停决策落 `optimization_log`；medium-confidence STOP 每版本延迟一次（默认 2 步）；adaptive drought 与“最近 k 步无 >1.0x”未做 |
 | C7 | 部分接受 | 合并 CODE CONTRACT/LIBRARY BAN 重复禁令并更新 golden；NCU 按需与分阶段 reasoning effort 未做 |
 | C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 并发 preflight。prefix_command 路径保留 shell |
-| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`driver_sha`、`ncu_driver_sha`、`noise_p95`、`base_kernel_ms`、`shapes`；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
+| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`driver_sha`、`ncu_driver_sha`、`base_kernel_ms`、`shapes`；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
 | C10 | 部分接受 | 加载期 Target architecture 校验、cheat id 校验、审计计数一致性；不逐篇加时间戳 |
 
 ### 6.12 本轮否决/降级汇总（含证据）
 
 | 条目 | 结论 | 理由/证据 |
 |---|---|---|
-| C1 按算子族配置门槛 | 降级 | 没有每族噪声与收益的配对数据；1.05 是用户已裁定的门槛。确认复测已解决“单次测量把噪声当提交”，提高静态门槛会挡掉 3–6% 的真实改进 |
+| C1 按算子族配置门槛 | 降级 | 没有每族噪声与收益的配对数据；用户 2026-12-07 进一步裁定门槛固定 1.05x、与卡无关。确认复测保留，但它只降低同一卡上的测量噪声，不改变门槛 |
 | C1“同一卡上”复测 | 调整 | 用户已裁定同型号卡不构成变量、不记录卡号；改为 incumbent/candidate 交替，抵消时间漂移 |
-| C2 已知变体、带宽/SALU、跨型号验收 | 降级 | 仓库无已知变体；种子 SOL 不代表优化后内核；本机只有 A40。已交付可执行的噪声标定与 gate 加载 |
+| C2 per-GPU 标定 | 已删除 | 用户 2026-12-07 裁定“提交门槛固定 1.05，与卡无关，不允许任何 per-GPU 标定去改它”；模块、脚本、JSON、agent 接线、artifact 字段与测试全部删除 |
 | C3 level1 加固 | 未执行 | 用户明确要求先不动 `kernel-cuda-init`；改动范围与验收在 5.9 保留 |
 | C5 `(bottleneck, name)` 维度 | 拒绝 | 技术名是实现思路；同名技术的失败与诊断标签无关，二维化会在别的瓶颈重复消耗预算。`technique_attempts` 的生成前 +1 已修 |
 | C6 自适应 drought、“最近 k 步无 >1.0x” | 降级 | 没有数据证明需要；采用“每版本最多延迟一次”的有限保护，成本有上界。050 的 0.1786 与 v4 的 0.1423 不是受控对比 |
@@ -845,14 +848,18 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 
 ### 6.13 执行结果
 
-- 代码提交：`b247b78`（23 个文件，含 3 个新文件与 A40 标定 JSON）。
-- 全量单测：**289 tests OK**（本轮新增 18 个测试方法）。
+- 代码提交：`b247b78`（第 3 轮实现，其中 C2 标定部分已按新裁定删除）；
+  `b42de0f`（删除 per-GPU 标定；门槛固定 1.05x）。
+- 全量单测：**284 tests OK**（相对第 2 轮结束的 271，净新增 13 个测试方法）。
 - `scripts/validate_knowledge.py`：EXIT=0；审计计数 24/99/155/45 与磁盘一致。
-- A40 标定实跑：021 1.854 ms、003 11.95 ms、050 1.036 ms（各 6 次）；
-  `noise_p95=1.0091`、`noise_max=1.0091`、`suggested_gate=1.05`。
-  样本只有 3 个算子，p95 近似最大值，只作为“门槛不低于噪声”的证据，不据此提高门槛。
-- 新增测试：`tests/test_calibration.py`（5）；`tests/test_agent_loop.py` 新增 C1/C4/C6 共
-  5 个；`tests/test_knowledge.py` 新增 C10 共 3 个；`tests/test_compile_server.py` 新增
-  C8 共 2 个；`tests/test_run_optimization.py` 新增 C8 共 3 个；`tests/test_prompts.py` 与
-  现有 generation-failure 测试增加了断言。
+- 门槛语义：`commit_gate = config.COMMIT_SPEEDUP_THRESHOLD`（默认 1.05x），
+  与 GPU 型号无关；`COMMIT_CONFIRM_RUNS=3` 仅做同一卡上的交替复测。
+- 残留检查：`src/`、`scripts/`、`tests/`、`knowledge_base/` 中没有
+  `load_calibration`、`suggested_gate`、`noise_p95`、`*_calibration.json`；
+  `grep calibration` 只剩 `agent.py` 的一句说明性注释（“No per-GPU calibration...”）
+  和 `prompts.py` 中 BIND 规则“在 H100 上标定”的历史说明，均与提交门槛无关。
+- 新增测试（删除标定测试后）：`tests/test_agent_loop.py` 5 个、
+  `tests/test_knowledge.py` 3 个、`tests/test_compile_server.py` 2 个、
+  `tests/test_run_optimization.py` 3 个；`tests/test_prompts.py` 与现有
+  generation-failure 测试增加了断言。
 - 未改动 `fabel-command.md`（它在本轮由 Fable 更新，保持未提交状态）；未提交 `.env`。
