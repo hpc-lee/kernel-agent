@@ -704,3 +704,155 @@ compute/memory 双饱和；没有证据表明再走 1–2 步能找到过门槛�
   与 5.5 的“传 `2×budget`”一致；步内时钟才是惰性的。
 - R2-6 复核意见写“25 个文档”，实际是 24 个；未为凑数改动其他文档；`knowledge_base/gpu/`
   下 H800/H100 硬件文档保持原样。
+
+---
+
+## 6. 第 3 轮评估的独立判断与执行（2026-12-07）
+
+### 6.0 口径与总评
+
+复核基准为 `fabel-command.md` 2026-12-06 23:03 追加的第 3 轮（文件共 522 行），HEAD
+`b247b78`。总体判断：A 的框架优点成立；B1/B2/B3/B5/B6/B8 的主体成立，B4/B7/B9 部分成立；
+C1/C2/C4/C5/C6/C7/C8/C9/C10 中可落地且证据充分的部分已实现，C3 按用户要求不动
+`kernel-cuda-init`。第 3 轮引用的知识库数字有一处过期（见 6.1、6.9），不影响改进方向。
+
+### 6.1 A 优点核对
+
+- A1/A2/A4/A5/A7 与代码和 `fixed-4ops` / `round1-4ops` 日志一致：提交门槛、NCU 路由、
+  带证据早停、版本化状态机、架构过滤都在真实执行路径上。
+- A3 的数字有误：99 个技术、24 个瓶颈成立，但组合是 **35 篇文档、45 条组合引用**，
+  不是“30 个组合、41 条引用”。B9 引用的“24/155/99/41/30”同样是过期口径。
+  已在 `knowledge_base_audit.md` 把 41 改为 45，并让校验脚本以后自动发现这种漂移。
+- A6 的“一卡一 worker、并发=算子数时四卡独占”与用户裁定一致，不再把卡号当变量。
+
+### 6.2 B1 单次测量决定提交 —— 成立
+
+100 seeds × 8 次的数据（p95≈1.03、2/100 超过 1.05、卷积 5–7%）与 003 V4/V5 复测约 1%
+的噪声都支持“单次 10-trial 计时在门槛附近不可靠”。处理见 C1：达到门槛的候选先做
+incumbent/candidate 交替复测，再按中位数决定。没有采用“按算子族改静态门槛”：现有数据
+不足以给出每族的门槛，提高门槛会同时挡掉 3–6% 的真实收益；确认复测降低的是估计噪声，
+不牺牲灵敏度。C2 的标定文件可以为将来按族配置提供数据。
+
+### 6.3 B2 无 per-GPU 标定 —— 成立
+
+处理见 C2：新增 `scripts/calibrate_gpu.py`、`src/agents/calibration.py`，agent 读取
+`knowledge_base/gpu/<model>_<form>_calibration.json` 的 `suggested_gate`/`noise_p95`，
+没有文件时回退 config 并记录 “uncalibrated”。已在 A40 上实跑 3 个种子 × 6 次：
+`noise_p95=1.0091`、`suggested_gate=1.05`，与现行门槛一致；文件已提交。
+“已知变体、带宽/SALU、A40 与另一型号对比”没有做：仓库里没有可复用的已知变体，
+种子核的 SOL 不能代表优化后内核；本机也只有 A40，无法完成跨型号验收。这三项在
+6.12 标为降级。
+
+### 6.4 B3 level1 未加固 —— 成立，但按用户要求不动
+
+`level1/` 100 个 driver 无 `kb_poison` 的事实成立；C3 涉及 `kernel-cuda-init`，
+用户明确要求先不要动，本轮只保留记录（见 5.9）。`kb_close` 的绝对下限也属于同一仓库，
+同样未改。
+
+### 6.5 B4 菜单/历史口径 —— 部分成立
+
+- 成立：43 个技术名跨 2–5 个瓶颈共享（已用 `KnowledgeBase` 实测），排除与黑名单确实按
+  名字全局生效；`technique_attempts` 原先在生成前 +1。
+- 已修：`technique_attempts` 移到生成成功之后，生成失败不再污染历史（C5）。
+- 不成立/不采纳：把 `technique_fails`/`menu_entries` 改成 `(bottleneck, name)` 维度。
+  技术名代表实现思路，同一段生成代码失败与“从哪个瓶颈提出”无关；改成二维会让同一失败
+  在别的瓶颈下重复消耗预算。已在 `_technique_history` 写明这是有意的全局语义。
+- “后果是 30 步内组合被提前耗尽”不成立：菜单排除用的是 `technique_fails`，不是
+  `technique_attempts`；本轮 003/050 的停止是满足 NCU 饱和判据的主动早停，不是菜单为空。
+
+### 6.6 B5 早停缺保护 —— 部分成立
+
+- 成立：早停回复只进 run.log，无法离线审计；050 第 7 步以 medium 停止确有其事。
+- 不成立：把 050 的 0.1786 与 v4 的 0.1423 直接归因于早停。两次运行相隔数小时，
+  中间合入了多项修复，且 20:30 还整体替换过 one-shape driver（B6 自己也指出）；
+  这不是受控对比。
+- 已实现：所有早停决策（含跳过、请求失败、low 覆盖、medium 延迟）写入
+  `optimization_log.jsonl` 的 `event="early_stop"` 行；STOP=true 且 confidence=medium 时，
+  每个版本最多延迟一次，延迟步数默认 2（`EARLY_STOP_MEDIUM_GRACE_STEPS`），high 立即生效。
+- 不采纳：“最近 k 步无 >1.0x 候选”是一个未经验证的附加条件；延迟一次的语义更简单、
+  成本有上界。`EARLY_STOP_DROUGHT 随版本数自适应`也没有数据支撑，暂不做。
+
+### 6.7 B6 运行中可替换 harness —— 成立
+
+已实现 C4：`KernelAgent.__init__` 把 `driver.cpp` / `ncu_driver.cpp` 复制到输出目录
+`harness/`，之后所有 compile 只用副本；两个 sha256 写入 `harness.json` 和
+`versions.jsonl`；运行中检测到源文件变化只警告一次，不切换。这样第二个 20:30 式替换
+不会再让同一 run 混用两版 driver。
+
+### 6.8 B7 每步固定成本 —— 部分成立
+
+- 不成立：NCU 详细 profile 不是每步一次。`run()` 的 `measurement_cache` 以代码 hash 为键，
+  未提交的连续 step 复用同一份 profile；只有提交后（或 launcher 路由的 force_kernel）
+  才重新剖析。真正的每步固定成本主要是 LLM 调用。
+- 已实现：生成 prompt 的 CODE CONTRACT 与 LIBRARY BAN 重复禁令合并，golden 已更新。
+- 未做：详细 NCU 按需触发、diagnose/technique 降 reasoning effort。前者会削弱诊断证据，
+  后者没有“降 effort 仍保持选择质量”的实测；在有数据前不动。
+
+### 6.9 B8 服务契约 —— 部分成立，可落地部分已修
+
+- `/compile` 增加显式 `inject_stress` 表单字段，服务端不再按上传文件名推断；客户端在
+  step-start NCU、vacuity probe、calibration 三处显式传 False。
+- `/gpu/binary` 的 `args` 改为 JSON 字符串数组；无 prefix 时用
+  `create_subprocess_exec`，不再经过 shell。带 `prefix_command` 的 NCU 路径仍走 shell，
+  因为 prefix 里有 `NVIDIA_TF32_OVERRIDE=0` 这类环境赋值，属于服务端可信包装而非客户端
+  args。
+- Runner 启动时读取 `/gpu/info`，`concurrency > gpu_count` 直接拒绝；服务不可达时只告警
+  并继续（否则离线/服务未起时连参数错误都无法报出）。
+- 其余 `create_subprocess_shell`（nvidia-smi 等）保持原样，命令是服务端常量。
+
+### 6.10 B9 知识库只做计数校验 —— 部分成立
+
+- 已实现：加载期要求每篇策略/组合文档有 `Target architecture:` 行；cheat mapping 的
+  C id 必须存在于 constraints；`validate_knowledge.py` 对比
+  `knowledge_base_audit.md` 的“当前为 …”计数与磁盘统计。审计里的 41 已修正为 45。
+- 不采纳：“文档头部记录生成时间与统计口径”要给 134 篇文档加时间戳，信息价值低、
+  维护成本高；git 历史和 `docs/open_issues.md` 已记录来源。统计口径只保留在审计文档和
+  prompt 的来源说明里。
+
+### 6.11 C1–C10 落地明细
+
+| 条目 | 判定 | 实现/落点 |
+|---|---|---|
+| C1 | 部分接受 | `COMMIT_CONFIRM_RUNS=3`：达到门槛后 incumbent/candidate 交替各 3 次，取中位数再判；`versions.jsonl` 记录确认后的 e2e 与 `confirmed over 3 paired runs`。**不**按算子族改静态门槛；不要求同卡（用户裁定卡号非变量），用交替顺序抵消漂移 |
+| C2 | 部分接受 | 新增 `scripts/calibrate_gpu.py`（A40 实跑：3 算子 ×6 次，noise_p95=1.0091，suggested_gate=1.05）、`src/agents/calibration.py`、`knowledge_base/gpu/a40_pcie_calibration.json`；gate 贯通 commit 判断、`commit_rule_text`、早停 prompt 与 artifact 行。未做已知变体/带宽 SALU/跨型号 |
+| C3 | 未执行 | 按用户要求不动 `kernel-cuda-init`；level1 缺口保留在 5.9 |
+| C4 | 接受 | `harness/` 冻结副本、sha256 写入 `harness.json`/`versions.jsonl`、源变更警告一次；种子和已提交候选的二进制保留给确认复测，运行结束清理 |
+| C5 | 部分接受 | `technique_attempts` 移到生成成功后；保留 name-global 黑名单并在代码中写明理由 |
+| C6 | 部分接受 | 早停决策落 `optimization_log`；medium-confidence STOP 每版本延迟一次（默认 2 步）；adaptive drought 与“最近 k 步无 >1.0x”未做 |
+| C7 | 部分接受 | 合并 CODE CONTRACT/LIBRARY BAN 重复禁令并更新 golden；NCU 按需与分阶段 reasoning effort 未做 |
+| C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 并发 preflight。prefix_command 路径保留 shell |
+| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`driver_sha`、`ncu_driver_sha`、`noise_p95`、`base_kernel_ms`、`shapes`；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
+| C10 | 部分接受 | 加载期 Target architecture 校验、cheat id 校验、审计计数一致性；不逐篇加时间戳 |
+
+### 6.12 本轮否决/降级汇总（含证据）
+
+| 条目 | 结论 | 理由/证据 |
+|---|---|---|
+| C1 按算子族配置门槛 | 降级 | 没有每族噪声与收益的配对数据；1.05 是用户已裁定的门槛。确认复测已解决“单次测量把噪声当提交”，提高静态门槛会挡掉 3–6% 的真实改进 |
+| C1“同一卡上”复测 | 调整 | 用户已裁定同型号卡不构成变量、不记录卡号；改为 incumbent/candidate 交替，抵消时间漂移 |
+| C2 已知变体、带宽/SALU、跨型号验收 | 降级 | 仓库无已知变体；种子 SOL 不代表优化后内核；本机只有 A40。已交付可执行的噪声标定与 gate 加载 |
+| C3 level1 加固 | 未执行 | 用户明确要求先不动 `kernel-cuda-init`；改动范围与验收在 5.9 保留 |
+| C5 `(bottleneck, name)` 维度 | 拒绝 | 技术名是实现思路；同名技术的失败与诊断标签无关，二维化会在别的瓶颈重复消耗预算。`technique_attempts` 的生成前 +1 已修 |
+| C6 自适应 drought、“最近 k 步无 >1.0x” | 降级 | 没有数据证明需要；采用“每版本最多延迟一次”的有限保护，成本有上界。050 的 0.1786 与 v4 的 0.1423 不是受控对比 |
+| C7 NCU 按需、分阶段 reasoning effort | 降级 | NCU 已按代码 hash 缓存，不是每步一次；降低 diagnose/technique effort 没有质量实测。只做了无争议的 prompt 去重 |
+| C8 prefix_command 改 exec | 保留 shell | prefix 含 `NVIDIA_TF32_OVERRIDE=0` 环境赋值，属于服务端可信包装；客户端 args 已改为 JSON 数组 + exec |
+| C9 候选 kernel-only、汇总去重 | 降级 | 需要为每个候选额外跑 NCU，与 C7 降低开销的方向冲突；仓库中没有汇总脚本，无去重对象 |
+| C10 逐篇时间戳/统计口径头 | 拒绝 | 134 篇文档的机械改动，信息价值低；来源已由 git 历史、审计文档和 prompt 说明承担 |
+| B4“组合被提前耗尽” | 不成立 | 菜单排除使用 `technique_fails`；`technique_attempts` 只影响 prompt 历史。003/050 的停止来自饱和判据 |
+| B7“每步一次 NCU” | 不成立 | `measurement_cache` 按代码 hash 复用；未提交的连续 step 不重复剖析 |
+| B9“24/155/99/41/30” | 数据过期 | 实际是 45 条组合引用、35 篇组合文档；已修审计并加入自动校验 |
+| A3“30 个组合、41 条引用” | 数据过期 | 同上 |
+
+### 6.13 执行结果
+
+- 代码提交：`b247b78`（23 个文件，含 3 个新文件与 A40 标定 JSON）。
+- 全量单测：**289 tests OK**（本轮新增 18 个测试方法）。
+- `scripts/validate_knowledge.py`：EXIT=0；审计计数 24/99/155/45 与磁盘一致。
+- A40 标定实跑：021 1.854 ms、003 11.95 ms、050 1.036 ms（各 6 次）；
+  `noise_p95=1.0091`、`noise_max=1.0091`、`suggested_gate=1.05`。
+  样本只有 3 个算子，p95 近似最大值，只作为“门槛不低于噪声”的证据，不据此提高门槛。
+- 新增测试：`tests/test_calibration.py`（5）；`tests/test_agent_loop.py` 新增 C1/C4/C6 共
+  5 个；`tests/test_knowledge.py` 新增 C10 共 3 个；`tests/test_compile_server.py` 新增
+  C8 共 2 个；`tests/test_run_optimization.py` 新增 C8 共 3 个；`tests/test_prompts.py` 与
+  现有 generation-failure 测试增加了断言。
+- 未改动 `fabel-command.md`（它在本轮由 Fable 更新，保持未提交状态）；未提交 `.env`。
