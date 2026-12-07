@@ -305,7 +305,6 @@ class KernelAgent:
                 bottleneck=None,
                 technique=None,
                 success=False,
-                e2e_ms=None,
                 message=f"step 0: initialization failed: {report}",
             )
             raise RuntimeError(
@@ -348,7 +347,6 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=True,
-            e2e_ms=validation.e2e_ms,
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
@@ -388,7 +386,6 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=False,
-            e2e_ms=None,
             message=message,
         )
 
@@ -680,7 +677,6 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
-                        e2e_ms=None,
                         message=f"step {self.step_count}: {stop_text}",
                     )
                     continue
@@ -711,7 +707,6 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
-                        e2e_ms=None,
                         message=f"step {self.step_count}: {error_type}",
                     )
                     continue
@@ -736,7 +731,6 @@ class KernelAgent:
                     bottleneck=None,
                     technique=None,
                     success=False,
-                    e2e_ms=None,
                     message=f"step {self.step_count}: {report}",
                 )
                 if self.direction_failures >= selection.DIRECTION_FAILURE_LIMIT:
@@ -784,7 +778,6 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=None,
                     success=False,
-                    e2e_ms=None,
                     message=(
                         f"step {self.step_count}: no untried strategy under "
                         f"{diagnosis.bottleneck}{fallback_note}"
@@ -898,7 +891,6 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=False,
-                    e2e_ms=None,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
                         f"{fallback_note}"
@@ -1006,10 +998,6 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    e2e_ms=candidate_e2e,
-                    # Step-start incumbent profiling, not the candidate.
-                    kernel_ms=measurement.kernel_ms,
-                    non_kernel_ms=measurement.non_kernel_ms,
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -1059,10 +1047,6 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    e2e_ms=candidate_e2e,
-                    # Step-start incumbent profiling, not the candidate.
-                    kernel_ms=measurement.kernel_ms,
-                    non_kernel_ms=measurement.non_kernel_ms,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "

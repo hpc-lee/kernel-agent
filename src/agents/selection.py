@@ -1284,7 +1284,6 @@ async def repair_until_valid(
                 bottleneck=bottleneck,
                 technique=technique,
                 success=False,
-                e2e_ms=None,
                 message=f"step {step}: {error_type}",
                 retry=attempt - 1,
                 retry_max=max(0, max_attempts - 1),

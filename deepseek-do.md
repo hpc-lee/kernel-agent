@@ -826,7 +826,7 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 | C6 | 部分接受 | 早停决策落 `optimization_log`；medium-confidence STOP 每版本延迟一次（默认 2 步）；adaptive drought 与“最近 k 步无 >1.0x”未做 |
 | C7 | 部分接受 | 合并 CODE CONTRACT/LIBRARY BAN 重复禁令并更新 golden；NCU 按需与分阶段 reasoning effort 未做 |
 | C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 保留 `--concurrency >= 1` 与 Semaphore，不限制并发数与卡数的关系。prefix_command 路径保留 shell |
-| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 只保留结果字段；`driver_sha`/`ncu_driver_sha`/`shapes`、`noise_p95`、`gate`/`verified`/`base_kernel_ms` 均已移除，现行耗时段为 `e2e_ms`/`kernel_ms`/`non_kernel_ms`（见 §13）；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
+| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 只保留结果字段；`driver_sha`/`ncu_driver_sha`/`shapes`、`noise_p95`、`gate`/`verified`/`base_kernel_ms` 均已移除；耗时字段 `e2e_ms`/`kernel_ms`/`non_kernel_ms` 仅存于 `versions.jsonl`，`optimization_log` 只留过程字段（见 §13）；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
 | C10 | 部分接受 | 加载期 Target architecture 校验、cheat id 校验、审计计数一致性；不逐篇加时间戳 |
 
 ### 6.12 本轮否决/降级汇总（含证据）
@@ -1260,27 +1260,33 @@ H800/H20 = 9.0/`sm_90a`，A800 = 8.0/`sm_80`；表中注释已写明依据。
 - `tests/test_check_shared_services.py`：b300 改为断言声明 10.3。
 - 全量单测：**328 tests OK**。
 
-## 13. 精简 versions.jsonl / optimization_log.jsonl 的耗时段（2026-12-07）
+## 13. 收窄耗时段：只写 versions.jsonl（2026-12-07）
 
 ### 13.1 口径
 
 - 删除 `gate`（固定 1.05x，无信息量）、`verified`（vacuity 结论不作为有价值
   记录）与 `base_kernel_ms`（含义不清、不需要）。
-- 记录三个耗时段：`e2e_ms`、`kernel_ms`、`non_kernel_ms`。
+- 三个耗时段 `e2e_ms`、`kernel_ms`、`non_kernel_ms` **只属于提交版本**，写在
+  `versions.jsonl` 的版本行。
+- `optimization_log.jsonl` 是优化过程每一步的记录，不含任何耗时字段，只保留
+  过程性字段：`time`、`step`、`retry`、`retry_max`、`bottleneck`、`technique`、
+  `success`、`message`；`event="early_stop"` 行保留其事件字段（`stop`、
+  `confidence` 等），同样没有耗时段。
 
 ### 13.2 语义（重要）
 
 NCU 只在 step 起点对**当前已提交代码（incumbent）**做 duration 探测；候选代码
-只测 e2e，不做 NCU。因此：
+只测 e2e，不做 NCU。因此 `versions.jsonl` 中：
 
-- `e2e_ms`：本行候选的端到端时间（commit 行即该候选的 e2e）；
+- `e2e_ms`：本行提交版本的端到端时间；
 - `kernel_ms`：该 step 起点 incumbent 的 NCU duration 之和；
 - `non_kernel_ms`：该 step 起点 incumbent 的 e2e − `kernel_ms`。
 
-`kernel_ms`/`non_kernel_ms` **不是本次候选的 kernel 时间**，日志与字段注释均
-按此写明。拿不到 NCU 数据时（step 0 初始化、方向阶段失败行、early_stop 行等）
-两个字段写 `null`，不填 0、不做估算。字段注释见
-`src/agents/artifacts.py` 的 `log_step()` / `log_version()`。
+`kernel_ms`/`non_kernel_ms` **不是本次提交版本的 kernel 时间**，日志与字段注释
+均按此写明。拿不到 NCU 数据时（step 0 初始化等）两个字段写 `null`，不填 0、
+不做估算。字段注释见 `src/agents/artifacts.py` 的 `log_version()` /
+`commit_version()`；`log_step()` 的 docstring 明确说明耗时只去
+`versions.jsonl` 读取。
 
 ### 13.3 改动后的两行样例
 
@@ -1290,20 +1296,24 @@ NCU 只在 step 起点对**当前已提交代码（incumbent）**做 duration �
 {"time": "2026-12-07 10:00:00", "step": 3, "version": 2, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "kernel_ms": 0.9123, "non_kernel_ms": 0.3377, "message": "passed, speedup 1.05x"}
 ```
 
-`optimization_log.jsonl`：
+`optimization_log.jsonl`（只有过程字段，没有耗时段）：
 
 ```json
-{"time": "2026-12-07 10:00:00", "step": 3, "retry": 0, "retry_max": 10, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "kernel_ms": 0.9123, "non_kernel_ms": 0.3377, "message": "step 3: passed, committed V2, speedup 1.05x"}
+{"time": "2026-12-07 10:00:00", "step": 3, "retry": 0, "retry_max": 10, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "message": "step 3: passed, committed V2, speedup 1.05x"}
 ```
 
-无 NCU 数据时写作 `"kernel_ms": null, "non_kernel_ms": null`。改动前的两行见
-§8.3（含 `verified`/`gate`/`base_kernel_ms`）。
+无 NCU 数据时版本行写作 `"kernel_ms": null, "non_kernel_ms": null`。改动前的
+两行见 §8.3（含 `verified`/`gate`/`base_kernel_ms`）。
 
-### 13.4 测试
+### 13.4 测试与引用检查
 
-- `tests/test_artifacts.py`：两种 writer 的行不再含
-  `gate`/`verified`/`base_kernel_ms`，含 `e2e_ms`/`kernel_ms`/`non_kernel_ms`；
-  无 NCU 数据时后两者为 `null`。
-- `tests/test_agent_loop.py`：commit 行与未 commit 行携带 step 起点 incumbent
-  的 kernel/non-kernel 值；vacuity 相关测试改为断言字段不存在。
+- `tests/test_artifacts.py`：`optimization_log` 行没有
+  `e2e_ms`/`kernel_ms`/`non_kernel_ms`；`versions.jsonl` 行携带三者，且不含
+  `gate`/`verified`/`base_kernel_ms`。
+- `tests/test_agent_loop.py`：过程行按 `step` 且非 `event` 行筛选（不再用
+  `e2e_ms is not None` 判定测量行），并断言无耗时段；版本行仍断言
+  kernel/non-kernel 为 step 起点 incumbent 值。
+- 引用检查：`src/` 与 `scripts/`、`docs/evidence/` 均无读取
+  `optimization_log` 耗时字段的代码或分析脚本；仓库内原有读取点只在测试里，
+  已全部改为按过程字段筛选或改读 `versions.jsonl`，没有残留坏引用。
 - 全量单测：**333 tests OK**。

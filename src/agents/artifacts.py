@@ -49,21 +49,15 @@ def log_step(
     bottleneck,
     technique,
     success: bool,
-    e2e_ms,
     message: str,
     retry=None,
     retry_max=None,
-    kernel_ms=None,
-    non_kernel_ms=None,
 ) -> None:
-    """Append one optimization_log row.
+    """Append one optimization_log row (process fields only).
 
-    ``e2e_ms`` is the candidate's end-to-end time.  ``kernel_ms`` (sum of
-    NCU durations) and ``non_kernel_ms`` (e2e minus kernel) describe the
-    incumbent code profiled at the step start: only the step-start code is
-    profiled with NCU, the candidate is measured e2e only, so these are NOT
-    candidate kernel times.  Both are null whenever NCU data is unavailable
-    (never 0 or an estimate).
+    Timings are deliberately not recorded here: they belong to committed
+    versions only, in versions.jsonl (see ``log_version``).  Read that file
+    for e2e/kernel/non-kernel times.
     """
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -75,9 +69,6 @@ def log_step(
             "bottleneck": bottleneck,
             "technique": technique,
             "success": success,
-            "e2e_ms": e2e_ms,
-            "kernel_ms": kernel_ms,
-            "non_kernel_ms": non_kernel_ms,
             "message": message,
         },
     )
@@ -197,10 +188,6 @@ def log_early_stop(
             "reason": reason,
             "skipped": skipped,
             "deferred": deferred,
-            # Kept for readers that filter measured rows on this key.
-            "e2e_ms": None,
-            "kernel_ms": None,
-            "non_kernel_ms": None,
         },
     )
 
@@ -217,11 +204,14 @@ def log_version(
     kernel_ms=None,
     non_kernel_ms=None,
 ) -> None:
-    """Append one versions row.
+    """Append one versions row; the only artifact carrying timings.
 
-    As in ``log_step``, ``kernel_ms``/``non_kernel_ms`` describe the
-    incumbent code profiled at the step start, not the just-committed
-    candidate; they are null when NCU data is unavailable.
+    ``e2e_ms`` is the committed candidate's end-to-end time.
+    ``kernel_ms`` (sum of NCU durations) and ``non_kernel_ms`` (e2e minus
+    kernel) describe the incumbent code profiled at the step start: only the
+    step-start code is profiled with NCU, the candidate is measured e2e only,
+    so these are NOT candidate kernel times.  They are null whenever NCU data
+    is unavailable (never 0 or an estimate).
     """
     append_jsonl(
         Path(folder) / "versions.jsonl",

@@ -287,14 +287,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         measured = [
             row
             for row in rows
-            if row.get("step") == 1 and row.get("e2e_ms") is not None
+            if row.get("step") == 1 and "event" not in row
         ]
         self.assertEqual(len(measured), 1)
-        self.assertAlmostEqual(measured[0]["e2e_ms"], 0.99)
-        # Step-start incumbent profiling, not the candidate's kernel time.
-        self.assertAlmostEqual(measured[0]["kernel_ms"], 0.9)
-        self.assertAlmostEqual(measured[0]["non_kernel_ms"], 0.1)
-        for key in ("gate", "verified", "base_kernel_ms"):
+        # The process row carries no timings; versions.jsonl holds them.
+        for key in (
+            "e2e_ms",
+            "kernel_ms",
+            "non_kernel_ms",
+            "gate",
+            "verified",
+            "base_kernel_ms",
+        ):
             self.assertNotIn(key, measured[0])
         self.assertIn("below the 1.05x gate", measured[0]["message"])
 
@@ -503,12 +507,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         measured = [
             row
             for row in rows
-            if row["step"] == 1 and row["e2e_ms"] is not None
+            if row["step"] == 1 and "event" not in row
         ]
         self.assertEqual(len(measured), 1)
         self.assertIn("committed V1", measured[0]["message"])
         self.assertIn("UNVERIFIED", measured[0]["message"])
-        self.assertNotIn("verified", measured[0])
+        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms", "verified"):
+            self.assertNotIn(key, measured[0])
 
     async def test_sound_verification_leaves_no_marker(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
@@ -539,9 +544,14 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()
         ]
-        step0 = [row for row in rows if row["step"] == 0 and row["e2e_ms"] is not None]
+        step0 = [
+            row
+            for row in rows
+            if row["step"] == 0 and "event" not in row
+        ]
         self.assertTrue(step0)
-        self.assertNotIn("verified", step0[-1])
+        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms", "verified"):
+            self.assertNotIn(key, step0[-1])
 
     async def test_unknown_verification_does_not_block_commits(self):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(

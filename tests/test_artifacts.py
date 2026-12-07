@@ -42,7 +42,6 @@ class ArtifactTests(unittest.TestCase):
             bottleneck="b",
             technique="t",
             success=False,
-            e2e_ms=None,
             message="failed",
             retry=3,
             retry_max=10,
@@ -55,9 +54,9 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["retry_max"], 10)
         self.assertEqual(entry["bottleneck"], "b")
         self.assertFalse(entry["success"])
-        self.assertIsNone(entry["e2e_ms"])
-        self.assertIsNone(entry["kernel_ms"])
-        self.assertIsNone(entry["non_kernel_ms"])
+        # Process rows carry no timings; those live in versions.jsonl only.
+        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms"):
+            self.assertNotIn(key, entry)
 
     def test_rows_carry_only_result_fields(self):
         artifacts.log_step(
@@ -66,10 +65,7 @@ class ArtifactTests(unittest.TestCase):
             bottleneck="b",
             technique="t",
             success=True,
-            e2e_ms=1.2,
             message="committed",
-            kernel_ms=0.9,
-            non_kernel_ms=0.3,
         )
         artifacts.log_version(
             self.folder,
@@ -100,9 +96,18 @@ class ArtifactTests(unittest.TestCase):
                 # Old artifacts may still contain the key; readers must
                 # treat it as optional.
                 self.assertIsNone(entry.get(key))
-            self.assertEqual(entry["e2e_ms"], 1.2)
-            self.assertEqual(entry["kernel_ms"], 0.9)
-            self.assertEqual(entry["non_kernel_ms"], 0.3)
+        log_entry = json.loads(
+            (self.folder / "optimization_log.jsonl").read_text(encoding="utf-8")
+        )
+        version_entry = json.loads(
+            (self.folder / "versions.jsonl").read_text(encoding="utf-8")
+        )
+        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms"):
+            self.assertNotIn(key, log_entry)
+            self.assertIsNone(log_entry.get(key))
+        self.assertEqual(version_entry["e2e_ms"], 1.2)
+        self.assertEqual(version_entry["kernel_ms"], 0.9)
+        self.assertEqual(version_entry["non_kernel_ms"], 0.3)
 
     def test_log_check(self):
         artifacts.log_check(
