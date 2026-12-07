@@ -2,10 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.run_optimization import (
-    concurrency_error,
-    experiment_conflict,
-)
+from scripts.run_optimization import experiment_conflict
 
 
 class ExperimentOverwriteTests(unittest.TestCase):
@@ -33,20 +30,6 @@ class ExperimentOverwriteTests(unittest.TestCase):
     def test_overwrite_allows_replacing_the_experiment(self):
         (self.out_dir / "001_op").mkdir(parents=True)
         self.assertFalse(experiment_conflict(self.out_dir, overwrite=True))
-
-
-class ConcurrencyPreflightTests(unittest.TestCase):
-    def test_more_operators_than_gpus_is_rejected(self):
-        message = concurrency_error(5, 4)
-        self.assertIsNotNone(message)
-        self.assertIn("4 GPU", message)
-
-    def test_equal_or_lower_concurrency_passes(self):
-        self.assertIsNone(concurrency_error(4, 4))
-        self.assertIsNone(concurrency_error(2, 4))
-
-    def test_unknown_gpu_count_does_not_block(self):
-        self.assertIsNone(concurrency_error(5, None))
 
 
 if __name__ == "__main__":

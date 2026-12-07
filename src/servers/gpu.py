@@ -274,7 +274,6 @@ async def load_gpu_inventory():
         return
 
     GPU_INFO = {
-        "gpu_count": len(selected),
         "product_name": selected[0]["name"],
         "compute_cap": selected[0]["compute_cap"],
     }

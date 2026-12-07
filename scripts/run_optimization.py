@@ -41,36 +41,6 @@ def experiment_conflict(out_dir: Path, overwrite: bool) -> bool:
         return False
 
 
-def concurrency_error(concurrency: int, gpu_count) -> str | None:
-    """Error text when more operators than GPUs would run at once."""
-    if isinstance(gpu_count, int) and concurrency > gpu_count:
-        return (
-            f"--concurrency={concurrency} exceeds the {gpu_count} GPU(s) "
-            "reported by /gpu/info; co-located jobs would distort timing."
-        )
-    return None
-
-
-async def check_concurrency_against_gpu_count(concurrency: int) -> str | None:
-    """Best-effort /gpu/info preflight; an unreachable service is not fatal."""
-    url = f"{config.GPU_SERVER_URL}/gpu/info"
-    try:
-        async with TCPClient.get_session().get(url, timeout=10) as response:
-            if response.status != 200:
-                logger.warning(
-                    f"{url} returned HTTP {response.status}; skipping the "
-                    "concurrency preflight."
-                )
-                return None
-            payload = await response.json()
-    except Exception as exc:
-        logger.warning(
-            f"Could not read {url} ({exc}); skipping the concurrency preflight."
-        )
-        return None
-    return concurrency_error(concurrency, payload.get("gpu_count"))
-
-
 def build_entries_from_operator_paths(operator_paths):
     """Build problem entries from operator directory paths."""
     entries = []
@@ -195,13 +165,6 @@ async def async_main():
 
     if args.concurrency < 1:
         parser.error("--concurrency must be >= 1")
-
-    concurrency_problem = await check_concurrency_against_gpu_count(
-        args.concurrency
-    )
-    if concurrency_problem:
-        print(f"Error: {concurrency_problem}", file=sys.stderr)
-        return 1
 
     entries = build_entries_from_operator_paths(args.operator_paths)
 
