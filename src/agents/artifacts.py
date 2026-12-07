@@ -42,25 +42,6 @@ def append_jsonl(path: Path, entry: dict) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def flat_shapes(shapes) -> dict | None:
-    """Shape key -> e2e_ms, for per-row artifacts.
-
-    The driver's BENCH_LINE payload also carries params/bytes/ncu_argv;
-    those belong to the driver output, not the version history, and
-    repeating them on every measured row bloats the logs.
-    """
-    if shapes is None:
-        return None
-    flat = {}
-    for key, payload in shapes.items():
-        value = payload.get("e2e_ms") if isinstance(payload, dict) else payload
-        try:
-            flat[str(key)] = round(float(value), 6)
-        except (TypeError, ValueError):
-            continue
-    return flat
-
-
 def log_step(
     folder: Path,
     *,
@@ -75,7 +56,6 @@ def log_step(
     verified: bool | None = True,
     gate=None,
     base_kernel_ms=None,
-    shapes=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -92,14 +72,12 @@ def log_step(
             # means the vacuity probe did not run or failed (unknown).
             "verified": verified if e2e_ms is not None else None,
             # C9: the gate behind a row, so a later analysis does not have to
-            # reconstruct it. The harness hashes live once in harness.json;
-            # per-version copies made every row 130+ bytes heavier for no
-            # extra information.
+            # reconstruct it. Harness identity is not recorded per row (or
+            # anywhere else): the frozen copy is a run-internal detail.
             "gate": gate,
             # kernel-only duration of the pre-step code (NCU); the candidate
             # itself is not re-profiled just to fill this column.
             "base_kernel_ms": base_kernel_ms,
-            "shapes": flat_shapes(shapes),
             "message": message,
         },
     )
@@ -236,7 +214,6 @@ def log_version(
     message: str,
     verified: bool | None = True,
     gate=None,
-    shapes=None,
 ) -> None:
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -250,7 +227,6 @@ def log_version(
             "e2e_ms": e2e_ms,
             "verified": verified,
             "gate": gate,
-            "shapes": flat_shapes(shapes),
             "message": message,
         },
     )
@@ -268,7 +244,6 @@ def commit_version(
     message: str = "",
     verified: bool | None = True,
     gate=None,
-    shapes=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -284,7 +259,6 @@ def commit_version(
         message=message,
         verified=verified,
         gate=gate,
-        shapes=shapes,
     )
     return target
 

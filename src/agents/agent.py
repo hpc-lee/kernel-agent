@@ -176,11 +176,9 @@ class KernelAgent:
                 {
                     "frozen_at": artifacts.now_str(),
                     "driver_source": str(source_driver),
-                    "driver_sha256": self.driver_sha,
                     "ncu_driver_source": (
                         str(source_ncu) if source_ncu is not None else None
                     ),
-                    "ncu_driver_sha256": self.ncu_driver_sha,
                 },
                 indent=2,
             ),
@@ -353,7 +351,6 @@ class KernelAgent:
             code=validation.code,
             e2e_ms=validation.e2e_ms,
             verified=self._verified(),
-            shapes=validation.shape_bench,
             **self._evidence(),
             message="initialization succeeded (seed)",
         )
@@ -366,12 +363,11 @@ class KernelAgent:
             success=True,
             e2e_ms=validation.e2e_ms,
             verified=self._verified(),
-            shapes=validation.shape_bench,
             **self._evidence(),
             message="initialization succeeded (seed)",
         )
         self.agent_logger.info(
-            f"Initial e2e (geomean over shapes): {validation.e2e_ms:.6f} ms"
+            f"Initial e2e: {validation.e2e_ms:.6f} ms"
         )
 
     async def _probe_vacuous_verification(self) -> None:
@@ -1004,7 +1000,6 @@ class KernelAgent:
                     verified=self._verified(),
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
-                    shapes=validation.shape_bench,
                     **self._evidence(),
                     message=(
                         f"passed, speedup {speedup:.2f}x "
@@ -1035,7 +1030,6 @@ class KernelAgent:
                     e2e_ms=candidate_e2e,
                     verified=self._verified(),
                     base_kernel_ms=measurement.kernel_ms,
-                    shapes=validation.shape_bench,
                     **self._evidence(),
                     message=(
                         f"step {self.step_count}: passed, committed "
@@ -1089,7 +1083,6 @@ class KernelAgent:
                     e2e_ms=candidate_e2e,
                     verified=self._verified(),
                     base_kernel_ms=measurement.kernel_ms,
-                    shapes=validation.shape_bench,
                     **self._evidence(),
                     message=(
                         f"step {self.step_count}: passed, no commit, "

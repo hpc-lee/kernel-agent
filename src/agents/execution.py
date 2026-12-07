@@ -930,7 +930,6 @@ class KernelEvaluator:
         self.test_code_path = test_code_path
         self.sm_version = sm_version
         self.logger = logger
-        self.last_shape_bench: dict = {}
         self.last_e2e_geomean: float = 0.0
         self._stress_driver = stress_available(
             test_code_path.read_text(encoding="utf-8", errors="replace")
@@ -985,7 +984,6 @@ class KernelEvaluator:
                 )
 
             bench = parse_bench_lines(stdout)
-            self.last_shape_bench = bench
             self.last_e2e_geomean = e2e_geomean(bench)
 
             if self._stress_driver:

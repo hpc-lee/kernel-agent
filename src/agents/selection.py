@@ -195,7 +195,6 @@ class Validation:
     code: str
     binary_path: Path
     e2e_ms: float
-    shape_bench: dict
     attempt: int
     first_error: str = ""
 
@@ -1229,7 +1228,6 @@ async def repair_until_valid(
                 code=code,
                 binary_path=Path(binary_path),
                 e2e_ms=getattr(evaluator, "last_e2e_geomean", 0.0),
-                shape_bench=getattr(evaluator, "last_shape_bench", {}),
                 attempt=attempt,
                 first_error=first_error,
             )

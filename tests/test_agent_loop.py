@@ -85,7 +85,6 @@ def validation(code, e2e, attempt=1, binary=None):
         code=code,
         binary_path=binary or Path("/tmp/fake.bin"),
         e2e_ms=e2e,
-        shape_bench={"s": e2e},
         attempt=attempt,
     )
 
@@ -215,7 +214,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # An eager clock would start at `started` and expire 50 ms sooner.
         self.assertGreaterEqual(observed["deadline"], started + 60.0 + 0.04)
 
-    def test_harness_is_frozen_and_hashed(self):
+    def test_harness_is_frozen_without_recording_hashes(self):
         frozen_driver = self.folder / "harness" / "driver.cpp"
         frozen_ncu = self.folder / "harness" / "ncu_driver.cpp"
         self.assertEqual(self.agent.test_code_path, frozen_driver)
@@ -227,8 +226,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         meta = json.loads(
             (self.folder / "harness.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(meta["driver_sha256"], self.agent.driver_sha)
-        self.assertEqual(meta["ncu_driver_sha256"], self.agent.ncu_driver_sha)
+        self.assertIn("driver_source", meta)
+        self.assertNotIn("driver_sha256", meta)
+        self.assertNotIn("ncu_driver_sha256", meta)
 
         # Editing the source changes neither the frozen copy nor what the
         # agent compiles; the change is reported exactly once.
@@ -292,10 +292,6 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(measured), 1)
         self.assertAlmostEqual(measured[0]["e2e_ms"], 0.99)
         self.assertIn("below the 1.05x gate", measured[0]["message"])
-        # The per-row artifact is slim: the frozen-harness hashes live only
-        # in harness.json. Parsers must treat the removed keys as optional.
-        self.assertIsNone(measured[0].get("driver_sha"))
-        self.assertIsNone(measured[0].get("ncu_driver_sha"))
 
     async def test_commit_confirmation_accepts_a_real_gain(self):
         await self._initialize()
@@ -345,8 +341,6 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(version_row["version"], 1)
         self.assertAlmostEqual(version_row["e2e_ms"], 0.8)
         self.assertEqual(version_row["gate"], self.agent.commit_gate)
-        self.assertIsNone(version_row.get("driver_sha"))
-        self.assertIsNone(version_row.get("ncu_driver_sha"))
         self.assertIn("confirmed over 3 paired runs", version_row["message"])
 
     async def test_early_stop_decision_is_written_to_the_log(self):
