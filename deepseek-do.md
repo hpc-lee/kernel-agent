@@ -1118,11 +1118,19 @@ nvcc <include flags> -std=c++17 -arch=sm_XX -ptx cuda_model.cu -o lint.ptx
 正好符合“host 是共享 driver、不检查”的语义。服务端保留原有 include
 flags、arch、120 s 超时与错误裁剪（`clip_error_output`）。
 
+为同时兼容 A40/CUDA 11.8 与公司 H100/CUDA 12，服务端在进程内做一次
+特性检测并缓存（`nvcc_supports_device_syntax_only()`）：用一个极小样例
+探测 `nvcc -fdevice-syntax-only -c` 是否被接受。支持（CUDA 12）时使用
+`-fdevice-syntax-only -c cuda_model.cu -o lint.o`（最纯粹的前端检查）；
+不支持（CUDA 11.8 报 `Unknown option`）时回退到 `-ptx -o lint.ptx`。
+两种模式的 include flags、arch、120 s 超时、错误裁剪与错误解析完全共用；
+每次 `/lint` 请求在日志里打一行 `front-end check mode: device-syntax-only|ptx`。
+
 ### 10.3 改动
 
 | 位置 | 处理 |
 |---|---|
-| `src/servers/compile.py` | 新增 `build_lint_command()`：`-ptx ... -o lint.ptx`，不再用 `-c/-o lint.o`；`/lint` 端点改用它 |
+| `src/servers/compile.py` | 新增 `build_lint_command()` 与一次性特性检测：CUDA 12 用 `-fdevice-syntax-only -c ... -o lint.o`，CUDA 11.8 回退 `-ptx ... -o lint.ptx`；`/lint` 端点记录每次所用模式 |
 | `src/agents/mechanical_fixes.py`（新增） | 确定性修复器 + lint 编排；无 LLM；网络错误照常抛 `NetworkError` |
 | `src/agents/selection.py` | lint 阶段改为 `lint_with_mechanical_fixes()`；lint 失败不再抛出；`FailureKind.LINT` 在修复环中只做安全网：记录后直接抛出，绝不再请求 LLM |
 
@@ -1148,8 +1156,10 @@ flags、arch、120 s 超时与错误裁剪（`clip_error_output`）。
 - `tests/test_selection.py::AdvisoryLintTests`：lint 失败时 `chat.calls==0`；
   机械修复命中后使用修复版代码；无改善回滚；`/compile` 失败仍触发
   `chat.calls==["repair"]`（compile 路径行为不变）。
-- `tests/test_compile_server.py`：`build_lint_command()` 含 `-ptx`/`-o lint.ptx`，
-  不含 ` -c ` 与 `lint.o`。
+- `tests/test_compile_server.py`：探测到 `Unknown option` → 回退 `-ptx`
+  （不含 ` -c ` 与 `lint.o`）；探测成功 → `-fdevice-syntax-only -c`；
+  探测异常 → 回退；探测结果缓存、每进程只跑一次。
 - 本机 nvcc 11.8 实测：`mbarrier_t` 报 undefined → R3+H 修复后 lint 通过，
-  undefined 诊断数 1→0。
-- 全量单测：**309 tests OK**。
+  undefined 诊断数 1→0；`-fdevice-syntax-only` 探测返回 `Unknown option`，
+  自动走 `-ptx`。
+- 全量单测：**314 tests OK**。

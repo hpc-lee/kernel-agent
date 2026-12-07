@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import os
 import re
+import subprocess
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pathlib import Path
@@ -96,6 +97,9 @@ async def lifespan(app):
     logger.info(
         f"Started compilation server on {args.host}:{args.port} with {args.num_workers} workers"
     )
+    # One-time nvcc feature probe, cached for the whole process; doing it at
+    # startup keeps the first /lint request from blocking on the subprocess.
+    logger.info(f"/lint front-end check mode: {lint_check_mode()}")
     _ = asyncio.create_task(start_workers(args.num_workers, args.compile_debug))
     yield
     free_cuda_envs()
@@ -197,18 +201,69 @@ def lint_include_flags() -> str:
         return ""
 
 
-def build_lint_command(arch_version: str) -> str:
-    """Front-end-only syntax check: device code to PTX, never through ptxas.
+# Cached result of the one-time nvcc feature probe. CUDA 12 supports the
+# purest device front-end check (-fdevice-syntax-only); CUDA 11.8 does not.
+_DEVICE_SYNTAX_ONLY: bool | None = None
 
-    CUDA 11.8 has neither ``-fsyntax-only`` nor ``-fdevice-syntax-only``
-    (nvcc reports "Unknown option"). ``-ptx`` stops after the CUDA front end
-    and PTX generation, so ptxas is skipped, and host code is discarded -
-    exactly the lint contract (the host driver is shared and not checked).
-    """
+
+def _probe_device_syntax_only() -> bool:
+    """Run one tiny nvcc compile to see whether the flag is accepted."""
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "probe.cu"
+            out = Path(tmp) / "probe.o"
+            src.write_text("__global__ void probe_kernel() {}\n")
+            proc = subprocess.run(
+                ["nvcc", "-fdevice-syntax-only", "-c", str(src), "-o", str(out)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0:
+                return True
+            logger.info(
+                "nvcc rejected -fdevice-syntax-only: %s",
+                (proc.stderr or proc.stdout or "").strip()[:200],
+            )
+            return False
+    except Exception as exc:  # missing toolkit, timeout, ...
+        logger.info("nvcc -fdevice-syntax-only probe failed: %s", exc)
+        return False
+
+
+def nvcc_supports_device_syntax_only() -> bool:
+    """Probe once per process and cache the result."""
+    global _DEVICE_SYNTAX_ONLY
+    if _DEVICE_SYNTAX_ONLY is None:
+        _DEVICE_SYNTAX_ONLY = _probe_device_syntax_only()
+    return _DEVICE_SYNTAX_ONLY
+
+
+def lint_check_mode() -> str:
+    """Name of the front-end check selected for this process."""
     return (
-        f"nvcc {lint_include_flags()} -std=c++17 "
-        f"-arch=sm_{arch_version} -ptx cuda_model.cu -o lint.ptx"
+        "device-syntax-only"
+        if nvcc_supports_device_syntax_only()
+        else "ptx"
     )
+
+
+def build_lint_command(arch_version: str) -> str:
+    """Front-end-only syntax check: no ptxas, host code not checked.
+
+    CUDA 12 answers ``-fdevice-syntax-only`` (device front end only, the
+    purest check). CUDA 11.8 has neither that flag nor ``-fsyntax-only``
+    (nvcc reports "Unknown option"), so fall back to ``-ptx``: the front end
+    plus PTX generation, still no ptxas, host code discarded. Both modes keep
+    the same include flags, arch and diagnostics parsing.
+    """
+    flags = (
+        f"nvcc {lint_include_flags()} -std=c++17 "
+        f"-arch=sm_{arch_version}"
+    )
+    if nvcc_supports_device_syntax_only():
+        return f"{flags} -fdevice-syntax-only -c cuda_model.cu -o lint.o"
+    return f"{flags} -ptx cuda_model.cu -o lint.ptx"
 
 
 async def exec_compilation(
@@ -374,6 +429,8 @@ async def lint_request(
         (work_dir / "cuda_model.cuh").write_text(header_text)
         (work_dir / "cuda_model.cu").write_text(cuda_text)
 
+        mode = lint_check_mode()
+        logger.info(f"/lint front-end check mode: {mode}")
         cmd = build_lint_command(arch_version)
         proc = await asyncio.create_subprocess_shell(
             cmd,

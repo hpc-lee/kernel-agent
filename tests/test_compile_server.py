@@ -1,5 +1,8 @@
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+import src.servers.compile as compile_server
 from src.servers.compile import (
     build_lint_command,
     clip_error_output,
@@ -28,8 +31,16 @@ class ExtractArchVersionTests(unittest.TestCase):
 
 
 class LintCommandTests(unittest.TestCase):
-    def test_lint_is_frontend_ptx_only(self):
-        cmd = build_lint_command("86")
+    def tearDown(self):
+        compile_server._DEVICE_SYNTAX_ONLY = None
+
+    def test_lint_falls_back_to_ptx_on_cuda_11(self):
+        with patch.object(
+            compile_server,
+            "nvcc_supports_device_syntax_only",
+            return_value=False,
+        ):
+            cmd = build_lint_command("86")
         self.assertIn("-std=c++17", cmd)
         self.assertIn("-arch=sm_86", cmd)
         self.assertIn("-ptx", cmd)
@@ -37,7 +48,66 @@ class LintCommandTests(unittest.TestCase):
         # No full compile: neither an object file nor ptxas.
         self.assertNotIn(" -c ", cmd)
         self.assertNotIn("lint.o", cmd)
+        self.assertNotIn("-fdevice-syntax-only", cmd)
         self.assertIn("cuda_model.cu", cmd)
+
+    def test_lint_uses_device_syntax_only_when_supported(self):
+        with patch.object(
+            compile_server,
+            "nvcc_supports_device_syntax_only",
+            return_value=True,
+        ):
+            cmd = build_lint_command("90")
+        self.assertIn("-fdevice-syntax-only", cmd)
+        self.assertIn(" -c ", cmd)
+        self.assertIn("-o lint.o", cmd)
+        self.assertIn("-arch=sm_90", cmd)
+        self.assertNotIn("-ptx", cmd)
+
+    def test_unknown_option_probe_falls_back_to_ptx(self):
+        fake = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="nvcc fatal   : Unknown option '-fdevice-syntax-only'",
+        )
+        compile_server._DEVICE_SYNTAX_ONLY = None
+        with patch.object(compile_server.subprocess, "run", return_value=fake):
+            self.assertFalse(compile_server.nvcc_supports_device_syntax_only())
+            cmd = build_lint_command("86")
+        self.assertIn("-ptx", cmd)
+        self.assertNotIn("-fdevice-syntax-only", cmd)
+
+    def test_supported_probe_uses_device_syntax_only(self):
+        fake = SimpleNamespace(returncode=0, stdout="", stderr="")
+        compile_server._DEVICE_SYNTAX_ONLY = None
+        with patch.object(compile_server.subprocess, "run", return_value=fake):
+            self.assertTrue(compile_server.nvcc_supports_device_syntax_only())
+            self.assertEqual(
+                compile_server.lint_check_mode(), "device-syntax-only"
+            )
+            cmd = build_lint_command("90")
+        self.assertIn("-fdevice-syntax-only -c", cmd)
+        self.assertNotIn("-ptx", cmd)
+
+    def test_probe_runs_once_and_is_cached(self):
+        fake = SimpleNamespace(returncode=0, stdout="", stderr="")
+        compile_server._DEVICE_SYNTAX_ONLY = None
+        with patch.object(
+            compile_server.subprocess, "run", return_value=fake
+        ) as run:
+            self.assertTrue(compile_server.nvcc_supports_device_syntax_only())
+            self.assertTrue(compile_server.nvcc_supports_device_syntax_only())
+        self.assertEqual(run.call_count, 1)
+
+    def test_probe_exception_falls_back_to_ptx(self):
+        compile_server._DEVICE_SYNTAX_ONLY = None
+        with patch.object(
+            compile_server.subprocess,
+            "run",
+            side_effect=FileNotFoundError("nvcc"),
+        ):
+            self.assertFalse(compile_server.nvcc_supports_device_syntax_only())
+        self.assertEqual(compile_server.lint_check_mode(), "ptx")
 
 
 class ClipErrorOutputTests(unittest.TestCase):
