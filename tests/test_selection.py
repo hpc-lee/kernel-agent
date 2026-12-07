@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.errors import CompileError, NcuError
+from src.agents.errors import CompileError, LintError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
@@ -1301,6 +1301,118 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(evaluator.calls, 2)
         self.assertEqual(chat.steps, [(1, "repair", 1)])
+
+
+class _CapturingEvaluator:
+    def __init__(self):
+        self.calls = []
+        self.last_e2e_ms = 1.0
+
+    async def compile_and_validate(self, path):
+        self.calls.append(Path(path).read_text())
+        return "/tmp/bin"
+
+
+class AdvisoryLintTests(unittest.IsolatedAsyncioTestCase):
+    """`/lint` is a front-end advisory: no LLM call, deterministic fixes only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    async def _run(self, lint, code, evaluator, chat):
+        with patch("src.agents.selection.lint_cu", new=lint):
+            return await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code=code,
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                bottleneck="b",
+                technique="t",
+                logger=DummyLogger(),
+            )
+
+    async def test_lint_failure_never_calls_the_llm(self):
+        report = (
+            'cuda_model.cu(1): error: identifier "mystery_symbol" is undefined'
+        )
+        code = "__global__ void k() {}\n"
+        lint = AsyncMock(side_effect=LintError(report))
+        chat = FakeChat([])
+        evaluator = _CapturingEvaluator()
+
+        validation = await self._run(lint, code, evaluator, chat)
+
+        self.assertEqual(chat.calls, [])
+        self.assertEqual(lint.await_count, 1)
+        self.assertEqual(validation.code, code)
+        self.assertEqual(evaluator.calls, [code])
+
+    async def test_mechanical_fix_is_applied_when_lint_then_passes(self):
+        report = (
+            'cuda_model.cu(1): error: identifier "mbarrier_t" is undefined'
+        )
+        code = "__global__ void k() { mbarrier_t bar; }\n"
+        lint = AsyncMock(side_effect=[LintError(report), None])
+        chat = FakeChat([])
+        evaluator = _CapturingEvaluator()
+
+        validation = await self._run(lint, code, evaluator, chat)
+
+        self.assertEqual(chat.calls, [])
+        self.assertEqual(lint.await_count, 2)
+        self.assertIn("__mbarrier_t", validation.code)
+        self.assertIn("#include <cuda_pipeline.h>", validation.code)
+        self.assertEqual(evaluator.calls, [validation.code])
+        self.assertEqual(
+            (self.folder / "current.cu").read_text(), validation.code
+        )
+
+    async def test_fix_is_rolled_back_when_lint_does_not_improve(self):
+        report = (
+            'cuda_model.cu(1): error: identifier "mbarrier_t" is undefined'
+        )
+        code = "__global__ void k() { mbarrier_t bar; }\n"
+        lint = AsyncMock(side_effect=[LintError(report), LintError(report)])
+        chat = FakeChat([])
+        evaluator = _CapturingEvaluator()
+
+        validation = await self._run(lint, code, evaluator, chat)
+
+        self.assertEqual(chat.calls, [])
+        self.assertEqual(lint.await_count, 2)
+        self.assertEqual(validation.code, code)
+        self.assertEqual(evaluator.calls, [code])
+        self.assertEqual((self.folder / "current.cu").read_text(), code)
+
+    async def test_compile_error_still_triggers_the_repair_llm(self):
+        report = (
+            'cuda_model.cu(1): error: identifier "mbarrier_t" is undefined'
+        )
+        lint = AsyncMock(side_effect=[LintError(report), None, None])
+        chat = FakeChat(["```cuda\nfixed;\n```"])
+        evaluator = FakeEvaluator(fail_times=1, e2e=0.8)
+
+        validation = await self._run(
+            lint, "__global__ void k() { mbarrier_t bar; }\n", evaluator, chat
+        )
+
+        self.assertEqual(chat.calls, ["repair"])
+        self.assertEqual(validation.attempt, 2)
+        self.assertEqual(evaluator.calls, 2)
 
 
 if __name__ == "__main__":

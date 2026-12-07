@@ -1,6 +1,7 @@
 import unittest
 
 from src.servers.compile import (
+    build_lint_command,
     clip_error_output,
     extract_arch_version,
     split_files_for_compilation,
@@ -24,6 +25,19 @@ class ExtractArchVersionTests(unittest.TestCase):
             with self.subTest(sm=sm):
                 with self.assertRaises(ValueError):
                     extract_arch_version(sm)
+
+
+class LintCommandTests(unittest.TestCase):
+    def test_lint_is_frontend_ptx_only(self):
+        cmd = build_lint_command("86")
+        self.assertIn("-std=c++17", cmd)
+        self.assertIn("-arch=sm_86", cmd)
+        self.assertIn("-ptx", cmd)
+        self.assertIn("-o lint.ptx", cmd)
+        # No full compile: neither an object file nor ptxas.
+        self.assertNotIn(" -c ", cmd)
+        self.assertNotIn("lint.o", cmd)
+        self.assertIn("cuda_model.cu", cmd)
 
 
 class ClipErrorOutputTests(unittest.TestCase):

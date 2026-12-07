@@ -197,6 +197,20 @@ def lint_include_flags() -> str:
         return ""
 
 
+def build_lint_command(arch_version: str) -> str:
+    """Front-end-only syntax check: device code to PTX, never through ptxas.
+
+    CUDA 11.8 has neither ``-fsyntax-only`` nor ``-fdevice-syntax-only``
+    (nvcc reports "Unknown option"). ``-ptx`` stops after the CUDA front end
+    and PTX generation, so ptxas is skipped, and host code is discarded -
+    exactly the lint contract (the host driver is shared and not checked).
+    """
+    return (
+        f"nvcc {lint_include_flags()} -std=c++17 "
+        f"-arch=sm_{arch_version} -ptx cuda_model.cu -o lint.ptx"
+    )
+
+
 async def exec_compilation(
     job_name: str,
     main_file_text: str,
@@ -346,7 +360,7 @@ async def lint_request(
     cuda_file: UploadFile = File(..., description="kernel source file"),
     sm_version: str = Form(...),
 ):
-    """Fast nvcc syntax/compile check; does not link the driver."""
+    """Fast front-end-only nvcc check (-ptx): no ptxas, no host code."""
     try:
         main_file_text = (await main_file.read()).decode("utf-8")
         cuda_file_text = (await cuda_file.read()).decode("utf-8")
@@ -360,10 +374,7 @@ async def lint_request(
         (work_dir / "cuda_model.cuh").write_text(header_text)
         (work_dir / "cuda_model.cu").write_text(cuda_text)
 
-        cmd = (
-            f"nvcc {lint_include_flags()} -std=c++17 "
-            f"-arch=sm_{arch_version} -c cuda_model.cu -o lint.o"
-        )
+        cmd = build_lint_command(arch_version)
         proc = await asyncio.create_subprocess_shell(
             cmd,
             stdout=asyncio.subprocess.PIPE,

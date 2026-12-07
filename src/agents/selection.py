@@ -9,7 +9,14 @@ from typing import Optional
 
 from . import artifacts
 from .adapters import compile_cu, lint_cu
-from .errors import ContractError, FeedbackError, NcuError, NetworkError
+from .errors import (
+    ContractError,
+    FailureKind,
+    FeedbackError,
+    NcuError,
+    NetworkError,
+)
+from .mechanical_fixes import lint_with_mechanical_fixes
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -1174,12 +1181,14 @@ async def repair_until_valid(
             failed_stage = "lint"
             lint_start = time.monotonic()
             try:
-                await lint_cu(
-                    driver_path,
-                    current,
-                    gpu_sm,
-                    timeout=120,
+                lint_outcome = await lint_with_mechanical_fixes(
+                    driver_path=driver_path,
+                    path=current,
+                    code=code,
+                    gpu_sm=gpu_sm,
                     job_name=f"{current} (lint)",
+                    folder=folder,
+                    lint=lint_cu,
                 )
             except Exception as exc:
                 artifacts.log_check(
@@ -1192,6 +1201,12 @@ async def repair_until_valid(
                     error_type=classify_failure(exc).value,
                 )
                 raise
+            # /lint is advisory (front-end only, no ptxas): mechanical fixes
+            # are deterministic and a still-failing lint is passed through to
+            # /compile, whose diagnostics are authoritative. It never triggers
+            # an LLM repair.
+            code = lint_outcome.code
+            current = lint_outcome.path
             artifacts.log_check(
                 folder,
                 step=step,
@@ -1199,7 +1214,20 @@ async def repair_until_valid(
                 stage="lint",
                 success=True,
                 elapsed_s=time.monotonic() - lint_start,
+                error_type=None if lint_outcome.passed else "lint-advisory",
             )
+            if lint_outcome.fixes:
+                logger.info(
+                    f"Step {step}: applied deterministic lint fixes: "
+                    + ", ".join(lint_outcome.fixes)
+                )
+            if not lint_outcome.passed:
+                logger.warning(
+                    f"Step {step}: lint still rejects the candidate after "
+                    f"{len(lint_outcome.fixes)} mechanical fix(es); passing "
+                    "it through to /compile for the authoritative error: "
+                    f"{lint_outcome.report[:300]}"
+                )
 
             failed_stage = "evaluate"
             evaluate_start = time.monotonic()
@@ -1261,6 +1289,16 @@ async def repair_until_valid(
                 retry=attempt - 1,
                 retry_max=max(0, max_attempts - 1),
             )
+            if failure_kind == FailureKind.LINT:
+                # Safety net: /lint is handled before evaluation and is
+                # advisory only. A LintError reaching the repair loop is a
+                # bug; it must never buy an LLM call.
+                logger.error(
+                    f"Step {step}: unexpected LintError escaped the advisory "
+                    "lint stage; not requesting a repair."
+                )
+                tag_repair_stop(exc, attempt, "lint-advisory")
+                raise
             if isinstance(exc, NetworkError) or getattr(
                 exc, "kb_stop", ""
             ) == "network-error":

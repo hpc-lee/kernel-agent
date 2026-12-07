@@ -1095,3 +1095,61 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
   返回 1.25；两条记录抛 `ProtocolError`；0 条、`e2e_ms<=0` 继续抛错。
 - `tests/test_selection.py`：`FakeEvaluator.last_e2e_ms`。
 - 全量单测：**292 tests OK**。
+
+## 10. `/lint` 改为前端 PTX 检查 + 确定性机械修复（2026-12-07）
+
+### 10.1 原因
+
+`/lint` 之前执行 `nvcc ... -c cuda_model.cu -o lint.o`，会进入 ptxas，
+语义等同于一次完整编译；而 lint 失败又被归为 `FailureKind.LINT` 送进
+大模型修复环，为纯粹的语法/拼写问题白花一次 LLM 调用。lint 应当只是
+前端语法检查：失败先做确定性机械修复，修不好就放行给 `/compile`。
+
+### 10.2 CUDA 11.8 的 flag 差异
+
+本机只有 CUDA 11.8：`nvcc` 没有 `-fsyntax-only` / `-fdevice-syntax-only`
+（报 `Unknown option`），也没有 `sm_90a`。等价做法是：
+
+```
+nvcc <include flags> -std=c++17 -arch=sm_XX -ptx cuda_model.cu -o lint.ptx
+```
+
+`-ptx` 在 CUDA 前端和 PTX 生成后停止，不运行 ptxas，并丢弃 host 代码，
+正好符合“host 是共享 driver、不检查”的语义。服务端保留原有 include
+flags、arch、120 s 超时与错误裁剪（`clip_error_output`）。
+
+### 10.3 改动
+
+| 位置 | 处理 |
+|---|---|
+| `src/servers/compile.py` | 新增 `build_lint_command()`：`-ptx ... -o lint.ptx`，不再用 `-c/-o lint.o`；`/lint` 端点改用它 |
+| `src/agents/mechanical_fixes.py`（新增） | 确定性修复器 + lint 编排；无 LLM；网络错误照常抛 `NetworkError` |
+| `src/agents/selection.py` | lint 阶段改为 `lint_with_mechanical_fixes()`；lint 失败不再抛出；`FailureKind.LINT` 在修复环中只做安全网：记录后直接抛出，绝不再请求 LLM |
+
+机械修复规则（对齐 kernel-opt）：
+
+| 规则 | 内容 |
+|---|---|
+| H | 按未定义符号映射到 CUDA 头：`CU_TENSOR_MAP_*`/`CUtensorMap`/`cuTensorMap*`→`<cuda.h>`；`cudaTensorMap*`/常用 runtime 符号→`<cuda_runtime_api.h>`；`__mbarrier_*`/`__pipeline_*`→`<cuda_pipeline.h>`；已有 include 不重复添加 |
+| R1 | `CU_TENSOR_MAP_*` / `*TensorMap*` 家族近似拼写，用 difflib 在规范符号表内就近纠正 |
+| R2 | 重复 cast 关键字：`static_cast_cast` → `static_cast` |
+| R3 | barrier 原语缺 `__` 前缀：`mbarrier_t` → `__mbarrier_t`（同族 `mbarrier_*`） |
+
+保留/回滚判据：每轮修复后重跑 lint，仅当 `identifier "X" is undefined`
+诊断数**严格减少**才保留；否则回滚到上一版候选。最多 2 轮。修复后仍
+不通过则返回“放行”，由 `/compile` 的真实编译错误暴露问题（compile
+失败仍按原有逻辑进入 LLM 修复）。
+
+### 10.4 测试
+
+- `tests/test_mechanical_fixes.py`：R1/R2/R3/H 单测、未知符号不改写、
+  include 去重；编排层覆盖修复后 lint 通过（保留）、无改善（回滚）、
+  不可修复（不重试直接放行）、网络错误透传。
+- `tests/test_selection.py::AdvisoryLintTests`：lint 失败时 `chat.calls==0`；
+  机械修复命中后使用修复版代码；无改善回滚；`/compile` 失败仍触发
+  `chat.calls==["repair"]`（compile 路径行为不变）。
+- `tests/test_compile_server.py`：`build_lint_command()` 含 `-ptx`/`-o lint.ptx`，
+  不含 ` -c ` 与 `lint.o`。
+- 本机 nvcc 11.8 实测：`mbarrier_t` 报 undefined → R3+H 修复后 lint 通过，
+  undefined 诊断数 1→0。
+- 全量单测：**309 tests OK**。
