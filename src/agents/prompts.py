@@ -1067,16 +1067,11 @@ def _modification_scope(route: str, target_kernel: str) -> str:
     )
 
 
-def commit_rule_text(threshold: float | None = None) -> str:
-    """The measured gate the candidate must clear.
+def commit_rule_text() -> str:
+    """The measured gate the candidate must clear (fixed config value)."""
+    from ..config import config
 
-    The agent passes its calibration-aware gate when one is available; the
-    config default keeps direct callers working.
-    """
-    if threshold is None:
-        from ..config import config
-
-        threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
+    threshold = getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
     return (
         f"The harness benchmarks the whole launch_gpu_implementation() call "
         f"and commits this candidate only if it is more than {threshold:g}x "

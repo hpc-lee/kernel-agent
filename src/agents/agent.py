@@ -11,7 +11,6 @@ from pathlib import Path
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
-from .calibration import load_calibration
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -139,32 +138,9 @@ class KernelAgent:
         # False until the vacuity probe succeeds. A failed probe means the
         # verification strength is unknown, not that the driver is sound.
         self.verification_known = False
-        # Set from a per-GPU calibration file when one exists; otherwise the
-        # config value is refreshed from env at each run start (tests and
-        # wrappers change it after construction).
-        calibration = load_calibration(gpu_model, gpu_form_factor)
-        self._calibrated_gate = (
-            float(calibration["suggested_gate"]) if calibration else None
-        )
-        self.commit_gate = (
-            self._calibrated_gate
-            if self._calibrated_gate is not None
-            else float(config.COMMIT_SPEEDUP_THRESHOLD)
-        )
-        self.noise_p95 = (
-            float(calibration["noise_p95"]) if calibration else None
-        )
-        if calibration:
-            self.agent_logger.info(
-                f"Loaded GPU calibration {calibration.get('source')}: "
-                f"noise_p95={self.noise_p95:.4f}, gate={self.commit_gate:g}x"
-            )
-        else:
-            self.agent_logger.info(
-                "No per-GPU calibration for "
-                f"{gpu_model}_{gpu_form_factor or 'unknown'}; using the "
-                f"uncalibrated gate {self.commit_gate:g}x"
-            )
+        # Fixed for every GPU: 1.05x by default (config/env override for
+        # experiments). No per-GPU calibration may change the commit gate.
+        self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
         self._harness_changed_warned = False
 
     def _freeze_harness(self) -> None:
@@ -211,9 +187,12 @@ class KernelAgent:
         )
 
     def _refresh_commit_gate(self) -> None:
-        """Use the calibrated gate, or the current config value if not."""
-        if self._calibrated_gate is None:
-            self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
+        """Re-read the fixed config gate (default 1.05x).
+
+        Tests and wrappers may change the config after construction; no GPU
+        property enters this value.
+        """
+        self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
 
     def _warn_if_harness_changed(self) -> None:
         """Warn once when the source harness changes during the run."""
@@ -247,7 +226,6 @@ class KernelAgent:
             "gate": self.commit_gate,
             "driver_sha": self.driver_sha,
             "ncu_driver_sha": self.ncu_driver_sha,
-            "noise_p95": self.noise_p95,
         }
 
     async def _confirm_speedup(
@@ -836,7 +814,7 @@ class KernelAgent:
                     folder=self.folder,
                     step=self.step_count,
                     logger=self.agent_logger,
-                    commit_rule=selection.commit_rule_text(self.commit_gate),
+                    commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                 )

@@ -57,7 +57,6 @@ def log_step(
     gate=None,
     driver_sha=None,
     ncu_driver_sha=None,
-    noise_p95=None,
     base_kernel_ms=None,
     shapes=None,
 ) -> None:
@@ -80,7 +79,6 @@ def log_step(
             "gate": gate,
             "driver_sha": driver_sha,
             "ncu_driver_sha": ncu_driver_sha,
-            "noise_p95": noise_p95,
             # kernel-only duration of the pre-step code (NCU); the candidate
             # itself is not re-profiled just to fill this column.
             "base_kernel_ms": base_kernel_ms,
@@ -221,7 +219,6 @@ def log_version(
     gate=None,
     driver_sha=None,
     ncu_driver_sha=None,
-    noise_p95=None,
     shapes=None,
 ) -> None:
     append_jsonl(
@@ -238,7 +235,6 @@ def log_version(
             "gate": gate,
             "driver_sha": driver_sha,
             "ncu_driver_sha": ncu_driver_sha,
-            "noise_p95": noise_p95,
             "shapes": shapes,
             "message": message,
         },
@@ -259,7 +255,6 @@ def commit_version(
     gate=None,
     driver_sha=None,
     ncu_driver_sha=None,
-    noise_p95=None,
     shapes=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
@@ -278,7 +273,6 @@ def commit_version(
         gate=gate,
         driver_sha=driver_sha,
         ncu_driver_sha=ncu_driver_sha,
-        noise_p95=noise_p95,
         shapes=shapes,
     )
     return target
