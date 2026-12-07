@@ -868,3 +868,76 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
   `concurrency_error` / `check_concurrency_against_gpu_count` 及其调用点，
   `/gpu/info` 不再返回 `gpu_count`。残留 grep 只命中本节对删除的说明。
 - 未改动 `fabel-command.md`（它在本轮由 Fable 更新，保持未提交状态）；未提交 `.env`。
+
+---
+
+## 7. `/lint` 连接失败被误判为代码错误（2026-12-07）
+
+### 7.1 现象与损失
+
+007 算子上，`/lint` 的连接失败被当成“nvcc 拒绝了候选代码”：消耗一次修复机会，
+并向模型发起一次针对不存在的语法错误的修复请求。用户实测损失 **1772 tokens + 71 秒**。
+代码复核确认路径成立；本仓库日志中没有该 007 运行的原始记录，损失数字采用用户实测。
+
+### 7.2 根因复核
+
+1. `src/servers/compile.py` 与 `src/servers/gpu.py` 的 `uvicorn.run(...)` 都没有设置
+   `timeout_keep_alive`，使用 uvicorn 默认的 **5 s**。
+2. `src/resources/client.py` 的 `TCPConnector(limit=1024)` 没有设置 `keepalive_timeout`，
+   aiohttp 默认 15 s，长于服务端 5 s；LLM 单次生成约 200 s，连接闲置后池中留下服务端
+   已关闭的死连接。
+3. `src/agents/adapters.py::_post_sources` 把所有 `aiohttp.ClientError` 包成调用方给的
+   `error_cls`；`/lint` 场景即 `LintError`，`classify_failure` 映射为 `FailureKind.LINT`，
+   修复环据此请求 LLM 修语法。
+
+### 7.3 修复
+
+**A. 连接生命周期**
+
+- `src/resources/client.py` 新增 `KEEPALIVE_TIMEOUT_S=4.0`，`TCPConnector` 设置
+  `keepalive_timeout=4`，小于 uvicorn 的 5 s；`build_connector()` 便于测试。
+- 超时匹配复核：session 没有全局 `ClientTimeout`；每次 `session.post(..., timeout=...)`
+  传入业务超时（lint 120 s、compile 600 s），即请求总超时等于业务预算，不存在更短的
+  会话级超时提前打断。
+
+**B. 可重试网络错误**
+
+- 新增 `NetworkError`（`src/agents/errors.py`）与 `FailureKind.NETWORK`；它是
+  `RuntimeError`，不是 `FeedbackError`，因此不会被当作代码缺陷反馈给模型。
+- `_post_sources` 对连接失败/断连原地指数退避重试，默认 3 次
+  （`NETWORK_RETRY_ATTEMPTS`，基数 `NETWORK_RETRY_BASE_DELAY_S=1.0`）；HTTP 400 等
+  真实代码错误不重试。客户端超时不重试（服务端可能仍在编译同一请求），但同样归类为
+  `NetworkError`。
+- `KernelEvaluator.compile_and_validate` 先 `except NetworkError: raise`，不再把它包成
+  `CompileError`。
+- `repair_until_valid` 在 `FailureKind.NETWORK` 时打 `kb_stop="network-error"` 后直接
+  抛出：不调用 `chat.complete`，不进入重复错误/预算判定。
+- agent 侧 `stopped_on_llm_fault` 包含 `network-error`，因此不计 `technique_fails`；
+  同时把该策略从 `tried_on_version` 移除（候选没有被判定，本版本仍可重试）。
+  方向阶段的 `NetworkError` 走独立分支，不增加 `direction_failures`。
+
+### 7.4 失败分类路径变化
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| `/lint` 连接失败 | `aiohttp.ClientError` → `LintError` → `FailureKind.LINT` → 修复 LLM | 3 次退避重试；仍失败 → `NetworkError` → `FailureKind.NETWORK` → 不调用 LLM，`kb_stop=network-error` |
+| `/compile` 连接失败 | `ClientError` → `CompileError` → `FailureKind.COMPILE` → 修复 LLM | 同上（`compile_and_validate` 不再包装） |
+| HTTP 400 真实语法错 | `LintError` → 修复 LLM | 不变，且不重试 |
+| 客户端超时 | `error_cls` → 修复 LLM | `NetworkError`（不重试），按网络上报 |
+| 技术失败记账 | `technique_fails +1` | 不变；`tried_on_version` 移除该策略 |
+| 方向阶段编译服务故障 | `direction_failures +1` | 独立网络分支，不累计方向失败 |
+
+### 7.5 测试与结果
+
+- 新增 `tests/test_network_retry.py`：
+  - `ServerDisconnectedError` 后重试成功（`/lint`）；
+  - 连续 3 次连接失败最终抛 `NetworkError`，不是 `LintError`/`CompileError`；
+  - HTTP 400 不重试、仍抛 `LintError`；
+  - `keepalive_timeout=4` 小于服务端 5 s；
+  - `repair_until_valid` 遇到 `NetworkError` 时 LLM 调用数为 0、`kb_attempts=1`、
+    error event 的 `error_kind=network`。
+- `tests/test_execution.py`：`NetworkError` 独立分类、错误文案不含 LINT/COMPILATION、
+  `compile_and_validate` 不把它包装成 `CompileError`。
+- `tests/test_agent_loop.py`：网络故障不计 `technique_fails`、不占用
+  `tried_on_version`、step 行写明服务不可达而不是 LINT。
+- 全量单测：**289 tests OK**；提交 `035a75c`。
