@@ -7,14 +7,18 @@ B100/B200 use sm_100a for tcgen05/TMEM.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 from typing import Optional
 
 __all__ = [
     "GPU_CAPABILITIES",
+    "GpuTarget",
+    "GpuTargetError",
     "detect_model_form_factor",
     "expected_compute_cap",
     "normalize_name",
+    "resolve_gpu_target",
 ]
 
 # model -> hardware compute capability, preferred compile target, supported forms.
@@ -110,3 +114,92 @@ def expected_compute_cap(sm: str) -> Optional[str]:
     if len(digits) < 2:
         return None
     return f"{digits[:-1]}.{digits[-1]}"
+
+
+class GpuTargetError(ValueError):
+    """The GPU target cannot be validated against GPU_CAPABILITIES."""
+
+
+@dataclass(frozen=True)
+class GpuTarget:
+    """Validated GPU target for the runner."""
+
+    model: str
+    form_factor: str
+    sm: str
+    warning: str | None = None
+
+
+def resolve_gpu_target(
+    product_name: str, actual_cap: str, explicit_model: str = ""
+) -> GpuTarget:
+    """Resolve and validate a GPU target purely from GPU_CAPABILITIES.
+
+    Three checks: the model must be known (an unmatched device name requires
+    an explicit ``GPU_MODEL``), the form factor must be supported, and the
+    machine's compute capability must agree with the table.  When the table
+    does not declare a capability (b300), the capability implied by the SM
+    target is used; if it cannot be inferred the check is skipped.  The nvcc
+    arch list is deliberately not consulted: nvcc only lists base
+    architectures (``compute_90``), never ``a`` variants, so it cannot
+    validate targets such as ``sm_90a``.
+    """
+    detected_model, detected_form = detect_model_form_factor(product_name)
+    explicit = (explicit_model or "").strip().lower()
+
+    if explicit:
+        if explicit not in GPU_CAPABILITIES:
+            raise GpuTargetError(
+                f"unknown GPU_MODEL={explicit!r}; known: "
+                + ", ".join(sorted(GPU_CAPABILITIES))
+            )
+        model = explicit
+        warning = None
+        if detected_model and detected_model != model:
+            warning = (
+                f"NOTE: service reports {product_name!r} -> {detected_model}; "
+                f"using explicit GPU_MODEL={model}"
+            )
+    else:
+        if not detected_model:
+            raise GpuTargetError(
+                f"cannot match a known GPU model from {product_name!r}; "
+                "set GPU_MODEL explicitly"
+            )
+        model = detected_model
+        warning = None
+
+    spec = GPU_CAPABILITIES[model]
+    form = detected_form
+    if not form:
+        factors = spec["form_factors"]
+        form = factors[0] if len(factors) == 1 else "sxm"
+    if form not in spec["form_factors"]:
+        raise GpuTargetError(
+            f"{product_name!r} resolves to form factor {form!r}, which is not "
+            f"supported for {model}; supported: "
+            f"{', '.join(spec['form_factors'])}"
+        )
+
+    sm = spec["target"]
+    if not sm:
+        raise GpuTargetError(f"{model} has no hardcoded compile target")
+
+    expected_cap = spec["compute_cap"]
+    if expected_cap:
+        if actual_cap != expected_cap:
+            raise GpuTargetError(
+                f"compute capability mismatch for {model}: service reports "
+                f"{actual_cap}, expected {expected_cap}"
+            )
+    else:
+        target_cap = expected_compute_cap(sm)
+        if target_cap and actual_cap != target_cap:
+            raise GpuTargetError(
+                f"compute capability mismatch for {model}: service reports "
+                f"{actual_cap}, GPU_SM={sm} implies {target_cap}"
+            )
+
+    return GpuTarget(
+        model=model, form_factor=form, sm=sm, warning=warning
+    )

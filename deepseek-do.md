@@ -1163,3 +1163,47 @@ flags、arch、120 s 超时与错误裁剪（`clip_error_output`）。
   undefined 诊断数 1→0；`-fdevice-syntax-only` 探测返回 `Unknown option`，
   自动走 `-ptx`。
 - 全量单测：**314 tests OK**。
+
+## 11. 启动预检不再用 nvcc arch 列表校验 SM（2026-12-07）
+
+### 11.1 问题
+
+`scripts/check_shared_services.py` 原来把 `sm_90a` 拼成 `compute_90a`，
+到编译服务 `/info` 返回的 `nvcc --list-gpu-arch` 列表里查找。该命令只列
+基础架构（`compute_90`），从不列 `a` 变体，于是 H100/H800/B200 等
+`sm_90a`/`sm_100a`/`sm_103a` 目标在预检阶段就被误拦，a 变体架构全部
+无法启动。
+
+### 11.2 修改
+
+- 删除 arch 列表校验及 “compile service nvcc does not list ...” 失败分支，
+  以及 “supports {needed_arch}” 输出；型号→SM 一律以
+  `src/agents/gpu_models.py` 的 `GPU_CAPABILITIES` 为准，不向 nvcc 求证。
+- 保留三项校验，并抽成纯函数 `resolve_gpu_target(product_name, actual_cap,
+  explicit_model)`（`GpuTargetError` 报错，`GpuTarget.warning` 返回提示）：
+  1. 型号必须能匹配 `GPU_CAPABILITIES`；匹配不上（自动识别失败或显式型号
+     未知）必须显式指定 `GPU_MODEL` 并报错；
+  2. form factor 必须在表内受支持；
+  3. 实机 `compute_cap` 与表内声明一致；b300 表内为 None，用 SM 目标推断
+     算力比对，推断不出则跳过，避免误报。
+- 显式 `GPU_MODEL` 与实机识别不符时仍打 stderr NOTE，并使用显式值。
+- `/info` 仍返回 nvcc 版本与 archs 供展示；预检单独尝试读取，失败只打
+  NOTE，不影响预检（不再依赖）。
+- “Resolved target” 日志保留；stdout 仍是 `GPU_MODEL` / `GPU_FORM_FACTOR` /
+  `GPU_SM` 三行。
+
+### 11.3 残留风险
+
+不再预检 nvcc 是否真能编 `sm_90a`/`sm_100a`/`sm_103a`。如果编译服务上的
+nvcc 过旧、不认识该目标，会在第一次真实编译时以 nvcc 的直接错误暴露
+（例如 `nvcc fatal: Unsupported gpu architecture 'compute_90a'`），那个
+错误信息比预检的 arch 推断更直接，且不会误伤 a 变体。
+
+### 11.4 测试
+
+- `tests/test_check_shared_services.py`：H800 + compute 9.0 → sm_90a；
+  `/info` 的 archs 故意不含 compute_90a 仍通过（证明不再查 archs）；
+  A100 实机 + 显式 H100 → 算力不符报错；未知型号/未知显式型号报错；
+  b300（无声明算力）按 sm 推断通过、推断不出时跳过；显式型号与实机不符
+  → 警告但仍用显式值；form factor 不受支持报错；`/info` 不可用不阻塞。
+- 全量单测：**325 tests OK**。

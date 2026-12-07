@@ -4,7 +4,10 @@
 The runner script only needs to provide an optional GPU_MODEL override (for
 disguised names such as an H100 reporting itself as H800).  The preflight reads
 ``/gpu/info``, derives the form factor where possible, and maps the model to the
-hardcoded compile target.
+hardcoded compile target from ``GPU_CAPABILITIES``.  It deliberately does not
+consult the compile service's nvcc arch list, which only contains base
+architectures (compute_90) and never the a-variants (compute_90a) used by
+Hopper/Blackwell targets.
 
 stdout is a small set of ``KEY=value`` assignments for the runner script to
 ``eval``; human-readable diagnostics go to stderr.  The script exits non-zero on
@@ -23,9 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.agents.gpu_models import (  # noqa: E402
-    GPU_CAPABILITIES,
-    detect_model_form_factor,
-    expected_compute_cap,
+    GpuTargetError,
+    resolve_gpu_target,
 )
 
 
@@ -62,7 +64,6 @@ def main() -> int:
     try:
         compile_health = _get_json(f"{compile_url}/health", args.timeout)
         gpu_health = _get_json(f"{gpu_url}/health", args.timeout)
-        compile_info = _get_json(f"{compile_url}/info", args.timeout)
         gpu_info = _get_json(f"{gpu_url}/gpu/info", args.timeout)
     except Exception as exc:
         return _fail(
@@ -75,85 +76,42 @@ def main() -> int:
     if gpu_health.get("service") != "gpu-server":
         return _fail(f"unexpected GPU /health: {gpu_health}")
 
+    # /info is display-only.  The preflight must not validate the nvcc arch
+    # list: nvcc only lists base architectures (compute_90), never the a
+    # variants (compute_90a) that Hopper/Blackwell targets use.
+    try:
+        compile_info = _get_json(f"{compile_url}/info", args.timeout)
+    except Exception as exc:
+        print(f"NOTE: compile /info unavailable: {exc}", file=sys.stderr)
+        compile_info = {}
+
     product_name = str(gpu_info.get("product_name") or "").strip()
     actual_cap = str(gpu_info.get("compute_cap") or "").strip()
     if not product_name or not actual_cap:
         return _fail(f"GPU /gpu/info lacks product_name/compute_cap: {gpu_info}")
 
-    detected_model, detected_form = detect_model_form_factor(product_name)
-    explicit_model = (args.gpu_model or "").strip().lower()
-
-    if explicit_model:
-        if explicit_model not in GPU_CAPABILITIES:
-            return _fail(
-                f"unknown GPU_MODEL={explicit_model!r}; known: "
-                + ", ".join(sorted(GPU_CAPABILITIES))
-            )
-        model = explicit_model
-        if detected_model and detected_model != model:
-            print(
-                f"NOTE: service reports {product_name!r} -> {detected_model}; "
-                f"using explicit GPU_MODEL={model}",
-                file=sys.stderr,
-            )
-    else:
-        if not detected_model:
-            return _fail(
-                f"cannot match a known GPU model from {product_name!r}; "
-                "set GPU_MODEL explicitly"
-            )
-        model = detected_model
-
-    spec = GPU_CAPABILITIES[model]
-    form = detected_form
-    if not form:
-        form = spec["form_factors"][0] if len(spec["form_factors"]) == 1 else "sxm"
-    if form not in spec["form_factors"]:
-        return _fail(
-            f"{product_name!r} resolves to form factor {form!r}, which is not "
-            f"supported for {model}; supported: {', '.join(spec['form_factors'])}"
+    try:
+        target = resolve_gpu_target(
+            product_name, actual_cap, explicit_model=args.gpu_model
         )
-
-    sm = spec["target"]
-    if not sm:
-        return _fail(f"{model} has no hardcoded compile target")
-
-    expected_cap = spec["compute_cap"]
-    if expected_cap:
-        if actual_cap != expected_cap:
-            return _fail(
-                f"compute capability mismatch for {model}: service reports "
-                f"{actual_cap}, expected {expected_cap}"
-            )
-    else:
-        target_cap = expected_compute_cap(sm)
-        if target_cap and actual_cap != target_cap:
-            return _fail(
-                f"compute capability mismatch for {model}: service reports "
-                f"{actual_cap}, GPU_SM={sm} implies {target_cap}"
-            )
-
-    archs = set(compile_info.get("archs") or [])
-    needed_arch = "compute_" + sm[len("sm_"):]
-    if needed_arch not in archs:
-        return _fail(
-            f"compile service nvcc does not list {needed_arch}; "
-            f"available: {', '.join(sorted(archs)) or '(none)'}"
-        )
+    except GpuTargetError as exc:
+        return _fail(str(exc))
+    if target.warning:
+        print(target.warning, file=sys.stderr)
 
     print(f"GPU service: {product_name} (compute {actual_cap})", file=sys.stderr)
     print(
-        f"Resolved target: GPU_MODEL={model} GPU_FORM_FACTOR={form} GPU_SM={sm}",
+        f"Resolved target: GPU_MODEL={target.model} "
+        f"GPU_FORM_FACTOR={target.form_factor} GPU_SM={target.sm}",
         file=sys.stderr,
     )
     print(
-        f"Compile service: {compile_info.get('nvcc_version', 'unknown')}; "
-        f"supports {needed_arch}",
+        f"Compile service: {compile_info.get('nvcc_version', 'unknown')}",
         file=sys.stderr,
     )
-    print(f"GPU_MODEL={model}")
-    print(f"GPU_FORM_FACTOR={form}")
-    print(f"GPU_SM={sm}")
+    print(f"GPU_MODEL={target.model}")
+    print(f"GPU_FORM_FACTOR={target.form_factor}")
+    print(f"GPU_SM={target.sm}")
     return 0
 
 
