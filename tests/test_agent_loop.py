@@ -11,7 +11,7 @@ from src.agents.agent import (
     KernelAgent,
     _StepLLMClock,
 )
-from src.agents.errors import FeedbackError
+from src.agents.errors import FeedbackError, NetworkError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
@@ -726,6 +726,38 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # consume this version's slot for the strategy.
         self.assertEqual(self.agent.technique_attempts, {})
         self.assertEqual(self.agent.tried_on_version, set())
+
+    async def test_network_error_is_not_a_technique_failure(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        network = NetworkError("lint service unreachable after 3 attempts")
+        network.kb_stop = "network-error"
+        network.kb_attempts = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [])
+        with patches[0], patches[1], patches[2], patches[3], patch(
+            "src.agents.selection.repair_until_valid",
+            new=AsyncMock(side_effect=network),
+        ), patches[5]:
+            await self.agent.run()
+
+        self.assertEqual(self.agent.technique_fails, {})
+        self.assertEqual(self.agent.tried_on_version, set())
+        self.assertIn(
+            "lint/compile service was unreachable", self.agent.lessons[-1]
+        )
+        row = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ][-1]
+        self.assertIn("service was unreachable", row["message"])
+        self.assertNotIn("LINT", row["message"])
 
     async def test_diagnosis_fallback_is_marked_on_the_step_row(self):
         await self._initialize()

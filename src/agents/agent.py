@@ -11,6 +11,7 @@ from pathlib import Path
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
+from .errors import NetworkError
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -710,6 +711,36 @@ class KernelAgent:
                         message=f"step {self.step_count}: {stop_text}",
                     )
                     continue
+                if isinstance(exc, NetworkError):
+                    # A service outage is not a direction failure: reset the
+                    # consecutive-failure counter and end just this step.
+                    self.direction_failures = 0
+                    error_type = classify_error(exc)
+                    artifacts.log_error(
+                        self.folder,
+                        step=self.step_count,
+                        attempt=None,
+                        stage="direction_network",
+                        error_kind="network",
+                        error_type=error_type,
+                        raw_error=str(exc),
+                        report=report,
+                        code=current_code,
+                    )
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: {error_type}; "
+                        "continuing without a direction fault."
+                    )
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=None,
+                        technique=None,
+                        success=False,
+                        e2e_ms=None,
+                        message=f"step {self.step_count}: {error_type}",
+                    )
+                    continue
                 self.direction_failures += 1
                 artifacts.log_error(
                     self.folder,
@@ -863,6 +894,10 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                     )
+                if isinstance(exc, NetworkError):
+                    # The candidate was generated but never judged; keep the
+                    # strategy available on this code version.
+                    self.tried_on_version.discard(choice.name)
                 if step_phase != "generate" and not selection.stopped_on_llm_fault(
                     exc
                 ):

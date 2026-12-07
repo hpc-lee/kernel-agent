@@ -8,6 +8,7 @@ from src.agents.errors import (
     ExecutionError,
     FailureKind,
     LintError,
+    NetworkError,
     NumericsError,
     ProtocolError,
     StabilityError,
@@ -55,6 +56,14 @@ class FailureClassificationTests(unittest.TestCase):
             classify_failure("cuda error: illegal memory access"),
             FailureKind.RUNTIME,
         )
+
+    def test_network_error_is_its_own_kind(self):
+        error = NetworkError("connection refused")
+        self.assertEqual(classify_failure(error), FailureKind.NETWORK)
+        text = classify_error(error)
+        self.assertIn("NETWORK", text)
+        self.assertNotIn("LINT", text)
+        self.assertNotIn("COMPILATION", text)
 
     def test_classify_error_text(self):
         self.assertIn("NUMERICS", classify_error(NumericsError("x")))
@@ -364,6 +373,16 @@ class EvaluatorValidationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ExecutionError):
                 await self.evaluator.compile_and_validate(Path("current.cu"))
         self.assertFalse(Path(binary_name).exists())
+
+    async def test_network_error_is_not_wrapped_as_a_compile_error(self):
+        with patch(
+            "src.agents.execution.compile_cu",
+            new=AsyncMock(
+                side_effect=NetworkError("/compile service unreachable")
+            ),
+        ):
+            with self.assertRaises(NetworkError):
+                await self.evaluator.compile_and_validate(Path("current.cu"))
 
     async def test_numerics_failure_removes_the_binary(self):
         binary_name = self._binary()

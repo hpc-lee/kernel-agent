@@ -9,7 +9,7 @@ from typing import Optional
 
 from . import artifacts
 from .adapters import compile_cu, lint_cu
-from .errors import ContractError, FeedbackError, NcuError
+from .errors import ContractError, FeedbackError, NcuError, NetworkError
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -328,6 +328,7 @@ _REPAIR_STOP_TEXT = {
     "empty-response": "the repair reply was empty",
     "step-budget": "the step's LLM time budget was exhausted",
     "parse-error": "the repair reply contained no code block",
+    "network-error": "the lint/compile service was unreachable",
 }
 
 
@@ -343,16 +344,18 @@ def tag_repair_stop(exc: BaseException, attempts: int, reason: str) -> None:
 
 
 def stopped_on_llm_fault(exc: BaseException) -> bool:
-    """True when the repair loop ended because the LLM reply was unusable.
+    """True when the repair loop ended because the LLM or service failed.
 
     The candidate then never got its repairs, so the stop says nothing about
-    whether the technique can be made to work.
+    whether the technique can be made to work. ``network-error`` belongs here:
+    the lint/compile service was unreachable, so the code was never judged.
     """
     return getattr(exc, "kb_stop", "") in (
         "llm-error",
         "parse-error",
         "empty-response",
         "step-budget",
+        "network-error",
     )
 
 
@@ -1259,6 +1262,18 @@ async def repair_until_valid(
                 retry=attempt - 1,
                 retry_max=max(0, max_attempts - 1),
             )
+            if isinstance(exc, NetworkError) or getattr(
+                exc, "kb_stop", ""
+            ) == "network-error":
+                # The service was never reached: no code was judged, so this
+                # must not consume a repair attempt or ask the model to fix a
+                # syntax error that was never reported.
+                logger.warning(
+                    f"Step {step}: lint/compile service unreachable; "
+                    "abandoning this step without a repair request."
+                )
+                tag_repair_stop(exc, attempt, "network-error")
+                raise
             if attempt >= max_attempts:
                 tag_repair_stop(exc, attempt, "budget")
                 raise

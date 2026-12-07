@@ -18,7 +18,7 @@ from loguru import logger
 
 from ..config import config
 from ..resources import TCPClient
-from .errors import CompileError, ExecutionError, LintError
+from .errors import CompileError, ExecutionError, LintError, NetworkError
 
 __all__ = [
     "Compiler",
@@ -102,6 +102,23 @@ def _source_form(
     return data
 
 
+async def _post_once(
+    url: str,
+    data: aiohttp.FormData,
+    timeout: float,
+    endpoint: str,
+    error_cls,
+) -> bytes:
+    async with TCPClient.get_session().post(
+        url, data=data, timeout=timeout
+    ) as response:
+        body = await response.read()
+        if response.status != 200:
+            # nvcc/service rejected the source: a real code failure.
+            raise error_cls(_error_message(body.decode("utf-8", "replace")))
+        return body
+
+
 async def _post_sources(
     endpoint: str,
     main_filepath: Path,
@@ -113,27 +130,43 @@ async def _post_sources(
     inject_stress: bool = True,
 ) -> bytes:
     url = f"{config.COMPILE_SERVER_URL}{endpoint}"
-    data = _source_form(
-        main_filepath,
-        cuda_filepath,
-        sm_version,
-        job_name,
-        inject_stress=inject_stress,
-    )
     logger.info(f"POST {url} (job_name={job_name})")
 
-    try:
-        async with TCPClient.get_session().post(
-            url, data=data, timeout=timeout
-        ) as response:
-            body = await response.read()
-            if response.status != 200:
-                raise error_cls(_error_message(body.decode("utf-8", "replace")))
-            return body
-    except aiohttp.ClientError as e:
-        raise error_cls(f"Error connecting to {endpoint}: {e}")
-    except asyncio.TimeoutError as e:
-        raise error_cls(f"Timeout: {endpoint} after {timeout} seconds")
+    attempts = config.NETWORK_RETRY_ATTEMPTS
+    delay = config.NETWORK_RETRY_BASE_DELAY_S
+    for attempt in range(1, attempts + 1):
+        # Rebuild the form each attempt: a failed connection must not leave a
+        # half-consumed payload behind for the retry.
+        data = _source_form(
+            main_filepath,
+            cuda_filepath,
+            sm_version,
+            job_name,
+            inject_stress=inject_stress,
+        )
+        try:
+            return await _post_once(url, data, timeout, endpoint, error_cls)
+        except aiohttp.ClientError as exc:
+            # Connection failure / server disconnect: the candidate was never
+            # judged, so this must not become a LintError or CompileError.
+            if attempt >= attempts:
+                raise NetworkError(
+                    f"{endpoint} service unreachable after {attempts} attempts "
+                    f"({type(exc).__name__}: {exc}); the candidate was not judged"
+                ) from exc
+            logger.warning(
+                f"{endpoint} connection failed (attempt {attempt}/{attempts}): "
+                f"{type(exc).__name__}: {exc}; retrying in {delay:g}s"
+            )
+            await asyncio.sleep(delay)
+            delay *= 2
+        except asyncio.TimeoutError as exc:
+            # Do not retry a timed-out request: the server may still be
+            # compiling it, and a retry could duplicate a long compile.
+            raise NetworkError(
+                f"{endpoint} request timed out after {timeout:g}s; "
+                "the candidate was not judged"
+            ) from exc
 
 
 async def compile_cu(

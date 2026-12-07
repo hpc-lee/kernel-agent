@@ -21,6 +21,7 @@ from .errors import (
     FailureKind,
     FeedbackError,
     LintError,
+    NetworkError,
     NumericsError,
     ProtocolError,
     StabilityError,
@@ -392,6 +393,10 @@ _ERROR_TYPE_TEXT = {
         "same call - probabilistic fault: race condition, cluster/barrier "
         "misuse, or boundary-dependent illegal memory access. Fix the "
         "synchronization or access pattern; do not just retry the same code)"
+    ),
+    FailureKind.NETWORK: (
+        "NETWORK / SERVICE UNAVAILABLE (the lint or compile service could not "
+        "be reached; the candidate was NOT judged - this is not a code defect)"
     ),
 }
 
@@ -938,6 +943,10 @@ class KernelEvaluator:
                 timeout=600,
                 job_name=str(filepath),
             )
+        except NetworkError:
+            # Service unreachable: not a candidate defect, so it must reach
+            # the repair loop as a network failure, not as CompileError.
+            raise
         except FeedbackError:
             raise
         except Exception as e:

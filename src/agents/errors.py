@@ -19,6 +19,7 @@ __all__ = [
     "ProtocolError",
     "StabilityError",
     "ContractError",
+    "NetworkError",
     "NcuError",
     "classify_failure",
 ]
@@ -33,6 +34,9 @@ class FailureKind(str, Enum):
     PROTOCOL = "protocol"
     STABILITY = "stability"
     CONTRACT = "contract"
+    # The lint/compile service could not be reached. Not a property of the
+    # candidate code and never a reason to ask the model for a repair.
+    NETWORK = "network"
 
 
 class Failure(Exception):
@@ -84,6 +88,16 @@ class ContractError(FeedbackError):
     kind = FailureKind.CONTRACT
 
 
+class NetworkError(RuntimeError):
+    """The lint/compile service was unreachable.
+
+    Deliberately not a ``FeedbackError``: the candidate was never judged, so
+    its text must not be fed back as a code defect.
+    """
+
+    kind = FailureKind.NETWORK
+
+
 class NcuError(RuntimeError):
     """NCU collection failed; callers must not degrade to code-only diagnosis."""
 
@@ -94,6 +108,8 @@ _HANG_MARKERS = ("timeout", "timed out", "time-out", "hang", "deadlock")
 def classify_failure(error: BaseException) -> FailureKind:
     """Map an exception to one of the failure kinds."""
     msg = str(error).lower()
+    if isinstance(error, NetworkError):
+        return FailureKind.NETWORK
     if isinstance(error, ExecutionError) and any(m in msg for m in _HANG_MARKERS):
         return FailureKind.HANG
     if isinstance(error, Failure):

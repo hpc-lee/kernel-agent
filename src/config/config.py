@@ -66,6 +66,15 @@ class SystemConfig:
     COMMIT_CONFIRM_RUNS = max(
         0, int(os.getenv("COMMIT_CONFIRM_RUNS", "3"))
     )
+    # Connection failures to the shared lint/compile service are retried in
+    # place. These retries are not repairs: they do not consume the repair
+    # budget, call the LLM, or count against the technique.
+    NETWORK_RETRY_ATTEMPTS = max(
+        1, int(os.getenv("NETWORK_RETRY_ATTEMPTS", "3"))
+    )
+    NETWORK_RETRY_BASE_DELAY_S = max(
+        0.0, float(os.getenv("NETWORK_RETRY_BASE_DELAY_S", "1.0"))
+    )
     # A medium-confidence early-stop verdict is deferred once per version by
     # this many steps, so the model sees the outcome of one more experiment
     # before ending the run. Zero disables the grace period.
