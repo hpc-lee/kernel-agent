@@ -292,7 +292,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(measured), 1)
         self.assertAlmostEqual(measured[0]["e2e_ms"], 0.99)
         self.assertIn("below the 1.05x gate", measured[0]["message"])
-        self.assertEqual(measured[0]["driver_sha"], self.agent.driver_sha)
+        # The per-row artifact is slim: the frozen-harness hashes live only
+        # in harness.json. Parsers must treat the removed keys as optional.
+        self.assertIsNone(measured[0].get("driver_sha"))
+        self.assertIsNone(measured[0].get("ncu_driver_sha"))
 
     async def test_commit_confirmation_accepts_a_real_gain(self):
         await self._initialize()
@@ -342,7 +345,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(version_row["version"], 1)
         self.assertAlmostEqual(version_row["e2e_ms"], 0.8)
         self.assertEqual(version_row["gate"], self.agent.commit_gate)
-        self.assertEqual(version_row["driver_sha"], self.agent.driver_sha)
+        self.assertIsNone(version_row.get("driver_sha"))
+        self.assertIsNone(version_row.get("ncu_driver_sha"))
         self.assertIn("confirmed over 3 paired runs", version_row["message"])
 
     async def test_early_stop_decision_is_written_to_the_log(self):

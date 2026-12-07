@@ -222,12 +222,12 @@ class KernelAgent:
             )
 
     def _evidence(self) -> dict:
-        """Fields every measured artifact row carries (C9)."""
-        return {
-            "gate": self.commit_gate,
-            "driver_sha": self.driver_sha,
-            "ncu_driver_sha": self.ncu_driver_sha,
-        }
+        """Run-level evidence every measured artifact row carries (C9).
+
+        The harness hashes are deliberately not here: they are recorded once
+        in harness.json and would otherwise be repeated on every version row.
+        """
+        return {"gate": self.commit_gate}
 
     async def _confirm_speedup(
         self,

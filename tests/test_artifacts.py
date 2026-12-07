@@ -52,6 +52,59 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["bottleneck"], "b")
         self.assertFalse(entry["success"])
 
+    def test_measured_rows_drop_hashes_and_flatten_shapes(self):
+        shapes = {
+            "N=2048": {
+                "key": "N=2048",
+                "e2e_ms": 0.7965924,
+                "params": {"N": 2048},
+                "bytes": 8192,
+                "ncu_argv": ["-k", "kernel"],
+            },
+            "N=4096": {
+                "key": "N=4096",
+                "e2e_ms": 1.25,
+                "params": {"N": 4096},
+                "bytes": 16384,
+                "ncu_argv": ["-k", "kernel"],
+            },
+        }
+        artifacts.log_step(
+            self.folder,
+            step=1,
+            bottleneck="b",
+            technique="t",
+            success=True,
+            e2e_ms=1.2,
+            message="committed",
+            gate=1.05,
+            shapes=shapes,
+        )
+        artifacts.log_version(
+            self.folder,
+            step=1,
+            version=1,
+            bottleneck="b",
+            technique="t",
+            e2e_ms=1.2,
+            message="committed",
+            gate=1.05,
+            shapes=shapes,
+        )
+        flat = {"N=2048": 0.796592, "N=4096": 1.25}
+        for name in ("optimization_log.jsonl", "versions.jsonl"):
+            entry = json.loads(
+                (self.folder / name).read_text(encoding="utf-8")
+            )
+            self.assertNotIn("driver_sha", entry)
+            self.assertNotIn("ncu_driver_sha", entry)
+            self.assertNotIn("noise_p95", entry)
+            self.assertEqual(entry["shapes"], flat)
+            # Readers must treat the removed keys as optional, so old and
+            # new rows can be parsed by the same code.
+            self.assertIsNone(entry.get("driver_sha"))
+            self.assertIsNone(entry.get("ncu_driver_sha"))
+
     def test_log_check(self):
         artifacts.log_check(
             self.folder,

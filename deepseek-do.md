@@ -821,12 +821,12 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 | C1 | 部分接受 | `COMMIT_CONFIRM_RUNS=3`：达到门槛后 incumbent/candidate 交替各 3 次，取中位数再判；`versions.jsonl` 记录确认后的 e2e 与 `confirmed over 3 paired runs`。**不**按算子族改静态门槛；不要求同卡（用户裁定卡号非变量），用交替顺序抵消漂移 |
 | C2 | 不做（已删除） | 用户 2026-12-07 裁定门槛固定 1.05x、与卡无关；标定模块/脚本/JSON 及 agent 接线全部删除，`commit_gate` 恒取 config |
 | C3 | 未执行 | 按用户要求不动 `kernel-cuda-init`；level1 缺口保留在 5.9 |
-| C4 | 接受 | `harness/` 冻结副本、sha256 写入 `harness.json`/`versions.jsonl`、源变更警告一次；种子和已提交候选的二进制保留给确认复测，运行结束清理 |
+| C4 | 接受 | `harness/` 冻结副本、sha256 只写入 run 级 `harness.json`（不再逐版本重复）、源变更警告一次；种子和已提交候选的二进制保留给确认复测，运行结束清理 |
 | C5 | 部分接受 | `technique_attempts` 移到生成成功后；保留 name-global 黑名单并在代码中写明理由 |
 | C6 | 部分接受 | 早停决策落 `optimization_log`；medium-confidence STOP 每版本延迟一次（默认 2 步）；adaptive drought 与“最近 k 步无 >1.0x”未做 |
 | C7 | 部分接受 | 合并 CODE CONTRACT/LIBRARY BAN 重复禁令并更新 golden；NCU 按需与分阶段 reasoning effort 未做 |
 | C8 | 接受（有保留） | compile 显式 `inject_stress`；gpu args JSON 数组 + `create_subprocess_exec`；runner 保留 `--concurrency >= 1` 与 Semaphore，不限制并发数与卡数的关系。prefix_command 路径保留 shell |
-| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`driver_sha`、`ncu_driver_sha`、`base_kernel_ms`、`shapes`；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
+| C9 | 部分接受 | `optimization_log`/`versions.jsonl` 增加 `gate`、`base_kernel_ms`、扁平 `shapes`（shape→e2e_ms）；`driver_sha`/`ncu_driver_sha` 只在 `harness.json` 记录一次，不再逐版本重复；候选自身的 kernel-only 不额外跑 NCU；仓库无汇总脚本，去重无落点 |
 | C10 | 部分接受 | 加载期 Target architecture 校验、cheat id 校验、审计计数一致性；不逐篇加时间戳 |
 
 ### 6.12 本轮否决/降级汇总（含证据）
@@ -992,3 +992,66 @@ incumbent/candidate 交替复测，再按中位数决定。没有采用“按算
 一行独立改动，不能替代本轮的状态码分流——5xx/429/超时/服务重启仍然需要
 `NetworkError` 与重试。建议在状态码分流稳定后单独落地；若将来请求频率大幅提高或
 接入代理/LB，再重新评估 keepalive 的收益。
+
+---
+
+## 8. Artifact 精简：逐版本行不再重复 run 级证据（2026-12-07）
+
+### 8.1 问题
+
+C9 把 `driver_sha`、`ncu_driver_sha`、`shapes` 塞进每个 measured row，导致
+`versions.jsonl` 与 `optimization_log.jsonl` 每行都带两个 64 位 sha 和 driver 的
+完整 BENCH_LINE payload（`params`/`bytes`/`ncu_argv`）。这些信息在
+`harness.json` 已按 run 记录一次，逐版本复制既冗余又难读。
+`noise_p95` 在删除 per-GPU 标定时已从代码中移除（当前 `grep` 为空）；旧 artifact
+中的该字段由解析方按缺省忽略。
+
+### 8.2 修改
+
+- `artifacts.log_step` / `log_version` / `commit_version` 删除
+  `driver_sha`、`ncu_driver_sha` 参数与字段；解析方一律按可选字段处理
+  （`row.get("driver_sha")`），新旧文件都能读。
+- `agent._evidence()` 只返回 `{"gate": self.commit_gate}`。`driver_sha` /
+  `ncu_driver_sha` 属性仍保留，用于 `harness.json` 与运行中源文件变更检测。
+- `artifacts.flat_shapes()` 把内部 `{key: payload}` 压成 `{key: e2e_ms}`
+  （保留 6 位小数），丢弃 `params`/`bytes`/`ncu_argv`。内部
+  `parse_bench_lines()` 与 `e2e_geomean()` 不变，内部 payload 仍完整。
+- run 日志：代码中没有逐版本打印 sha 或 shapes 的路径；唯一相关的一行是初始化时的
+  `Initial e2e (geomean over shapes): … ms` 摘要，保留。`harness.json` 继续记录
+  `driver_sha256` / `ncu_driver_sha256` 一次。
+
+### 8.3 样例对比
+
+`versions.jsonl`，改动前：
+
+```json
+{"time": "2026-12-07 10:00:00", "step": 3, "version": 2, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "verified": true, "gate": 1.05, "driver_sha": "3f9c…（64 hex）", "ncu_driver_sha": "a71e…（64 hex）", "shapes": {"N=2048": {"key": "N=2048", "e2e_ms": 0.796592, "params": {"N": 2048}, "bytes": 8192, "ncu_argv": ["-k", "kernel"]}}, "message": "passed, speedup 1.05x"}
+```
+
+改动后：
+
+```json
+{"time": "2026-12-07 10:00:00", "step": 3, "version": 2, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "verified": true, "gate": 1.05, "shapes": {"N=2048": 0.796592}, "message": "passed, speedup 1.05x"}
+```
+
+`optimization_log.jsonl`，改动前：
+
+```json
+{"time": "2026-12-07 10:00:00", "step": 3, "retry": 0, "retry_max": 10, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "verified": true, "gate": 1.05, "driver_sha": "3f9c…（64 hex）", "ncu_driver_sha": "a71e…（64 hex）", "base_kernel_ms": 0.9123, "shapes": {"N=2048": {"key": "N=2048", "e2e_ms": 0.796592, "params": {"N": 2048}, "bytes": 8192, "ncu_argv": ["-k", "kernel"]}}, "message": "step 3: passed, committed V2, speedup 1.05x"}
+```
+
+改动后：
+
+```json
+{"time": "2026-12-07 10:00:00", "step": 3, "retry": 0, "retry_max": 10, "bottleneck": "wave_quantization", "technique": "wave_quantization_fix", "success": true, "e2e_ms": 1.21344, "verified": true, "gate": 1.05, "base_kernel_ms": 0.9123, "shapes": {"N=2048": 0.796592}, "message": "step 3: passed, committed V2, speedup 1.05x"}
+```
+
+### 8.4 测试
+
+- `tests/test_artifacts.py` 新增 measured 行测试：两种 writer 都不含
+  `driver_sha`/`ncu_driver_sha`/`noise_p95`，嵌套 shapes 压成
+  `{"N=2048": 0.796592, "N=4096": 1.25}`；并断言 `entry.get(...) is None`
+  验证解析方的缺省处理。
+- `tests/test_agent_loop.py` 的 measured row / version row 断言改为“字段不存在”，
+  `harness.json` 的 sha256 断言保留。
+- 全量单测：**291 tests OK**。
