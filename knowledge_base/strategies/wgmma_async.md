@@ -61,16 +61,73 @@ Core) modes are supported, with precisions covering FP16, BF16, TF32, FP8 (e4m3/
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// wgmma.mma_async inline-PTX example (sm_90a+, FP16, m64n128k16)
+// one warpgroup (4 warps) completes a 64x128 D += A * B
+// Note: conceptual example; a real implementation must fill registers per the
+// fragment layouts in the PTX ISA
+__device__ void wgmma_example(
+    const half* __restrict__ smem_A,   // A in shared memory: 64x16
+    const half* __restrict__ smem_B,   // B in shared memory: 16x128
+    float* accumulator_regs            // D accumulator in registers
+) {
+    int warp_rank = (threadIdx.x + threadIdx.y * blockDim.x) / 32;
+    int warp_in_group = warp_rank % 4;   // 0, 1, 2, 3
+    int lane = threadIdx.x % 32;
 
-- `include/cute/arch/mma_sm90_gmma.hpp` — the first `wgmma.mma_async` instruction is at line 158; the file holds the full shape and dtype matrix.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/mma_sm90_gmma.hpp#L158
-- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` — the warp-specialized `GemmUniversal` specialization that drives the instruction (line 65).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp#L65
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — the end-to-end warp-specialized mainloop.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
+    // === Issue the wgmma.mma_async instruction ===
+    // Instruction format (simplified):
+    //   wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 d, a-desc, b-desc,
+    //     scale-d, imm-scale-a, imm-scale-b, imm-trans-a, imm-trans-b;
+    //
+    //   a-desc / b-desc are shared memory descriptors (address + stride + layout)
+    //   d is the accumulator fragment in registers
+    //   imm-trans-a / imm-trans-b encode whether A/B are transposed
 
-This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+    // A's shared memory descriptor (sketch)
+    uint64_t a_desc = reinterpret_cast<uint64_t>(smem_A);
+    // B's shared memory descriptor (sketch)
+    uint64_t b_desc = reinterpret_cast<uint64_t>(smem_B);
+
+    // Issue wgmma.mma_async (asynchronous; returns immediately)
+    // A real instruction needs the correct descriptor format and register layout
+    asm volatile(
+        "wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 "
+        "%%d0, %%d2, %%d4, %%d6, 1.0, 1.0, 0, 0;"
+        // d (accumulator), a-desc, b-desc, scale-d, imm-scale-a,
+        // imm-scale-b, imm-trans-a, imm-trans-b
+        : /* outputs */
+        : /* inputs: d registers, a/b descriptors */
+        : "memory"
+    );
+
+    // === Commit the group ===
+    asm volatile("wgmma.commit_group.sync.aligned;");
+
+    // === While waiting, do other work (e.g., load the next tile) ===
+    // ... load next tile ...
+
+    // === Wait for the group to complete ===
+    // wait_group 0 = wait for all committed groups
+    asm volatile("wgmma.wait_group.sync.aligned 0;");
+}
+
+// multi-stage in-flight wgmma pipeline sketch
+__device__ void wgmma_pipeline() {
+    // Issue group 1
+    //   wgmma.mma_async ... (tile k=0)
+    //   wgmma.commit_group (group 0)
+    // Issue group 2
+    //   wgmma.mma_async ... (tile k=1)
+    //   wgmma.commit_group (group 1)
+    // Issue group 3
+    //   wgmma.mma_async ... (tile k=2)
+    //   wgmma.commit_group (group 2)
+    // Wait for group 0 to finish (i.e., everything except the most recent 2 groups)
+    //   wgmma.wait_group 2;
+    // group 0's accumulator / buffers can now be reused
+}
+```
 
 ## Caveats
 

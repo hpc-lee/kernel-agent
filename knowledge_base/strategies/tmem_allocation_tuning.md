@@ -31,7 +31,7 @@ performance tcgen05 can deliver.
 
 ## Applicable Scenarios
 
-- tcgen05 GEMM / convolution kernels on Blackwell (B100/B200, sm_100a)
+- tcgen05 GEMM / convolution kernels on Blackwell (B100/B200/B300, sm_100a / sm_101a / sm_103a)
 - The MMA output tile is limited by TMEM capacity and cannot use larger shapes
 - Want to double-buffer the accumulator in TMEM to support an asynchronous MMA pipeline
 - Multiple MMA kernels compete for TMEM on the same SM (TMEM is CTA-level, but concurrent active
@@ -80,16 +80,99 @@ performance tcgen05 can deliver.
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// Conceptual TMEM allocation and management example (sm_100a+)
+// In practice, compute the exact column counts from the specific tcgen05.mma shape
 
-- `include/cute/arch/tmem_allocator_sm100.hpp` — `Allocator1Sm` (line 58), `allocate` (line 76), and `Allocator2Sm` (line 145) show the TMEM allocation granularity and the single-warp constraint.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/tmem_allocator_sm100.hpp#L58
-- `include/cute/arch/mma_sm100_umma.hpp` — `SM100_MMA_F16BF16_SS` (line 86) consumes the allocated TMEM.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/mma_sm100_umma.hpp#L86
-- `examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu` — the end-to-end allocation and MMA sequence.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/70_blackwell_gemm/70_blackwell_fp16_gemm.cu
+// === TMEM allocation (executed by a single warp) ===
+// Syntax: tcgen05.alloc.cta_group::N.sync.aligned.shared::cta.b32 [dst_addr], nCols;
+//   - dst_addr: a shared memory address; on success the TMEM base address is written there
+//   - nCols: number of columns; must be a multiple of 32 and a power of 2
+//            (32, 64, 128, 256, 512)
+//   - The instruction blocks until the allocation succeeds
 
-This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The current deployment targets sm_86, which does not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+__device__ void tmem_allocation_example() {
+    __shared__ uint32_t tmem_d_addr;   // TMEM base address of the D accumulator
+    __shared__ uint32_t tmem_a_addr;   // TMEM base address of the A matrix
+    __shared__ uint32_t tmem_b_addr;   // TMEM base address of the B matrix
+
+    int warp_id = threadIdx.x / 32;
+
+    if (warp_id == 0) {   // warp 0 performs all allocations
+        // The [dst] operand is a 32-bit shared-space address; convert the
+        // generic smem pointer with __cvta_generic_to_shared first
+        uint32_t d_dst = __cvta_generic_to_shared(&tmem_d_addr);
+        uint32_t a_dst = __cvta_generic_to_shared(&tmem_a_addr);
+        uint32_t b_dst = __cvta_generic_to_shared(&tmem_b_addr);
+
+        // Allocate the largest block first (D accumulator)
+        // Assume D needs 256 columns (e.g., a 128-row x 256-column FP32 accumulator)
+        asm volatile(
+            "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
+            "[%0], 256;"
+            :: "r"(d_dst)
+            : "memory"
+        );
+
+        // Then allocate A (64 columns, double-buffered K=32 x 2)
+        asm volatile(
+            "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
+            "[%0], 64;"
+            :: "r"(a_dst)
+            : "memory"
+        );
+
+        // Then allocate B (64 columns, double-buffered)
+        asm volatile(
+            "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 "
+            "[%0], 64;"
+            :: "r"(b_dst)
+            : "memory"
+        );
+
+        // After the allocations, optionally relinquish the allocation permit
+        // so other CTAs can obtain resources faster
+        // asm volatile("tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;");
+    }
+
+    __syncthreads();
+
+    // Use tmem_d_addr / tmem_a_addr / tmem_b_addr for tcgen05.mma operations
+    // ... tcgen05.ld / tcgen05.mma / tcgen05.st ...
+
+    __syncthreads();
+
+    if (warp_id == 0) {
+        // Deallocate TMEM (in reverse order).
+        // tcgen05.dealloc takes the TMEM address VALUE (read from smem), not a pointer
+        uint32_t taddr_b = tmem_b_addr;
+        uint32_t taddr_a = tmem_a_addr;
+        uint32_t taddr_d = tmem_d_addr;
+
+        asm volatile(
+            "tcgen05.dealloc.cta_group::1.sync.aligned.b32 %0, 64;"
+            :: "r"(taddr_b)
+            : "memory"
+        );
+        asm volatile(
+            "tcgen05.dealloc.cta_group::1.sync.aligned.b32 %0, 64;"
+            :: "r"(taddr_a)
+            : "memory"
+        );
+        asm volatile(
+            "tcgen05.dealloc.cta_group::1.sync.aligned.b32 %0, 256;"
+            :: "r"(taddr_d)
+            : "memory"
+        );
+    }
+}
+
+// === Accumulator double buffering (concept) ===
+// Allocate two D TMEM regions and ping-pong between them
+//   stage 0: MMA writes D0 while results are read back from D1
+//   stage 1: MMA writes D1 while results are read back from D0
+// (the concrete implementation depends on the K-loop structure and pipeline depth)
+```
 
 ## Caveats
 

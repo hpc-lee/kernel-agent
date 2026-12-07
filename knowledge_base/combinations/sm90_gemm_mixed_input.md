@@ -16,14 +16,69 @@ This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF1
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// sm_90a mixed-input GEMM: A in fp8 (e4m3), B in bf16, CTA 128x128x64, Stages = 4
+//   Producer warp: TMA for A (narrow) and B (wide) under one barrier per stage
+//   Consumer warps: A -> registers + dequant, B via smem descriptor, wgmma
+__shared__ alignas(128) uint8_t sA[STAGES][BLK_M][BLK_K];   // fp8, swizzled
+__shared__ alignas(128) bf16 sB[STAGES][BLK_N][BLK_K];      // bf16, swizzled
 
-- `examples/55_hopper_mixed_dtype_gemm/55_hopper_mixed_dtype_gemm.cu` — the Hopper mixed-input GEMM, including on-the-fly conversion and scaling modes (kernel schedule at line 154).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/55_hopper_mixed_dtype_gemm/55_hopper_mixed_dtype_gemm.cu#L154
-- `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` — the collective that overlaps dequantization with the wgmma mainloop (line 81).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp#L81
+// two barrier sets; see sm90_gemm_tma_warpspecialized for the protocol proof
+mbarrier full_bar[STAGES];    // init count = 1 (single elected producer lane)
+mbarrier empty_bar[STAGES];   // init count = CONSUMER_THREADS
 
-This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+// ---------------- PRODUCER ----------------------------------------------------
+void producer_loop() {
+    for (int k = 0; k < K_TILES; ++k) {
+        int s = k % STAGES, r = k / STAGES;
+
+        if (r >= 1) {   // blocking acquire BEFORE expect_tx
+            unsigned par = (r - 1) & 1;
+            while (!mbarrier_try_wait(empty_bar[s], par)) { }
+        }
+        mbarrier_arrive_expect_tx(full_bar[s], 1, txA + txB);   // both loads under one barrier
+        tma_a.copy_async(sA[s], gA + k*BLK_K, full_bar[s]);     // [tma_async_copy]
+        tma_b.copy_async(sB[s], gB + k*BLK_K, full_bar[s]);     // separate descriptor/width
+    }
+}
+
+// ---------------- CONSUMER ----------------------------------------------------
+void consumer_loop() {
+    fp8  rA_raw[K_BLOCK_MAX][...];   // A staged in registers (RmemA path)
+    bf16 rA_mma[K_BLOCK_MAX][...];   // converted fragment [tensor_core_precision_tuning]
+    float acc[M][N];
+
+    for (int k = 0; k < K_TILES; ++k) {
+        int st = k % STAGES;
+        unsigned par = (k / STAGES) & 1;   // per-barrier parity
+        while (!mbarrier_try_wait(full_bar[st], par)) { }   // [mbarrier_pipeline_synchronization]
+
+        // PROLOGUE: rA_mma[0] is consumed at kb=0 but the in-loop dequantize
+        // only fills index (kb+1) — without this prologue the first wgmma reads an
+        // UNINITIALIZED register fragment.
+        ldmatrix(rA_raw[0], sA[st], 0);
+        ldmatrix(rA_raw[1], sA[st], 1);
+        dequantize(rA_raw[0] -> rA_mma[0]);
+
+        // prefetch A blocks into registers, dequantize the next block
+        for (int kb = 0; kb < K_BLOCK_MAX; ++kb) {
+            ldmatrix(rA_raw[(kb+2) % K_BLOCK_MAX], sA[st], (kb+2) % K_BLOCK_MAX);
+            dequantize(rA_raw[(kb+1) % K_BLOCK_MAX] -> rA_mma[(kb+1) % K_BLOCK_MAX]);
+
+            warpgroup_arrive();
+            wgmma_mma_async(acc, reg_frag(rA_mma[kb]), smem_desc(sB[st]), kb, scale);
+            warpgroup_commit_batch();
+        }
+        warpgroup_wait(min(K_BLOCK_MAX - 1, 7));   // [wgmma_async]
+
+        // Release the PREVIOUS tile's stage: the in-flight batches still read the
+        // CURRENT stage's sB descriptors.
+        if (k > 0) mbarrier_arrive(empty_bar[(k - 1) % STAGES]);
+    }
+    warpgroup_wait(0);
+    mbarrier_arrive(empty_bar[(K_TILES - 1) % STAGES]);
+}
+```
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_rs_warpspecialized_mixed_input.hpp` (CollectiveMma for `MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput<Stages, ClusterShape, KernelSchedule>`; per-operand TMA descriptors under one `PipelineTmaAsync<Stages>` barrier, smem->rmem A copy + `dequantize_A_kblock`, `K_BLOCK_MAX >= 4` assert, `warpgroup_wait<min(K_BLOCK_MAX-1,7)>`)

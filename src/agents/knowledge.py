@@ -112,9 +112,10 @@ _VENDOR_CODE_TOKENS = (
     "thrust",
     "cub::",
 )
-# Conceptual/comment-only examples: keep them in the document for humans, but
-# do not spend generation-prompt tokens on them.
-_HIDE_CODE_EXAMPLES = {"tcgen05_blackwell"}
+# Do-not-inject examples: tcgen05_blackwell's is a conceptual skeleton that
+# would invite copying a non-working skeleton; dynamic_parallelism's has no
+# low-level API signature. Keep both in the document for humans only.
+_HIDE_CODE_EXAMPLES = {"tcgen05_blackwell", "dynamic_parallelism"}
 
 
 class KnowledgeError(ValueError):

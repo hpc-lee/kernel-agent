@@ -16,14 +16,60 @@ This is the non-warp-specialized Hopper mainloop: a single warpgroup of 128 thre
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// sm_90a GEMM without warp specialization: 1 warpgroup (128 threads) is
+// producer AND consumer. 128x128x64 tile, Stages = 4, PipelineAsyncMmaStages = 3
+#define STAGES 4
+#define MMA_STAGES 2   // K_PIPE_MMAS must satisfy K_PIPE_MMAS < K_PIPE_MAX - 1
+// (3 < 3 FAILS this check, and the pipeline deadlocks) — 2 with
+// STAGES=4 is the max valid config. K_PIPE_TMAS = STAGES - MMA_STAGES = 2.
 
-- `include/cutlass/gemm/kernel/sm90_gemm_tma.hpp` — the Hopper TMA GEMM kernel without warp specialization (line 61).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma.hpp#L61
-- `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` — the single-warp-group TMA/wgmma mainloop (line 71).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp#L71
+__shared__ alignas(128) float sA[STAGES][BLK_M][BLK_K];
+__shared__ alignas(128) float sB[STAGES][BLK_N][BLK_K];
+mbarrier bar[STAGES];
 
-This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+// --- prologue: fill all STAGES buffers with TMA ----------------- [multi_stage_software_pipeline]
+if (warp_idx == 0 && lane_id == 0) {
+    for (int p = 0; p < min(STAGES, K_TILES); ++p) {
+        mbarrier_arrive_expect_tx(bar[p], 1, tma_bytes);
+        tma_a.copy_async(sA[p], gA + p*BLK_K, bar[p]);   // [tma_async_copy]
+        tma_b.copy_async(sB[p], gB + p*BLK_K, bar[p]);
+    }
+}
+__syncthreads();   // pipeline init visible to the warpgroup
+
+// --- main loop: every thread waits, then issues wgmma --------------------------
+float acc[M][N];   // register accumulator tile
+for (int k = 0; k < K_TILES; ++k) {
+    int st = k % STAGES;
+    mbarrier_wait(bar[st], phase(st));   // [mbarrier_pipeline_synchronization]
+
+    wgmma_desc dA = smem_desc(sA[st]), dB = smem_desc(sB[st]);
+    warpgroup_arrive();                  // start async batch
+    for (int kb = 0; kb < BLK_K/MMA_K; ++kb) {
+        wgmma_mma_async(acc, dA, dB, kb, (kb == 0) ? ZERO : ONE);
+    }
+    warpgroup_commit_batch();            // [wgmma_async]
+    warpgroup_wait(MMA_STAGES);          // batch k-MMA_STAGES is now drained:
+                                         // stage (k-MMA_STAGES)%STAGES free.
+                                         // This wait IS the release in the
+                                         // merged producer-consumer role, and it
+                                         // MUST precede the refill below (issuing
+                                         // TMA/arrive.expect_tx first would
+                                         // overwrite a stage whose wgmma batch is
+                                         // still reading it via descriptors).
+
+    if (k + MMA_STAGES < K_TILES) {      // keep the pipeline fed
+        if (warp_idx == 0 && lane_id == 0) {
+            int wp = (k + MMA_STAGES) % STAGES;   // == (k-(STAGES-MMA_STAGES))%STAGES, the freed stage
+            mbarrier_arrive_expect_tx(bar[wp], 1, tma_bytes);
+            tma_a.copy_async(sA[wp], gA + (k+MMA_STAGES)*BLK_K, bar[wp]);
+            tma_b.copy_async(sB[wp], gB + (k+MMA_STAGES)*BLK_K, bar[wp]);
+        }
+    }
+}
+warpgroup_wait(0);   // drain
+```
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss.hpp` (CollectiveMma for `MainloopSm90TmaGmma<Stages, ClusterShape, PipelineAsyncMmaStages>`; `ThreadCount = size(TiledMma)`, role `ProducerConsumer`, `K_PIPE_MAX/K_PIPE_MMAS/K_PIPE_TMAS`, prologue TMA count `min(K_PIPE_MAX, k_tile_count)`, `warpgroup_wait<K_PIPE_MMAS>`)

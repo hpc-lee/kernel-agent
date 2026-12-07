@@ -65,16 +65,97 @@ and shorter, which helps the compiler and the scheduler.
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// Warp-specialized GEMM skeleton (sm_90+, mbarrier + TMA sketch)
+// __mbarrier_t / __mbarrier_init / __mbarrier_arrive / __mbarrier_test_wait
+// come from <cuda_awbarrier_primitives.h> (the C-like primitives interface to
+// cuda::barrier, CUDA C++ Programming Guide §10.26.8)
+#include <cuda_awbarrier_primitives.h>
 
-- `include/cutlass/pipeline/sm90_pipeline.hpp` — `PipelineTmaAsync` (line 271) is the producer/consumer synchronization used by warp-specialized Hopper kernels.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/pipeline/sm90_pipeline.hpp#L271
-- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` — the warp-specialized `GemmUniversal` specialization (line 65).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp#L65
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — a complete producer/MMA/epilogue warp-specialized GEMM.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
+#define NUM_STAGES 4
+#define BLOCK_M 128
+#define BLOCK_N 128
+#define BLOCK_K 64
+#define PRODUCER_WARPS 1
+#define CONSUMER_WARPS 7
 
-This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+__global__ void warp_specialized_gemm(
+    const half* __restrict__ A,
+    const half* __restrict__ B,
+    float* __restrict__ C,
+    int M, int N, int K
+) {
+    __shared__ half sA[NUM_STAGES][BLOCK_K][BLOCK_M];
+    __shared__ half sB[NUM_STAGES][BLOCK_K][BLOCK_N];
+
+    // one mbarrier per stage tracking data readiness
+    __shared__ __mbarrier_t ready_bar[NUM_STAGES];
+
+    int warp_id = threadIdx.x / 32;
+    bool is_producer = (warp_id < PRODUCER_WARPS);
+    bool is_consumer = !is_producer;
+
+    // initialize the mbarriers
+    if (threadIdx.x == 0) {
+        #pragma unroll
+        for (int s = 0; s < NUM_STAGES; s++) {
+            __mbarrier_init(&ready_bar[s], PRODUCER_WARPS * 32);
+        }
+    }
+    __syncthreads();
+
+    int k_tiles = (K + BLOCK_K - 1) / BLOCK_K;
+
+    if (is_producer) {
+        // === Producer warps: issue TMA loads ===
+        int stage = 0;
+        for (int k = 0; k < k_tiles; k++) {
+            // Wait for the consumer to release this stage
+            // (sketch: in practice another barrier set is needed)
+            // wait_for_empty(stage);
+
+            // Asynchronously load the A tile into sA[stage] via TMA
+            // cp.async.bulk.tensor with mbarrier completion
+            // asm volatile("cp.async.bulk.tensor...");
+            // ... a real TMA operation needs a tensor map descriptor
+
+            // The TMA hardware arrives on the ready barrier when done
+            // (TMA can write the mbarrier directly; no software arrive needed)
+            // __mbarrier_arrive(&ready_bar[stage]);
+
+            stage = (stage + 1) % NUM_STAGES;
+        }
+        // leave barrier participation early
+        if (threadIdx.x == 0) {
+            #pragma unroll
+            for (int s = 0; s < NUM_STAGES; s++) {
+                // notify consumers that no more data is coming
+            }
+        }
+    }
+
+    if (is_consumer) {
+        // === Consumer warps: dedicated Tensor Core computation ===
+        int stage = 0;
+        for (int k = 0; k < k_tiles; k++) {
+            // wait for the current stage's data to be ready
+            __mbarrier_token_t token = __mbarrier_arrive(&ready_bar[stage]);
+            while (!__mbarrier_test_wait(&ready_bar[stage], token)) {
+                // busy-wait or do other useful work
+            }
+
+            // __syncthreads() or block-level synchronization
+            // run the MMA on sA[stage] / sB[stage]
+            compute_mma(sA[stage], sB[stage], ...);
+
+            // notify the producer that this stage is consumed (sketch)
+            // signal_empty(stage);
+
+            stage = (stage + 1) % NUM_STAGES;
+        }
+    }
+}
+```
 
 ## Caveats
 

@@ -136,6 +136,13 @@ __global__ void __launch_bounds__(NT) gemm_cp_async_pipeline(
 - `cp.async` copies may complete out of order; `wait_group` only guarantees ordering between groups
   (not within a group)
 - Compilation requires `-arch=sm_80` or higher; compiling for below sm_80 fails
+- Two committed shapes worth copying. Form 1, single-buffer prefetch (RMSNorm, 82.3x): every
+  thread issues its cp.async copies for the ENTIRE row up front and waits once; the next
+  iteration's loads overlap this iteration's compute through the grid-stride loop, with no
+  explicit multi-stage buffering. Form 2, fast path with checked fallback (depthwise conv,
+  6.85x): use 16-byte cp.async chunks ONLY when the tile lies entirely inside the input and
+  the geometry is 16B-aligned; route the boundary case to ordinary guarded loads so
+  zero-padding semantics survive.
 
 ## Runtime Pitfalls
 

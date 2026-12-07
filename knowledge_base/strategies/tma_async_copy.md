@@ -48,8 +48,9 @@ of the copy path.
    - Describe the tensor's dimensions, strides, and data type with a `CUtensorMap` /
      `cudaTensorMap_t`
    - Set the swizzle mode (32B / 64B / 128B) for a bank-conflict-free smem layout
-   - Encode the descriptor with `cuTensorMapEncodeTiled` (driver API) or
-     `cudaTensorMapEncodeTiled` (runtime API); the result is an opaque handle passed to the kernel
+   - Encode the descriptor with `cuTensorMapEncodeTiled` (driver API; include
+     `<cuda.h>`); the runtime-API spelling `cudaTensorMapEncodeTiled` does not exist in
+     CUDA 12.x headers. The result is an opaque handle passed to the kernel
 3. **TMA copy instruction**:
    - `cp.async.bulk.tensor` triggers the copy (e.g.,
      `cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes`)
@@ -71,16 +72,231 @@ of the copy path.
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>   // for the actual element type
+#include <cuda.h>        // driver API: CUtensorMap / cuTensorMapEncodeTiled
+#include <cstdint>
+#include <cassert>
+#include <cstdio>
 
-- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_2D` (line 103) emits the `cp.async.bulk.tensor.2d.shared::cluster` load; `SM90_TMA_LOAD_MULTICAST_2D` (line 655) is the cluster multicast variant.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L103
-- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) build the swizzled tensor map.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — the producer/consumer pipeline around these loads.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu
+// TMA tile parameters
+#define TILE_M 32
+#define TILE_N 256
+#define THREADS 256
 
-This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+// mbarrier helpers (aligned to 8 bytes)
+struct __align__(8) mbarrier_t { unsigned long long b; };
+
+__device__ __forceinline__ void mbarrier_init(mbarrier_t* bar, int count) {
+    uint32_t bar_addr = __cvta_generic_to_shared(bar);
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;"
+                 :: "r"(bar_addr), "r"(count));
+}
+
+__device__ __forceinline__ void mbarrier_wait(mbarrier_t* bar, int parity) {
+    uint32_t bar_addr = __cvta_generic_to_shared(bar);
+    asm volatile(
+        "{\n"
+        ".reg .pred p;\n"
+        "waitLoop:\n"
+        "mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n"
+        "@!p bra waitLoop;\n"
+        "}\n"
+        :: "r"(bar_addr), "r"(parity)
+        : "memory"
+    );
+}
+
+__device__ __forceinline__ void mbarrier_arrive_expect_tx(
+    mbarrier_t* bar, uint32_t tx_bytes)
+{
+    uint32_t bar_addr = __cvta_generic_to_shared(bar);
+    asm volatile(
+        "mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
+        :: "r"(bar_addr), "r"(tx_bytes)
+        : "memory"
+    );
+}
+
+// 3D TMA bulk tensor copy (sm_90+). Operand order: [smem], [tmap, {coords}], [mbar].
+__device__ __forceinline__ void cp_async_bulk_tensor_3d(
+    void* smem_ptr,
+    const CUtensorMap* tensor_map,
+    uint32_t coord0, uint32_t coord1, uint32_t coord2,
+    mbarrier_t* bar)
+{
+    uint32_t smem_addr = __cvta_generic_to_shared(smem_ptr);
+    uint32_t bar_addr  = __cvta_generic_to_shared(bar);
+    asm volatile(
+        "cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes "
+        "[%0], [%1, {%2, %3, %4}], [%5];"
+        :: "r"(smem_addr),
+           "l"(tensor_map),
+           "r"(coord0), "r"(coord1), "r"(coord2),
+           "r"(bar_addr)
+        : "memory"
+    );
+}
+
+__global__ void reduce_sum_dim1_tma_kernel(
+    const half* __restrict__ input,
+    half* output,
+    int64_t batch_size,
+    int64_t dim1,
+    int64_t dim2,
+    const __grid_constant__ CUtensorMap tma_input)   // <-- __grid_constant__ on the
+{                                                    //     kernel parameter itself
+    // Dynamic shared memory: TILE_M * TILE_N elements, 128-byte aligned for TMA
+    extern __shared__ __align__(128) half smem[];
+    half (*sA)[TILE_N] = (half (*)[TILE_N])smem;
+
+    // Static shared memory for mbarrier - align so dynamic smem stays 128B-aligned
+    __shared__ __align__(128) mbarrier_t bar;
+
+    int colStart = blockIdx.x * TILE_N;
+    int batch    = blockIdx.y;
+
+    // Initialize mbarrier (count=1: only thread 0 arrives) and make the init
+    // visible to the async proxy (TMA engine) BEFORE any use.
+    if (threadIdx.x == 0) {
+        mbarrier_init(&bar, 1);
+        asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+    }
+    __syncthreads();
+
+    int numRowTiles = (dim1 + TILE_M - 1) / TILE_M;
+
+    // Each thread handles a single column within the tile (THREADS == TILE_N)
+    int threadCol = threadIdx.x;
+    float sum = 0.f;
+
+    for (int r = 0; r < numRowTiles; ++r) {
+        int rowStart = r * TILE_M;
+
+        // Producer (thread 0) issues the TMA copy, then arrives with the exact
+        // expected byte count: BOTH the arrival count and the tx-count must
+        // reach zero for the phase to complete.
+        if (threadIdx.x == 0) {
+            cp_async_bulk_tensor_3d(&sA[0][0], &tma_input,
+                                    (uint32_t)colStart, (uint32_t)rowStart, (uint32_t)batch,
+                                    &bar);
+            mbarrier_arrive_expect_tx(&bar, TILE_M * TILE_N * sizeof(half));
+        }
+
+        // All threads wait; the phase parity TOGGLES every iteration (r % 2).
+        mbarrier_wait(&bar, r % 2);
+
+        // Consume the tile
+        #pragma unroll
+        for (int row = 0; row < TILE_M; ++row) {
+            sum += __half2float(sA[row][threadCol]);
+        }
+
+        // All readers done before the next iteration overwrites the buffer
+        __syncthreads();
+    }
+
+    int globalCol = colStart + threadCol;
+    if (globalCol < dim2) {
+        output[(int64_t)batch * dim2 + globalCol] = __float2half_rn(sum);
+    }
+}
+
+// Host launcher matching the test harness signature
+void launch_gpu_implementation(
+    void* output,
+    const void* input,
+    int64_t batch_size,
+    int64_t dim1,
+    int64_t dim2,
+    int64_t reduce_dim)
+{
+    // ---- TMA alignment precondition: every globalStrides[i] must be a
+    // multiple of 16 BYTES. A misaligned row stride (e.g. dim2 = 4095 halfs)
+    // is fixed by padding dim2 up to a multiple of 8 halfs (= 16 bytes) and
+    // copying through a padded buffer.
+    int64_t dim2_padded = (dim2 + 7) & ~7LL;
+    size_t src_row_bytes = dim2 * sizeof(half);
+    size_t dst_row_bytes = dim2_padded * sizeof(half);
+
+    half* padded_input  = nullptr;
+    half* padded_output = nullptr;
+    cudaMalloc(&padded_input,  batch_size * dim1 * dim2_padded * sizeof(half));
+    cudaMalloc(&padded_output, batch_size * dim2_padded * sizeof(half));
+    cudaMemset(padded_input,  0, batch_size * dim1 * dim2_padded * sizeof(half));
+    cudaMemset(padded_output, 0, batch_size * dim2_padded * sizeof(half));
+
+    for (int64_t b = 0; b < batch_size; ++b) {
+        const char* src = (const char*)input  + b * dim1 * src_row_bytes;
+        char*       dst = (char*)padded_input + b * dim1 * dst_row_bytes;
+        cudaMemcpy2D(dst, dst_row_bytes, src, src_row_bytes, src_row_bytes, dim1,
+                     cudaMemcpyDeviceToDevice);
+    }
+
+    // ---- Tensor map: globalDim in ELEMENTS (rank entries), globalStrides in
+    // BYTES (rank-1 entries), boxDim in ELEMENTS, elementStrides in ELEMENTS.
+    // Coordinate order: x = fastest-varying (innermost) dimension first.
+    CUtensorMap tma_input;
+    cuuint64_t globalDim[3]     = { (cuuint64_t)dim2_padded, (cuuint64_t)dim1, (cuuint64_t)batch_size };
+    cuuint64_t globalStrides[2] = { (cuuint64_t)dim2_padded * sizeof(half),
+                                    (cuuint64_t)dim1 * dim2_padded * sizeof(half) };
+    cuuint32_t boxDim[3]        = { (cuuint32_t)TILE_N, (cuuint32_t)TILE_M, 1 };
+    cuuint32_t elementStrides[3] = { 1, 1, 1 };
+
+    CUresult res = cuTensorMapEncodeTiled(
+        &tma_input,
+        CU_TENSOR_MAP_DATA_TYPE_FLOAT16,   // match the element type
+        3,                                 // rank
+        padded_input,                      // base pointer
+        globalDim,
+        globalStrides,
+        boxDim,
+        elementStrides,
+        CU_TENSOR_MAP_INTERLEAVE_NONE,
+        CU_TENSOR_MAP_SWIZZLE_NONE,
+        CU_TENSOR_MAP_L2_PROMOTION_NONE,
+        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
+
+    if (res != CUDA_SUCCESS) {
+        printf("cuTensorMapEncodeTiled failed: %d\n", (int)res);
+        assert(res == CUDA_SUCCESS);
+    }
+
+    int threads = THREADS;
+    int numColTiles = (dim2_padded + TILE_N - 1) / TILE_N;
+    dim3 grid(numColTiles, batch_size);
+
+    size_t smem_bytes = TILE_M * TILE_N * sizeof(half);
+    // Dynamic shared memory above the 48KB default needs an explicit attribute
+    cudaFuncSetAttribute(reduce_sum_dim1_tma_kernel,
+                         cudaFuncAttributeMaxDynamicSharedMemorySize,
+                         (int)smem_bytes);
+
+    reduce_sum_dim1_tma_kernel<<<grid, threads, smem_bytes>>>(
+        padded_input,
+        padded_output,
+        batch_size, dim1, dim2_padded,
+        tma_input);
+
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        printf("CUDA error: %s\n", cudaGetErrorString(err));
+        assert(err == cudaSuccess);
+    }
+
+    // Un-pad the output back to the caller's layout
+    for (int64_t b = 0; b < batch_size; ++b) {
+        const char* src = (const char*)padded_output + b * dim2_padded * sizeof(half);
+        char*       dst = (char*)output + b * dim2 * sizeof(half);
+        cudaMemcpy(dst, src, dim2 * sizeof(half), cudaMemcpyDeviceToDevice);
+    }
+
+    cudaFree(padded_input);
+    cudaFree(padded_output);
+    cudaDeviceSynchronize();
+}
+```
 
 ## Caveats
 

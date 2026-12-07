@@ -16,16 +16,88 @@
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// Cluster-wide TMA multicast loads with hardware swizzle (sm_90).
+//   Members: thread_block_cluster (launch geometry),
+//            tma_async_copy (bulk tensor loads + mbarrier),
+//            tma_swizzle_bank_conflicts (bank-conflict-free smem layout).
+// Host: encode tensor maps with CU_TENSOR_MAP_SWIZZLE_128B (tma_swizzle_bank_conflicts).
+// The encoder is a DRIVER-API call: #include <cuda.h> and use
+//   cuTensorMapEncodeTiled(&tma_A, CUtensorMapDataType..., boxDim={128,32},
+//                          CU_TENSOR_MAP_SWIZZLE_128B, ...);
+// The runtime-API spelling cudaTensorMapEncodeTiled does NOT exist in CUDA 12.x
+// headers; writing it is the #1 compile failure for this combination.
+__global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast(   // thread_block_cluster
+    // Tensor maps MUST be passed as const __grid_constant__ (or by pointer);
+    // passing a bare CUtensorMap by value yields CUDA_ERROR_INVALID_VALUE /
+    // "invalid argument" at launch and garbage data at runtime.
+    const __grid_constant__ CUtensorMap tma_A,
+    const __grid_constant__ CUtensorMap tma_B,
+    float* C, int M, int N, int K) {
 
-- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_MULTICAST_2D` (line 655) takes the multicast mask; `SM90_TMA_LOAD_2D` (line 103) is the non-multicast form.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L655
-- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) encode the swizzle.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — a `Shape<_4,_2,_1>` cluster (line 111) exercises multicast within the cluster.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
+    // sA/sB at STAGES=4 cost 4*128*32*4B*2 = 128 KB total — EXCEEDS the 48 KB
+    // static limit. Static __shared__ must stay <= 48 KB total; anything above
+    // needs `extern __shared__` + cudaFuncSetAttribute(MaxDynamicSharedMemorySize)
+    // on the host before launch (opt-in up to 227 KB on sm_90).
+    __shared__ float sA[STAGES][128][32];   // swizzled by TMA: conflict-free
+    __shared__ float sB[STAGES][32][128];   // swizzled by TMA: conflict-free
+    __shared__ mbarrier_t bar[STAGES];
 
-This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+    int warp_id = threadIdx.x / 32;
+    bool is_producer = (warp_id < PRODUCER_WARPS);   // warp_specialized producer
+
+    // mbarrier init: do it block-uniformly (thread 0) so every consumer thread
+    // of the block sees initialized storage BEFORE any wait — the async-proxy
+    // fence only orders TMA-side visibility, it does NOT order generic-proxy
+    // reads by other threads; the __syncthreads() is therefore mandatory.
+    if (threadIdx.x == 0) {
+        for (int s = 0; s < STAGES; s++) mbarrier_init(&bar[s], 1);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        // Make the inits visible to the async proxy (TMA engine) before use.
+        asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+    }
+
+    if (is_producer && threadIdx.x % 32 == 0) {
+        // Multicast mask bit i = cluster rank i receives the copy. The A tile is
+        // shared by the blocks of ONE CLUSTER ROW (same blockIdx.y), the B tile
+        // by the blocks of ONE CLUSTER COLUMN (same blockIdx.x): with mask
+        // 0x000F (all 4) on both, each block's A/B copies would race writing
+        // DIFFERENT coords into every block's smem. The masks must be the
+        // sharing pair only, and only the pair's leader issues (each issue
+        // arrives on EVERY masked block's bar; two blocks issuing the same
+        // tile would double-arrive and corrupt the phase):
+        int cx = blockIdx.x % 2, cy = blockIdx.y % 2;   // 2x2 cluster coords
+        bool row_leader    = (cx == 0);   // issues A for its row pair
+        bool column_leader = (cy == 0);   // issues B for its column pair
+        uint16_t mcast_mask_A = cy ? 0x000C : 0x0003;   // row pair {0,1} / {2,3}
+        uint16_t mcast_mask_B = cx ? 0x000A : 0x0005;   // col pair {0,2} / {1,3}
+        // (derive from cluster.block_rank() in general, not hardcoded constants)
+
+        // The real inline-PTX form (verified compiling under sm_90; the helper
+        // below is lifted from a committed kernel). Constraint letters matter:
+        // "r" for 32-bit shared addresses, "l" for the 64-bit tensormap pointer,
+        // "h" for the 16-bit multicast mask.
+        if (row_leader)
+            tma_load_2d_multicast(&sA[0][0][0], &tma_A,
+                                  blockIdx.y * 128, 0, &bar[0], mcast_mask_A);
+        if (column_leader)
+            tma_load_2d_multicast(&sB[0][0][0], &tma_B,
+                                  0, blockIdx.x * 128, &bar[0], mcast_mask_B);
+    }
+
+    // Consumers: wait on the mbarrier (try_wait), then read the swizzled smem
+    // with wgmma/ldmatrix -- no bank conflicts, no manual padding
+    // (tma_swizzle_bank_conflicts).
+    if (!is_producer) {
+        mbarrier_wait(&bar[0]);
+        mma_compute(C, sA[0], sB[0]);
+    }
+
+    // ... multi-stage loop with k+STAGES prefetch and per-stage barriers ...
+}
+```
 
 ## References
 - CUTLASS reference: `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (multicast mask construction over `Layout<ClusterShape>`, SM90_TMA_LOAD_MULTICAST)

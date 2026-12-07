@@ -1317,3 +1317,170 @@ NCU 只在 step 起点对**当前已提交代码（incumbent）**做 duration �
   `optimization_log` 耗时字段的代码或分析脚本；仓库内原有读取点只在测试里，
   已全部改为按过程字段筛选或改读 `versions.jsonl`，没有残留坏引用。
 - 全量单测：**333 tests OK**。
+
+## 14. 知识库移植：替换清单（2026-12-07）
+
+### 14.1 来源与口径
+
+材料：`/home/lihl/reference/kb_company_update_2026-12-07.md`（公司知识库修改记录，
+逐文档新增内容原文；提交 `963ea99`、`ed8e4cb`、`06ac38d`）。按用户口径：材料覆盖
+到的内容一律以材料为准，凡与旧文冲突的表述直接替换，不做两版并存；材料没覆盖的
+内容不动，不重写文档风格。所有 ```cuda 代码块由脚本从材料中按 fence 逐行提取后
+写入，未改一字；Caveats 文本块同样逐字写入。
+
+### 14.2 逐文件替换
+
+**策略（10 个，`knowledge_base/strategies/`）**
+
+- `wgmma_async.md`：`## Code Example` 的 Upstream reference 指针整段替换为材料
+  §一 `wgmma_async` 的 ```cuda 块（m64n128k16 inline PTX、commit/wait 批次与多级
+  在飞流水线）。其余段落未动。
+- `tma_async_copy.md`：`## Code Example` 替换为 §一 `tma_async_copy` 的 3D TMA
+  完整示例。`## Implementation Notes` 第 2 条原本写「`cuTensorMapEncodeTiled`
+  (driver API) 或 `cudaTensorMapEncodeTiled` (runtime API)」，替换为「只能用
+  `cuTensorMapEncodeTiled`（`#include <cuda.h>`）；运行时拼写
+  `cudaTensorMapEncodeTiled` 在 CUDA 12.x 头文件中不存在」——依据材料 §二
+  `tma_multicast_swizzle` 代码注释中对该编译错误的明确说明。
+- `setmaxnreg_register_reallocation.md`：`## Code Example` 替换为 §一
+  `setmaxnreg_register_reallocation` 的 dec/inc 示例；`## Applicable Scenarios`
+  的架构行由「H100 (sm_90a) or newer (B100/B200, sm_100a)」替换为材料架构列的
+  `sm_90a / sm_100a / sm_101a / sm_103a / sm_120a`；`## Implementation Notes`
+  第 4 条由「consumer 执行 `setmaxnreg.inc`」改为「可选；`__launch_bounds__(THREADS, 1)`
+  下 consumer 已持有最大预算，省略 `.inc` 合法且更简单」；`## Caveats` 末尾追加
+  材料同名节的 text 片段（committed kernel 的 `.dec` 置顶、`.inc` 可选、
+  `-gencode=arch=compute_90a,code=sm_90a`，plain `sm_90` 会被 ptxas 拒绝）。
+- `warp_specialization.md`：`## Code Example` 替换为 §一
+  `warp_specialization` 的 producer/consumer 骨架（mbarrier + TMA，
+  `<cuda_awbarrier_primitives.h>` C 风格接口）。其余段落未动。
+- `thread_block_cluster.md`：`## Code Example` 替换为 §一
+  `thread_block_cluster` 的 2x2 cluster + DSMEM 示例；`## Caveats` 末尾追加
+  材料同名节的 text 片段（GroupNorm 3.77x 的 `cg::this_cluster()` /
+  `cluster.map_shared_rank` 模式；`__cluster_dims__(4,1,1)` + plain `<<<>>>`
+  在编译期固定形状时不需要 `cudaLaunchKernelEx`）。
+- `cluster_geometry_tuning.md`：`## Code Example` 替换为 §一
+  `cluster_geometry_tuning` 的 host 侧动态选型 + `cudaLaunchKernelEx` 示例。
+- `programmatic_dependent_launch.md`：`## Code Example` 替换为 §一
+  `programmatic_dependent_launch` 的 PDL 双内核示例；`## Implementation Notes`
+  第 5 条「`__threadfence_system()` or the proper memory ordering」替换为材料
+  代码注释的「`__threadfence()` 确保全局可见」。
+- `tcgen05_blackwell.md`：`## Code Example` 替换为 §一
+  `tcgen05_blackwell` 的概念流程（alloc/mma/ld/st + TMEM 地址位域）；修正
+  `## Implementation Notes` 第 4 条中被写反的语义：`tcgen05.ld` 为 TMEM ->
+  registers（目标寄存器列表在前），`tcgen05.st` 为 registers -> TMEM（目标 TMEM
+  地址在前）——依据材料代码注释；`## Principle` 第 1 条原写「MMA operands are
+  read from TMEM instead of shared memory / registers」，按材料代码注释改为
+  「D 在 TMEM；A 可来自 TMEM 或 shared memory，B 来自 shared memory」；
+  `## Applicable Scenarios` 与 `## Caveats` 的架构由 `sm_100a / sm_101a` 补齐为
+  材料架构列的 `sm_100a / sm_101a / sm_103a`。
+- `tmem_allocation_tuning.md`：`## Code Example` 替换为 §一
+  `tmem_allocation_tuning` 的 alloc/dealloc/relinquish 示例；
+  `## Applicable Scenarios` 架构由「B100/B200, sm_100a」补齐为
+  `B100/B200/B300, sm_100a / sm_101a / sm_103a`。
+- `dynamic_parallelism.md`：`## Code Example` 替换为 §一
+  `dynamic_parallelism` 的 CDP quicksort / AMR 示例；按材料要求不注入 prompt
+  （见 §14.3）。
+- `cp_async_pipelining.md`：示例本体不动；仅在 `## Caveats` 末尾追加材料 §一
+  `cp_async_pipelining` 的 text 片段（单缓冲 prefetch RMSNorm 82.3x；16B
+  `cp.async` fast path + 边界回退 depthwise conv 6.85x）。
+
+**组合（12 个，`knowledge_base/combinations/`）**——`## Code Example` 全部替换为
+材料 §二对应文档的 ```cuda 块；以下列出除代码块外的正文替换：
+
+- `sm90_gemm_tma_warpspecialized.md`：`## Principle` 末句原写「consumer 在 wait
+  后立即释放刚消费的 stage」，与材料纠正的协议冲突，替换为「`wgmma_commit` 后
+  `wgmma_wait(1)` 保留本 tile 一个批次在飞，释放的是 PREVIOUS stage；释放当前
+  stage 会让 producer 在 wgmma 通过 descriptor 读到一半时覆写 smem」（§二
+  `sm90_gemm_tma_warpspecialized` 的代码注释与说明）。
+- `sm90_gemm_cpasync_warpspecialized.md`：`## Principle` 中「arming an mbarrier
+  to count cp.async completions」替换为材料语义「`cp.async.mbarrier.arrive`：
+  barrier 看到每个 producer 线程在其拷贝落地后的一次 arrive；plain `cp.async`
+  不产生 transaction bytes，用 `arrive.expect_tx` 会让 consumer 挂死」（§二
+  同名节 + §三对应注释行）。
+- `sm90_gemm_sparse.md`：`## Principle` 中「a bounded number of in-flight MMA
+  batches」替换为「稀疏主循环必须完全 drain（K_PIPE_MMAS = 0）后才能释放 stage」
+  （§二 `sm90_gemm_sparse`）。
+- `sm90_persistent_ws_rasterized.md`：`## Principle` 中参数名 `log2_swizzle`
+  改为材料的 `log_swizzle_size`；「spreading L2 pressure」改为材料语义「让相邻
+  cluster 落在相邻 M-tile（L2-friendly）」（§二 `sm90_persistent_ws_rasterized`
+  及 §三对应注释行）。
+- `sm100_gemm_tcgen05_mainline.md`：`## Principle` 原写「每线程寄存器压力只剩
+  A/B fragments，MMA warp 寄存器用于 descriptor 操作数」，与材料「mainloop 完全
+  通过 smem descriptor 读 A/B，无 operand register fragment；register tiling
+  用于 TMEM->register 的 epilogue」冲突，按材料替换（§二
+  `sm100_gemm_tcgen05_mainline` 代码注释）。
+- `sm90_gemm_tma_no_ws.md`、`sm90_gemm_mixed_input.md`、
+  `tma_multicast_swizzle.md`、`async_sync_elimination.md`、
+  `setmaxnreg_ws_reallocation.md`、`sm100_gemm_mixed_tma_cpasync.md`、
+  `sm100_gemm_blockscaled_fp8.md`：仅替换 `## Code Example`，正文未动。
+
+**按材料 §四不动的文件**
+
+- `knowledge_base/combinations/cluster_coordination.md`：材料未提。
+- `knowledge_base/strategies/tma_swizzle_bank_conflicts.md`：材料明确保留
+  Upstream reference（示例本质是 CuTe/CUTLASS 库调用），不注入 prompt。
+
+**厂商名清理（材料 §三）**
+
+- 材料 §三的 10 行注释清理已包含在本次拷贝的代码块原文中（CUTLASS/CuTe 结构性
+  注释已改写为纯 PTX 说明），因此没有额外二次改写；逐块扫描厂商名结果为零
+  （见 §14.5）。
+
+### 14.3 loader 与测试
+
+- `src/agents/knowledge.py`：`_HIDE_CODE_EXAMPLES` 由 `{"tcgen05_blackwell"}`
+  改为 `{"tcgen05_blackwell", "dynamic_parallelism"}`，显式排除两份示例：
+  tcgen05 是概念骨架（注入会诱导照抄跑不通的代码），dynamic_parallelism 的代码
+  没有低层 API 特征码。依据材料 §一两个文档的「注入 prompt ❌」说明与 §五。
+- `tests/test_knowledge.py`：
+  - 原 `test_sm90_upstream_reference_is_not_injected` 以 `tma_async_copy` 为
+    例，现已改为本地代码块，测试对象换成仍保留 Upstream reference 的
+    `tma_swizzle_bank_conflicts`；
+  - `test_hidden_code_example_is_not_injected` 覆盖
+    `tcgen05_blackwell` 与 `dynamic_parallelism` 两个显式排除项；
+  - 新增材料 §五第三条护栏 `test_hopper_code_examples_reach_the_prompt`：
+    `wgmma_async` / `setmaxnreg_register_reallocation` / `tma_async_copy` 必须
+    以 ```cuda 代码块进入 generation excerpt；
+  - 材料 §五第一、二条护栏（`test_code_examples_are_native_cuda`、
+    `test_generation_excerpts_are_vendor_free`）仓库已有，保留并随本次内容通过。
+
+### 14.4 注入 prompt 字符数（前后对比）
+
+统计口径：`KnowledgeBase` 中所有 strategy/combination 文档的
+`generation_excerpt` 长度之和（即实际拼进生成 prompt 的知识库片段；不含
+playbook 与外层模板）。
+
+| 项目 | 改动前 | 改动后 | 变化 |
+| ---- | -----: | -----: | ---: |
+| strategies 注入文档数 | 12 | 20 | +8 |
+| combinations 注入文档数 | 4 | 16 | +12 |
+| strategy excerpt 字符 | 535,869 | 563,174 | +27,305（+5.1%） |
+| combination excerpt 字符 | 54,719 | 92,426 | +37,707（+68.9%） |
+| **合计字符** | **590,588** | **655,600** | **+65,012（+11.0%）** |
+
+策略侧新增 10 份示例、其中 2 份被显式隐藏，净增 8 份；组合侧 12 份全部生效，
+与材料 §五「20 个策略 / 16 个组合注入」一致。
+
+### 14.5 自检与校验
+
+- 代码块逐字符比对：一次性脚本从材料每个文档节提取第一个 ```cuda fence 内容，
+  与对应 `## Code Example` 段内容逐行比较；**22/22 文件完全一致，0 行差异**。
+- Caveats 三个 text 片段与材料逐字比对：**3/3 完全一致**。
+- 厂商名扫描（Code Example 段与全部 generation excerpt，含注释，排除仍为
+  Upstream reference 的文档）：**0 命中**。
+- `python3 scripts/validate_knowledge.py`：通过（exit 0，计数 24/155/99/45/99/35）。
+- 全量单测：**334 tests OK**（较上轮 +1，为新增的 Hopper prompt 护栏）。
+
+### 14.6 需要人工判断的结构差异
+
+1. `sm90_gemm_tma_warpspecialized` 的代码注释写「See "Compile Correctness"
+   below」，但本文档（以及我们的组合文档结构）没有 `Compile Correctness` 段；
+   按「材料逐字照抄」保留，未自行加章节。
+2. 材料代码注释中引用 `[register_tiling_gemm]` 与
+   `[mbarrier_pipeline_synchronization]`，我们的 99 个策略文档里没有这两个
+   technique（有 `register_blocking` / `async_pipeline_sync_reduction`）；引用
+   原样保留，是否需要补策略文档需人工决定。
+3. `sm90_gemm_tma_no_ws` 代码块内部不自洽：开头注释写
+   `PipelineAsyncMmaStages = 3`，紧接着 `#define MMA_STAGES 2` 并解释「3 < 3
+   FAILS」。按用户要求未改材料，原样拷贝；正文未写入具体取值，未受影响。
+4. 材料 §五的校验结果写的是 `pytest 327 passed, 1 skipped`，与本仓库的
+   unittest 套件（334 tests OK）不是同一套测试，仅作信息记录。

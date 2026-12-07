@@ -27,7 +27,7 @@ data tile size without reducing occupancy.
 
 - Warp specialization patterns (clear producer/consumer warpgroup division of labor)
 - The consumer side needs many registers (e.g., wgmma accumulation in GEMM, large-tile convolution)
-- Target architecture is H100 (sm_90a) or newer (B100/B200, sm_100a)
+- Target architecture is sm_90a / sm_100a / sm_101a / sm_103a / sm_120a
 - Static register allocation leaves the consumer short of registers or wastes registers on the producer
 
 ## Implementation Notes
@@ -36,7 +36,9 @@ data tile size without reducing occupancy.
 2. The kernel must be launched with a valid maximum per-thread register count via a compile-time
    option or performance-tuning directive (e.g., `-maxrregcount=255`)
 3. The producer warpgroup executes `setmaxnreg.dec` first to release registers
-4. The consumer warpgroup executes `setmaxnreg.inc` to request more registers (blocks until available)
+4. The consumer warpgroup may execute `setmaxnreg.inc` to request more registers (blocks until
+   available); with `__launch_bounds__(THREADS, 1)` the consumer already holds the max budget,
+   so omitting `.inc` is legal and simpler
 5. All warps within a warpgroup must execute the same `setmaxnreg` instruction (enforced by the
    `.aligned` qualifier)
 6. After executing a `setmaxnreg` instruction, the warpgroup must synchronize explicitly before
@@ -46,14 +48,40 @@ data tile size without reducing occupancy.
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// Producer and consumer dynamically adjust registers in a warp-specialized kernel
+// Compile with: -arch=sm_90a and -maxrregcount=255
+__global__ void specialized_kernel(...) {
+    // warpgroup 0: producer — only loads data, needs few registers
+    if (threadIdx.x < blockDim.x / 2) {
+        // Release registers: from 255 down to 64
+        asm volatile("setmaxnreg.dec.sync.aligned.u32 64;");
 
-- `include/cutlass/arch/reg_reconfig.h` — `warpgroup_reg_alloc` (line 81) and `warpgroup_reg_dealloc` (line 89) wrap `setmaxnreg.inc` / `setmaxnreg.dec`.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/arch/reg_reconfig.h#L81
-- `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp` — the producer warp releases registers with `warpgroup_reg_dealloc` (line 562) while the MMA warp claims them with `warpgroup_reg_alloc` (line 772).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized_cooperative.hpp#L562
+        // Producer loop: load data into shared memory
+        while (...) {
+            // Pseudo-code; use __pipeline_memcpy_async or cp.async in practice
+            cp.async_load_to_shared();
+            // ...
+        }
+    }
+    // warpgroup 1: consumer — compute-intensive, needs many registers
+    else {
+        // Request more registers: raise from the initial value to 192
+        // Blocks until the CTA register pool has enough space
+        asm volatile("setmaxnreg.inc.sync.aligned.u32 192;");
 
-This technique requires the sm_90a target (Hopper). The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+        // Consumer loop: use the larger register file for wgmma and other compute
+        float acc[48];   // many more accumulators thanks to the extra registers
+        #pragma unroll
+        for (int i = 0; i < 48; i++) acc[i] = 0.0f;
+
+        while (...) {
+            // wgmma / mma compute...
+            compute_with_large_accumulators(acc);
+        }
+    }
+}
+```
 
 ## Caveats
 
@@ -69,6 +97,12 @@ This technique requires the sm_90a target (Hopper). The current deployment targe
   maximum register count
 - Hand-written usage is complex; isolate it behind a small helper and verify the resulting register counts with `cuobjdump --dump-resource-usage`.
   and error-prone
+- From a committed kernel (12.21x, 001_Square_matrix_multiplication fp32 V6): `.dec` goes at
+  the TOP of the producer branch — releasing registers FIRST is what funds the consumer. The
+  symmetric `.inc` is optional: with `__launch_bounds__(THREADS, 1)` the consumer already holds
+  the max budget, and `.inc` BLOCKS until the producer's release lands, so omitting it is both
+  legal and simpler. Compile with `-gencode=arch=compute_90a,code=sm_90a` — plain `sm_90`
+  rejects `setmaxnreg` at ptxas.
 
 ## Runtime Pitfalls
 

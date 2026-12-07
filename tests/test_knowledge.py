@@ -88,17 +88,17 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertNotIn("## Code Example", doc.generation_excerpt)
 
     def test_sm90_upstream_reference_is_not_injected(self):
-        # sm_90+ examples are upstream references, not locally verified code;
-        # keep them in the document but out of the generation prompt.
-        doc = self.kb.strategy_doc("tma_async_copy")
+        # Documents whose example is inherently a vendor-library API keep the
+        # upstream pointer for humans and stay out of the generation prompt.
+        doc = self.kb.strategy_doc("tma_swizzle_bank_conflicts")
         self.assertFalse(doc.include_code_example)
         self.assertIn("upstream reference", doc.sections["Code Example"].lower())
         self.assertNotIn("## Code Example", doc.generation_excerpt)
 
-    def test_upstream_reference_stays_out_of_the_prompt(self):
+    def test_vendor_names_and_links_stay_out_of_the_prompt(self):
         # The prompt keeps the implementation approach and the API/instruction
-        # names (Principle / Implementation Notes), but not the upstream
-        # reference material (vendor names, URLs, commit hashes).
+        # names, including the new local Code Examples, but never vendor
+        # library names, upstream URLs, or commit hashes.
         doc = self.kb.combination_doc("sm90_gemm_tma_warpspecialized")
         excerpt = doc.generation_excerpt
         self.assertIn("wgmma.mma_async", excerpt)
@@ -112,9 +112,23 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertNotIn("cutlass", strategy.generation_excerpt.lower())
 
     def test_hidden_code_example_is_not_injected(self):
-        doc = self.kb.strategy_doc("tcgen05_blackwell")
-        self.assertFalse(doc.include_code_example)
-        self.assertNotIn("## Code Example", doc.generation_excerpt)
+        for name in ("tcgen05_blackwell", "dynamic_parallelism"):
+            doc = self.kb.strategy_doc(name)
+            self.assertFalse(doc.include_code_example, name)
+            self.assertNotIn("## Code Example", doc.generation_excerpt, name)
+
+    def test_hopper_code_examples_reach_the_prompt(self):
+        # These three must actually carry a ```cuda block into the prompt,
+        # not just keep one in the document for humans.
+        for name in (
+            "wgmma_async",
+            "setmaxnreg_register_reallocation",
+            "tma_async_copy",
+        ):
+            doc = self.kb.strategy_doc(name)
+            self.assertTrue(doc.include_code_example, name)
+            self.assertIn("```cuda", doc.generation_excerpt, name)
+            self.assertIn("## Code Example", doc.generation_excerpt, name)
 
     def test_vendor_code_example_is_not_injected(self):
         sections = {

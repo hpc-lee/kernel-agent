@@ -16,16 +16,57 @@ This Blackwell mainloop splits the two operand streams across two different asyn
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// sm_100a mixed TMA + cp.async GEMM: A via TMA, B via cp.async, tile 128x128x64, Stages = 4
+// Warp roles: Sched / MainloopLoad (TMA + cp.async) / MMA / EpilogueLoad / Epilogue
+__shared__ alignas(128) half sA[STAGES][BLK_M][BLK_K];   // TMA-written
+__shared__ alignas(128) half sB[STAGES][BLK_N][BLK_K];   // cp.async-written
+mbarrier tma_bar[STAGES];   // PipelineTmaUmmaAsync: A stages
+mbarrier cp_bar[STAGES];    // PipelineUmmaConsumerAsync: B stages
 
-- `include/cutlass/gemm/kernel/sm100_gemm_mixed_tma_cpasync_warpspecialized.hpp` — the kernel that combines a TMA producer path and a cp.async producer path (line 78).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/kernel/sm100_gemm_mixed_tma_cpasync_warpspecialized.hpp#L78
-- `include/cutlass/gemm/collective/sm100_mma_mixed_tma_cpasync_warpspecialized.hpp` — the corresponding collective mainloop (line 83).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/gemm/collective/sm100_mma_mixed_tma_cpasync_warpspecialized.hpp#L83
-- `examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_regular.cu` — uses `KernelMixedTmaCpAsyncWarpSpecialized1SmSm100` (lines 173 and 508).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_regular.cu#L173
+// ---------------- PRODUCER: two engines, one pipeline rhythm ---------------------
+void producer_tma_a() {   // [tma_async_copy]
+    int pipe = 0;
+    while (k_tiles--) {
+        producer_acquire(tma_pipe, pipe);
+        if (elect_one_sync())
+            tma_a.copy_async(sA[pipe], gA + k*BLK_K, tma_bar[pipe], mcast_a);
+        pipe = (pipe + 1) % STAGES;
+    }
+}
 
-This technique requires Blackwell datacenter hardware (sm_100a / sm_101a / sm_103a). The current deployment targets sm_86, which does not support tcgen05 or TMEM, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+void producer_cpasync_b() {   // [cp_async_pipelining]
+    int pipe = 0;
+    while (k_tiles--) {
+        producer_acquire(cp_pipe, pipe);
+        cp_async_copy_if(sB[pipe], gB + k*BLK_K, pred_m, pred_n);   // 16B/thread, predicated
+        producer_commit_local(pipe, cpasync_barrier_arrive);        // mbarrier tracks cp.async
+        pipe = (pipe + 1) % STAGES;
+    }
+}
+
+// ---------------- MMA WARP --------------------------------------------------------
+void mma_loop() {
+    tmem_t acc[2] = tmem_alloc(2);   // [tmem_allocation_tuning]
+
+    for (int k = 0; k < K_TILES; ++k) {
+        int st_t = k % STAGES, st_c = k % STAGES;
+        tma_pipeline.consumer_wait(st_t);   // [mbarrier_pipeline_synchronization]
+        cp_pipeline.consumer_wait(st_c);    // BOTH barriers must flip
+
+        accumulator_pipeline.producer_acquire(acc_pipe);   // TMEM buffer empty
+        tcgen05_mma_begin(acc[acc_pipe], sA_desc[st_t], sB_desc[st_c], ZERO);
+        for (int kb = 1; kb < BLK_K/MMA_K; ++kb)
+            tcgen05_mma_begin(acc[acc_pipe], sA_desc[st_t], sB_desc[st_c], kb, ONE);
+        tcgen05_mma_commit();               // [tcgen05_blackwell]
+
+        tma_pipeline.consumer_release(st_t);
+        cp_pipeline.consumer_release(st_c);
+        acc_pipe ^= 1;
+    }
+    tcgen05_mma_wait();
+}
+```
 
 ## References
 - CUTLASS `include/cutlass/gemm/collective/sm100_mma_mixed_tma_cpasync_warpspecialized.hpp` (`MainloopPipelineTMA = PipelineTmaUmmaAsync<Stages>`, `MainloopPipelineCpAsync = PipelineUmmaConsumerAsync<Stages>`, `load_tma`/`load_cpasync`, `producer_commit_local(..., cpasync_barrier_arrive)`, dual `consumer_wait` + `mma_trampoline_barrier` in `mma()`)

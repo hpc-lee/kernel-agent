@@ -50,16 +50,58 @@ larger sizes are supported when the hardware allows.
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// 2x2 cluster stencil kernel that exchanges boundary data via DSMEM
+__global__ void __cluster_dims__(2, 2, 1) stencil_cluster(
+    float* out, const float* in, int N, int M) {
+    __shared__ float tile[TILE_SIZE][TILE_SIZE];
 
-- `include/cute/arch/cluster_sm90.hpp` — `cluster_sync` (line 75) and `block_rank_in_cluster` (line 154).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/cluster_sm90.hpp#L75
-- `include/cutlass/cluster_launch.hpp` — `ClusterLauncher` (line 81) and `launch_kernel_on_cluster` (line 364).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cutlass/cluster_launch.hpp#L81
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — launches a `Shape<_4,_2,_1>` cluster (line 111).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
+    // Get the cluster dimensions and this block's rank within the cluster
+    dim3 cluster_rank = {
+        (unsigned)blockIdx.x % 2,
+        (unsigned)blockIdx.y % 2,
+        0
+    };
 
-This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+    // Load the tile into shared memory...
+    load_tile(tile, in, N, M);
+    __syncthreads();
+
+    // Access the neighboring block's shared memory via DSMEM (right neighbor)
+    if (cluster_rank.x < 1) {   // this is the left-side block
+        // Get the base address of the right neighbor block's shared memory
+        extern __shared__ float smem[];
+        float* neighbor_smem = nullptr;   // obtained via the cluster API
+        // ... use the neighbor's halo data
+    }
+
+    // Cluster-level synchronization
+    __syncthreads();      // within this block
+    // cluster_group.sync()  // whole cluster
+
+    // Compute and write back...
+}
+
+// Host side: configure the cluster with cudaLaunchKernelEx
+void launch_stencil_cluster(float* d_out, const float* d_in, int N, int M) {
+    // Set the cluster attribute
+    cudaLaunchAttribute attr[1];
+    attr[0].id = cudaLaunchAttributeClusterDimension;
+    attr[0].val.clusterDim.x = 2;
+    attr[0].val.clusterDim.y = 2;
+    attr[0].val.clusterDim.z = 1;
+
+    cudaLaunchConfig_t config = {};
+    config.gridDim  = dim3((N + TILE_SIZE - 1) / TILE_SIZE,
+                           (M + TILE_SIZE - 1) / TILE_SIZE);
+    config.blockDim = dim3(TILE_SIZE, TILE_SIZE);
+    config.attrs    = attr;
+    config.numAttrs = 1;
+
+    void* args[] = {&d_out, &d_in, &N, &M};
+    cudaLaunchKernelEx(&config, stencil_cluster, args);
+}
+```
 
 ## Caveats
 
@@ -72,6 +114,14 @@ This technique requires Hopper (sm_90+) hardware. The current deployment targets
 - The cluster shape affects performance: 2D shapes suit 2D stencils, 1D suits 1D domain
   decomposition
 - Under MIG, the maximum cluster size may be reduced
+- A committed GroupNorm cluster kernel (3.77x, 035_GroupNorm fp16) shows the full pattern:
+  `cg::this_cluster()` + `cluster.block_rank()`, publish -> `cluster.sync()` ->
+  `cluster.map_shared_rank(&partial, r)` peer reads through Distributed Shared Memory. Four
+  blocks each reduce a chunk of one normalization group, exchange partials, and all compute
+  identical global statistics without a second kernel or atomics. Its host side is the
+  simplest launch form: `__cluster_dims__(4,1,1)` on the kernel plus a plain `<<<>>>` launch
+  with a grid that is a multiple of the cluster size — no `cudaLaunchKernelEx` when the
+  shape is compile-time fixed.
 
 ## Runtime Pitfalls
 
