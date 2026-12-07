@@ -12,8 +12,10 @@ from src.agents.llm import (
     NoResponseError,
     OpenAIChatModel,
     ParseError,
+    _estimate_tokens,
     _reasoning_text,
     _token_stats,
+    llm_request_openai,
     parse_block,
     parse_code_fence,
     parse_field,
@@ -131,6 +133,122 @@ class TokenStatsTests(unittest.TestCase):
         self.assertEqual(stats["answer_tokens"], 3)
 
 
+class _FakeStream:
+    def __init__(self, chunks):
+        self._chunks = list(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+
+class _FakeCompletions:
+    def __init__(self, client):
+        self._client = client
+
+    async def create(self, **kwargs):
+        self._client.calls.append(kwargs)
+        effect = self._client.effects.pop(0)
+        if isinstance(effect, Exception):
+            raise effect
+        return _FakeStream(effect)
+
+
+class _FakeClient:
+    def __init__(self, effects):
+        self.effects = list(effects)
+        self.calls = []
+        self.chat = SimpleNamespace(completions=_FakeCompletions(self))
+
+
+class _HTTP400(Exception):
+    status_code = 400
+
+
+def _chunk(content=None, finish=None, usage=None, choices=None):
+    if choices is None:
+        delta = SimpleNamespace(content=content, reasoning_content=None)
+        choices = [
+            SimpleNamespace(delta=delta, finish_reason=finish, message=None)
+        ]
+    return SimpleNamespace(choices=choices, usage=usage)
+
+
+class UsageReportingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_request_asks_the_gateway_for_usage(self):
+        client = _FakeClient(
+            [[_chunk("hello", finish="stop"), _chunk(choices=[])]]
+        )
+        response = await llm_request_openai(
+            client, [{"role": "user", "content": "hi"}], 1, "m"
+        )
+        self.assertEqual(
+            client.calls[0]["stream_options"], {"include_usage": True}
+        )
+        self.assertEqual(response.generations, ["hello"])
+
+    async def test_usage_only_chunk_with_empty_choices_is_parsed(self):
+        usage = {
+            "prompt_tokens": 20,
+            "completion_tokens": 7,
+            "total_tokens": 27,
+        }
+        client = _FakeClient(
+            [[_chunk("hello", finish="stop"), _chunk(usage=usage, choices=[])]]
+        )
+        response = await llm_request_openai(
+            client, [{"role": "user", "content": "hi"}], 1, "m"
+        )
+        self.assertEqual(response.generations, ["hello"])
+        self.assertEqual(response.usage["prompt_tokens"], 20)
+        self.assertEqual(response.usage["completion_tokens"], 7)
+        self.assertEqual(response.usage["usage_source"], "gateway")
+
+    async def test_stream_options_400_is_retried_without_the_option(self):
+        client = _FakeClient(
+            [_HTTP400("stream_options is unsupported"), [_chunk("hello")]]
+        )
+        with patch("src.agents.llm.logger.warning") as warn:
+            response = await llm_request_openai(
+                client, [{"role": "user", "content": "hi"}], 1, "m"
+            )
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("stream_options", client.calls[0])
+        self.assertNotIn("stream_options", client.calls[1])
+        self.assertEqual(response.generations, ["hello"])
+        self.assertEqual(response.usage["usage_source"], "estimated")
+        self.assertTrue(warn.called)
+        self.assertIn("stream_options", str(warn.call_args))
+
+    async def test_missing_usage_uses_the_mixed_cjk_estimate(self):
+        prompt = "这是一个没有空格的中文提示"
+        answer = "回答也没有空格"
+        client = _FakeClient([[_chunk(answer, finish="stop")]])
+        response = await llm_request_openai(
+            client, [{"role": "user", "content": prompt}], 1, "m"
+        )
+        self.assertEqual(response.usage["usage_source"], "estimated")
+        old_whitespace_estimate = len(prompt.split()) * 4 // 3
+        self.assertGreater(
+            response.usage["prompt_tokens"], old_whitespace_estimate
+        )
+        self.assertGreaterEqual(
+            response.usage["prompt_tokens"], len(prompt)
+        )
+        self.assertGreaterEqual(
+            response.usage["completion_tokens"], len(answer)
+        )
+
+    def test_identifiers_are_counted_by_fragments(self):
+        self.assertGreater(
+            _estimate_tokens("a_b_c_d_e_f"), _estimate_tokens("abcdef")
+        )
+
+
 class TraceTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def _response(text, reasoning, finish_reason):
@@ -204,6 +322,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                     "prompt_tokens",
                     "reasoning_tokens",
                     "answer_tokens",
+                    "usage_source",
                     "elapsed_s",
                     "error",
                 },
@@ -214,6 +333,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["prompt_tokens"], 11)
             self.assertEqual(record["reasoning_tokens"], 2)
             self.assertEqual(record["answer_tokens"], 3)
+            self.assertEqual(record["usage_source"], "gateway")
             self.assertEqual(record["finish"], "completed")
             self.assertIsNone(record["truncation"])
             self.assertIsNotNone(record["elapsed_s"])
@@ -246,6 +366,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["prompt_tokens"], 2)
             self.assertEqual(record["reasoning_tokens"], 0)
             self.assertEqual(record["answer_tokens"], 0)
+            self.assertEqual(record["usage_source"], "estimated")
             self.assertIsNotNone(record["elapsed_s"])
 
     async def test_reasoning_truncation_continues_with_reasoning(self):

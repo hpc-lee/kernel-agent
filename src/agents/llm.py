@@ -68,9 +68,36 @@ class ChatModel(Protocol):
     ) -> str: ...
 
 
+# CJK ideographs / kana / hangul cost roughly one token per character; ASCII
+# prose is about four characters per token, and identifiers are split by the
+# tokenizer into their ``_``-separated fragments.
+_CJK_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\uf900-\ufaff]"
+)
+_IDENTIFIER_RE = re.compile(r"[A-Za-z0-9_]+")
+
+
 def _estimate_tokens(text: str) -> int:
-    """Rough fallback when the service does not return usage."""
-    return max(1, (len(text) + 3) // 4) if text else 0
+    """Mixed fallback estimate when the gateway does not report usage.
+
+    CJK characters are counted ~1 token each, other characters ~4 chars per
+    token, and identifiers are charged per ``_``-separated fragment (a
+    tokenizer does not treat ``my_kernel_name`` as a single word).
+    """
+    if not text:
+        return 0
+    cjk_tokens = len(_CJK_RE.findall(text))
+    remainder = _CJK_RE.sub("", text)
+    tokens = cjk_tokens
+    for match in _IDENTIFIER_RE.finditer(remainder):
+        fragments = [part for part in match.group(0).split("_") if part]
+        if fragments:
+            tokens += sum(max(1, (len(part) + 3) // 4) for part in fragments)
+        else:
+            tokens += 1
+    non_identifier = _IDENTIFIER_RE.sub("", remainder)
+    tokens += (len(non_identifier) + 3) // 4
+    return max(1, tokens)
 
 
 def _token_stats(
@@ -84,7 +111,7 @@ def _token_stats(
 
     The gateway reports exact ``prompt_tokens``, ``completion_tokens``, and
     ``completion_tokens_details.reasoning_tokens``. Missing fields fall back to
-    a character-based estimate.
+    the mixed CJK/ASCII estimate, and ``usage_source`` records which applied.
     """
     usage = usage or {}
     prompt_tokens = usage.get("prompt_tokens")
@@ -112,10 +139,14 @@ def _token_stats(
     reasoning_tokens = int(reasoning_tokens)
     answer_tokens = decode_tokens - reasoning_tokens
 
+    usage_source = (
+        usage.get("usage_source", "gateway") if usage else "estimated"
+    )
     return {
         "prompt_tokens": int(prompt_tokens),
         "reasoning_tokens": reasoning_tokens,
         "answer_tokens": answer_tokens,
+        "usage_source": usage_source,
     }
 
 
@@ -419,6 +450,7 @@ class OpenAIChatModel:
             "prompt_tokens": stats["prompt_tokens"],
             "reasoning_tokens": stats["reasoning_tokens"],
             "answer_tokens": stats["answer_tokens"],
+            "usage_source": stats["usage_source"],
             "elapsed_s": (
                 round(elapsed_s, 3) if elapsed_s is not None else None
             ),
@@ -564,15 +596,30 @@ def _reasoning_text(obj) -> str:
     return "".join(parts)
 
 
+def _is_bad_request(exc: Exception) -> bool:
+    """True for an HTTP 400 rejection from the OpenAI-compatible gateway."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status", None)
+    return status == 400
+
+
 async def llm_request_openai(
     client, messages, n_tasks, model: str, max_tokens: int | None = None
 ) -> LLMResponse:
-    """Streaming generation; thinking is always enabled."""
+    """Streaming generation; thinking is always enabled.
+
+    ``stream_options.include_usage`` asks the gateway to send a final
+    usage-only chunk.  Gateways that predate the option answer HTTP 400; the
+    request is retried once without it and token counts are estimated
+    locally instead of failing the call.
+    """
     args = {
         "model": model,
         "messages": messages,
         "stream": True,
         "n": n_tasks,
+        "stream_options": {"include_usage": True},
     }
     if max_tokens is not None:
         args["max_tokens"] = max_tokens
@@ -585,12 +632,31 @@ async def llm_request_openai(
     usage_info = None
 
     try:
-        stream = await client.chat.completions.create(**args)
+        try:
+            stream = await client.chat.completions.create(**args)
+        except Exception as exc:
+            # Usage reporting is optional; do not fail the call for a
+            # gateway that does not know stream_options.
+            if "stream_options" not in args or not _is_bad_request(exc):
+                raise
+            logger.warning(
+                "Gateway rejected stream_options.include_usage with HTTP 400; "
+                "retrying without usage reporting (token counts will be "
+                f"estimated): {exc}"
+            )
+            args.pop("stream_options", None)
+            stream = await client.chat.completions.create(**args)
+
         async for chunk in stream:
+            # The usage-only chunk has an empty choices list; read usage
+            # before iterating so it is never missed.
             if hasattr(chunk, "usage") and chunk.usage:
                 usage_info = to_dict_recursive(chunk.usage)
+                usage_info["usage_source"] = "gateway"
 
-            for i, choice in enumerate(chunk.choices):
+            for i, choice in enumerate(
+                getattr(chunk, "choices", None) or []
+            ):
                 if i >= len(outputs):
                     continue
 
@@ -618,18 +684,19 @@ async def llm_request_openai(
                         reasonings[i] += _reasoning_text(message)
 
         if not usage_info:
-            usage_info = {
-                "completion_tokens": sum(
-                    len(output.split()) * 4 // 3 for output in outputs
-                ),
-                "prompt_tokens": sum(
-                    len(message["content"].split()) * 4 // 3 for message in messages
-                ),
-                "total_tokens": 0,
-            }
-            usage_info["total_tokens"] = (
-                usage_info["completion_tokens"] + usage_info["prompt_tokens"]
+            prompt_tokens = sum(
+                _estimate_tokens(message.get("content") or "")
+                for message in messages
             )
+            completion_tokens = sum(
+                _estimate_tokens(output) for output in outputs
+            )
+            usage_info = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+                "usage_source": "estimated",
+            }
 
         return LLMResponse(
             deepcopy(messages),
