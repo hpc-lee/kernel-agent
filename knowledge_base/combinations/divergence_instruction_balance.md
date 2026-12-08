@@ -32,9 +32,3 @@ __global__ void relu4(const float4* __restrict__ in,
     out[i] = v;
 }
 ```
-
-## References
-- CUDA C Programming Guide: branch predication, instruction statistics; Nsight Compute Instruction Statistics / Source Counters.
-- CUTLASS `include/cutlass/functional.h` (predicated and branchless operators)
-- CUTLASS `include/cutlass/transform/threadblock/predicated_tile_iterator.h` (predicated loads)
-- Member strategy docs: strategies/predicated_execution.md, strategies/branch_reduction_techniques.md, strategies/instruction_scheduling_optimization.md, strategies/SIMD_operations.md

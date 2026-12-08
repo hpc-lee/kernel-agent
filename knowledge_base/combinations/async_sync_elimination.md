@@ -96,7 +96,3 @@ __global__ void ws_gemm_pipeline(const half* A, const half* B, float* C,
     }
 }
 ```
-
-## References
-- CUTLASS template: include/cutlass/gemm/kernel/sm90_mma_tma_gmma_ss_warpspecialized.hpp (canonical warp-specialized TMA + mbarrier mainloop, referenced by warp_specialization.md)
-- Member strategy docs: strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md

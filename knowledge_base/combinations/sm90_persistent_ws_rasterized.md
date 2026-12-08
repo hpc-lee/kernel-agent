@@ -74,7 +74,3 @@ gemm_persistent_ws(const __grid_constant__ CUtensorMap tma_A,
     }
 }
 ```
-
-## References
-- CUTLASS references: `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (WarpGroupRole Producer/Consumer, static_assert PersistentScheduler, mainloop pipeline with mbarrier), `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (PersistentTileSchedulerSm90, RasterOrder::AlongN, log2_swizzle cluster swizzle), `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (TMA multicast masks)
-- Member strategy docs: strategies/persistent_kernels.md, strategies/warp_specialization.md, strategies/thread_block_cluster.md, strategies/cluster_geometry_tuning.md, strategies/tma_async_copy.md

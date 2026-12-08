@@ -127,8 +127,3 @@ void consumer_wgmma_loop() {
     mbarrier_arrive(empty_bar[(K_TILES - 1) % STAGES]);
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineTmaAsync<Stages>`, `NumProducerThreadEvents = 1`, `K_PIPE_MMAS = 1`, `warpgroup_arrive/commit_batch/wait`, smem rank-3 `PIPE = Stages`)
-- CUTLASS `include/cutlass/gemm/kernel/sm90_gemm_tma_warpspecialized.hpp` (`NumLoadWarpGroups = 1`, `MaxThreadsPerBlock = size(TiledMma) + NumThreadsPerWarpGroup`, `WarpGroupRole {Producer, Consumer}`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md, strategies/register_blocking.md, strategies/tma_swizzle_bank_conflicts.md

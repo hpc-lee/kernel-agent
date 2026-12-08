@@ -109,9 +109,3 @@ void launch_my_kernel(float* data, int N) {
 - **Grid smaller than the work without a grid-stride loop** — tail elements are never processed and the result is silently wrong. Either keep `grid = ceil(n / block)` or make the kernel grid-stride.
 - **Block size not a multiple of the warp size** — the last partial warp wastes lanes; `cudaOccupancyMaxPotentialBlockSize` can return such a value when the limit is odd. Round down to a multiple of 32.
 - **Occupancy query on a different kernel symbol** — a template instantiation or host wrapper passed by mistake yields `cudaErrorInvalidDeviceFunction (98)` or a meaningless block size. Query the exact `__global__` symbol that will be launched.
-
-## References
-
-- CUDA C++ Programming Guide §10.5 "Occupancy" and §10.6 "Launch Bounds"
-- CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSize`, `cudaOccupancyMaxActiveBlocksPerMultiprocessor`, `cudaFuncSetAttribute`
-- CUTLASS `include/cutlass/kernel_hardware_info.h` (`KernelHardwareInfo`) and `include/cutlass/gemm/device/gemm.h` (`get_grid_shape`)

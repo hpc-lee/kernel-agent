@@ -63,10 +63,11 @@ HARD CONSTRAINTS:
 
 LIBRARY BAN:
 HARD CONSTRAINTS:
-- Implement the operator yourself in CUDA. Do NOT include torch/ATen headers or call torch::/at:: APIs.
-- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or any vendor library.
+- Implement the operator in CUDA. Do NOT include torch/ATen headers or call torch::/at:: APIs.
+- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or any vendor library that performs the operator for you.
+- CUTLASS and CuTe ARE allowed (header-only template libraries): their building blocks (layout algebra, copy atoms, MMA atoms, pipeline helpers) may be used directly.
 - Do NOT wrap the driver's reference implementation.
-- Only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX are allowed.
+- Only the CUDA runtime, the C++ standard library, compiler intrinsics, inline PTX, CUTLASS and CuTe are allowed.
 
 ANTI-CHEAT:
 ANTI-CHEAT — STRATEGY `algorithmic_changes` (company audit history):

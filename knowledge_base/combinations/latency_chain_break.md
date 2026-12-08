@@ -82,9 +82,3 @@ __global__ void dot_four_way(float* out, const float* __restrict__ a,
     out[blockIdx.x * blockDim.x + threadIdx.x] = acc;
 }
 ```
-
-## References
-- Member strategy docs: strategies/multiple_accumulators.md, strategies/instruction_reordering.md, strategies/fma_conversion.md
-- CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions" (FMA and instruction throughput)
-- CUDA C++ Best Practices Guide §12.4 "Instruction-Level Parallelism" (independent chains)
-- PTX ISA: `fma.rn.f32`

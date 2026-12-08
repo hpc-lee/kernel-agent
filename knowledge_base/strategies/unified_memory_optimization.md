@@ -43,6 +43,7 @@ A sensible combination of prefetch + advise brings Unified Memory close to the p
 
 ```cuda
 #include <cuda_runtime.h>
+#include <cstdio>
 
 __global__ void compute_kernel(float* data, int N) {
     int idx = blockIdx.x * 256 + threadIdx.x;
@@ -67,21 +68,19 @@ void unified_memory_optimized(int N) {
 
     // === Optimization 1: access hints ===
     // data is mainly used on the GPU; prefer it to reside there
-    cudaMemLocation gpu_loc = {cudaMemLocationTypeDevice, gpu_id};
-    cudaMemAdvise(data, size, cudaMemAdviseSetPreferredLocation, gpu_loc);
+    cudaMemAdvise(data, size, cudaMemAdviseSetPreferredLocation, gpu_id);
     // the GPU will access this data (establish page tables; fewer first-access faults)
-    cudaMemAdvise(data, size, cudaMemAdviseSetAccessedBy, gpu_loc);
+    cudaMemAdvise(data, size, cudaMemAdviseSetAccessedBy, gpu_id);
 
     // === Optimization 2: prefetch to the GPU ===
     // asynchronous prefetch in large contiguous chunks; bandwidth close to cudaMemcpy
-    cudaMemPrefetchAsync(data, size, gpu_loc, 0, stream);
+    cudaMemPrefetchAsync(data, size, gpu_id, stream);
 
     // launch the kernel (same stream; runs after the prefetch completes)
     compute_kernel<<<(N + 255) / 256, 256, 0, stream>>>(data, N);
 
     // === after the compute, if the host needs to read the results, prefetch back ===
-    cudaMemLocation cpu_loc = {cudaMemLocationTypeHost, 0};
-    cudaMemPrefetchAsync(data, size, cpu_loc, 0, stream);
+    cudaMemPrefetchAsync(data, size, cudaCpuDeviceId, stream);
     cudaStreamSynchronize(stream);
 
     // safe to read on the host
@@ -110,13 +109,3 @@ void unified_memory_optimized(int N) {
 - **Unsupported platform** — on systems without full Unified Memory support (some virtualized or WDDM environments) `cudaMemPrefetchAsync`/`cudaMemAdvise` return cudaErrorNotSupported (801), and the advice is ignored at best. Fix/check: query device attributes and fall back to explicit `cudaMalloc` plus `cudaMemcpyAsync`.
 - **Concurrent host and device access** — the host writing a managed buffer while a kernel reads it creates a data race the driver cannot detect, yielding nondeterministic results. Fix/check: synchronize between host and device phases, not just around the prefetch calls.
 - **Managed working set exceeding device memory** — oversubscribing `cudaMallocManaged` beyond HBM makes the driver evict pages during execution, so accesses thrash and the launch can fail with cudaErrorMemoryAllocation (2). Fix/check: size the working set to fit the device or process it in chunks.
-
-## References
-
-- CUDA C++ Programming Guide §24.1.1 "System Requirements for Unified Memory"
-- CUDA C++ Programming Guide §24.1.2.8 "Performance Hints"
-- CUDA C++ Programming Guide §24.1.2.8.1 "Data Prefetching" (cudaMemPrefetchAsync)
-- CUDA C++ Programming Guide §24.1.2.8.3 "Data Usage Hints" (cudaMemAdvise)
-- CUDA Runtime API: `cudaMemPrefetchAsync`
-- CUDA Runtime API: `cudaMemAdvise`
-- Source anchor: CUDA C++ Programming Guide §24.1 "Unified Memory".

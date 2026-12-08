@@ -22,8 +22,3 @@ int swz(int r, int c) { return c ^ (r & (TILE_K - 1)); }
 // load: tile[r][swz(r, c)] = gmem[...];
 // use : value = tile[r][swz(r, c)];
 ```
-
-## References
-- CUDA C Programming Guide: Shared Memory, bank conflicts; CUTLASS: shared-memory layout utilities.
-- CUTLASS `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`)
-- Member strategy docs: strategies/shared_memory_tiling.md, strategies/bank_conflict_padding.md, strategies/access_pattern_swizzling.md

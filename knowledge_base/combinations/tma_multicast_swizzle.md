@@ -124,7 +124,3 @@ __global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast(   // thread_block_
     // ... multi-stage loop with k+STAGES prefetch and per-stage barriers ...
 }
 ```
-
-## References
-- CUTLASS reference: `include/cutlass/gemm/collective/sm90_mma_tma_gmma_ss_warpspecialized.hpp` (multicast mask construction over `Layout<ClusterShape>`, SM90_TMA_LOAD_MULTICAST)
-- Member strategy docs: strategies/thread_block_cluster.md, strategies/tma_async_copy.md, strategies/tma_swizzle_bank_conflicts.md

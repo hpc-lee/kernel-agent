@@ -91,8 +91,3 @@ __global__ void gemm_latency_upgrade(float* C, const float* A, const float* B,
     // epilogue: write acc to C ...
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (multi-stage cp.async prefetch)
-- CUTLASS `include/cutlass/transform/threadblock/predicated_tile_iterator.h` (tile prefetch iterator)
-- Member strategy docs: strategies/double_buffering.md, strategies/cp_async_pipelining.md, strategies/prefetching_strategies.md

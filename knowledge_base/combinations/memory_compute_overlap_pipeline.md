@@ -89,7 +89,3 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
     // epilogue: write acc to C ...
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (multi-stage overlap)
-- Member strategy docs: strategies/memory_compute_overlap.md, strategies/cp_async_pipelining.md, strategies/multi_stage_software_pipeline.md

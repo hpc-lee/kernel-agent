@@ -11,6 +11,7 @@ This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads pe
 - Target is A100-class or the kernel must stay portable across sm_80+
 ## Code Example
 ```cuda
+#include <cuda_fp16.h>
 // sm_80 GEMM mainloop, 128x128x64 CTA tile, BLK_K = 64, Stages = 4
 // Register blocking: TiledMma m16n8k16 (f16 operands, f32 accum), 128x128 fp32 accumulators per CTA
 #define STAGES 4
@@ -22,6 +23,7 @@ This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads pe
 // 4 stages x 16 KB x2 = 128 KB, which fits sm_80 dynamic smem (opt-in!). For fp32
 // operands use STAGES=2 (128 KB) or halve BLK_K.
 // Host: cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BYTES)
+__global__ void sm80_gemm_mainloop() {
 extern __shared__ __half smem_h[];
 auto sA = reinterpret_cast<__half(*)[BLK_M][BLK_K]>(smem_h); // [STAGES][BLK_M][BLK_K] (BLK_M, BLK_K, PIPE) [multi_stage_software_pipeline]
 auto sB = reinterpret_cast<__half(*)[BLK_N][BLK_K]>(smem_h + STAGES*BLK_M*BLK_K); // [STAGES][BLK_N][BLK_K] (BLK_N, BLK_K, PIPE)
@@ -35,8 +37,8 @@ int pipe_read = 0;
 int pipe_write = STAGES - 1;
 // register double-buffer of A/B fragments [double_buffering (regs)]
 // K_BLOCKS = BLK_K / MMA_K = 4 blocks of m16n8k16 in registers
-__half rA[K_BLOCKS][...]; // per-thread A fragment (MMA_M x MMA_K), f16 operands
-__half rB[K_BLOCKS][...]; // per-thread B fragment (MMA_N x MMA_K)
+__half rA[K_BLOCKS][FRAG_WORDS]; // per-thread A fragment (MMA_M x MMA_K), f16 operands
+__half rB[K_BLOCKS][FRAG_WORDS]; // per-thread B fragment (MMA_N x MMA_K)
 float acc[M][N]; // per-thread accumulator block, f32 [register_blocking]
 // load first K-blocks from smem stage 0 into registers (prefetch)
 for (int kb = 0; kb < K_BLOCKS; ++kb) ldmatrix(rA[kb], sA[pipe_read], kb), ldmatrix(rB[kb], sB[pipe_read], kb);
@@ -73,7 +75,5 @@ pipe_read = (pipe_read + 1) % STAGES;
 }
 __pipeline_wait_prior(0); // drain remaining copies
 __syncthreads();
+}
 ```
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (CollectiveMma for `MainloopSm80CpAsync` / `MainloopSm80CpAsyncUnpredicated`; `cp_async_wait<Stages-2>`, `K_BLOCK_MAX`, round-robin pipe indices)
-- Member strategy docs: strategies/cp_async_pipelining.md, strategies/multi_stage_software_pipeline.md, strategies/mma_sync_instructions.md, strategies/register_blocking.md, strategies/double_buffering.md

@@ -99,7 +99,3 @@ __global__ void gemm_ws_realloc(const half* A, const half* B, float* C, int M, i
     }
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/arch/reg_reconfig.h` (`warpgroup_reg_dealloc/alloc`)
-- Member strategy docs: strategies/setmaxnreg_register_reallocation.md, strategies/warp_specialization.md, strategies/wgmma_async.md

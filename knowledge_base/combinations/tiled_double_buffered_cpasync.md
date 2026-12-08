@@ -92,8 +92,3 @@ __global__ void gemm_tiled_double_cpasync(float* C, const float* A, const float*
     // epilogue: write acc to C ...
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (multi-stage cp.async mainloop)
-- CUTLASS `include/cutlass/transform/threadblock/predicated_tile_iterator.h` (tile iterator)
-- Member strategy docs: strategies/shared_memory_tiling.md, strategies/double_buffering.md, strategies/cp_async_pipelining.md

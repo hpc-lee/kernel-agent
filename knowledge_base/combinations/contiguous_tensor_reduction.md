@@ -91,7 +91,3 @@ __global__ void reduce_contiguous(const float* src, float* dst,
     }
 }
 ```
-
-## References
-- CUTLASS reference: `include/cutlass/reduction/kernel/tensor_reduce_affine_contiguous.h` (AlignedArray vector loads with VectorLength, kBatchSize=4 batched load-then-reduce loop, per-thread VectorLength accumulator reduced to scalar, shared workspace with thread_count-halving reduce, idx_linear = blockIdx.y*blockDim.y+threadIdx.y outer mapping, gridDim.z>1 workspace redirect)
-- Member strategy docs: strategies/vectorized_memory_access.md, strategies/memory_coalescing_optimization.md, strategies/block_reduction_pattern.md, strategies/instruction_reordering.md, strategies/grid_size_optimization.md

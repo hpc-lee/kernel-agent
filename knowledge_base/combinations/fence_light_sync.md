@@ -89,9 +89,3 @@ __global__ void warp_handoff(float* out, const float* in, int n) {
         out[blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5)] = v;
 }
 ```
-
-## References
-- Member strategy docs: strategies/reduce_synchronization_frequency.md, strategies/warp_level_synchronization.md, strategies/cooperative_groups.md
-- CUDA C++ Programming Guide §10.6 "Synchronization Functions" (`__syncthreads`, `__syncwarp`, `__threadfence`)
-- CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions"
-- Cooperative Groups documentation: `thread_block`, `tiled_partition`, `grid_group`

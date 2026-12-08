@@ -128,9 +128,3 @@ __device__ __forceinline__ int tiled_index(int row, int col, int major_tile) {
 - **Vectorized access through a permuted layout** — a `float4` load whose 16-byte alignment no longer holds raises `cudaErrorMisalignedAddress (716)`. Keep vector groups contiguous in the physical layout or fall back to scalar accesses.
 - **Pitch not passed to all consumers** — a callee assumes `rows * cols` while the producer allocated padded rows; reads land in the wrong row and can run past the allocation, raising `cudaErrorIllegalAddress (700)`.
 - **In-place permutation** — converting AoS to SoA in the same buffer overwrites elements that have not been read yet. Use a separate destination or a tiled in-place transpose with a barrier.
-
-## References
-
-- CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (coalescing) and §9.1 "Shared Memory" (bank conflicts)
-- CUTLASS `include/cute/layout.hpp` (`Layout`, `make_layout`, `composition`), `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`)
-- CUTLASS `include/cutlass/layout/matrix.h` (`RowMajor`, `ColumnMajor`) and `include/cutlass/layout/tensor.h` (`TensorNHWC`, `TensorNCHW`)

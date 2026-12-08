@@ -35,15 +35,21 @@ hi/lo split can physically happen**:
 
 ## Code Example
 ```cuda
-// Pseudocode: tf32 and mma_sync_m16n8k8 stand for the PTX tf32 type and
+// Pseudocode: round_to_tf32 materializes the PTX tf32 bit pattern in a float,
+// and mma_sync_m16n8k8 stands for the
 // mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 helper.
 // sm_80 3xTF32 warp-level GEMM (per 64x64 warp tile, m16n8k8 mma.sync)
 // tensor_core_precision_tuning: TF32 mode + big/small split for FP32 accuracy
 
+// TF32 operands are floats with the low 13 mantissa bits cleared.
+__device__ __forceinline__ float round_to_tf32(float x) {
+  return __int_as_float(__float_as_int(x) & 0xFFFFE000);
+}
+
 // --- split one fp32 fragment into big + small tf32 fragments --------------------
 // big   = convert_to_tf32(fp32)         // 19-bit mantissa rounded to 10 bits
 // small = convert_to_tf32(fp32 - big)   // residual, again 10 bits
-void split_frag(const float* f32, tf32* big, tf32* small, int n) {
+void split_frag(const float* f32, float* big, float* small, int n) {
   for (int i = 0; i < n; ++i) {
     big[i]   = round_to_tf32(f32[i]);
     small[i] = round_to_tf32(f32[i] - float(big[i]));
@@ -52,8 +58,8 @@ void split_frag(const float* f32, tf32* big, tf32* small, int n) {
 
 // --- one warp-level output tile -----------------------------------------------
 // A_frag, B_frag arrive as big/small halves; D is the fp32 accumulator block
-void mma_3xtf32(float* D, const tf32* Abig, const tf32* Asmall,
-                const tf32* Bbig, const tf32* Bsmall) {
+void mma_3xtf32(float* D, const float* Abig, const float* Asmall,
+                const float* Bbig, const float* Bsmall) {
   // 3x mma.sync, all accumulating into D          [mma_sync_instructions]
   mma_sync_m16n8k8(D, Asmall, Bbig,  D);   // smallA x bigB   (order chosen for
   mma_sync_m16n8k8(D, Abig,   Bsmall, D);  // bigA   x smallB  register reuse)
@@ -63,15 +69,12 @@ void mma_3xtf32(float* D, const tf32* Abig, const tf32* Asmall,
 
 // --- serpentine iteration over the register tile --------------------------------
 // MmaIterations::kRow x kColumn accumulator fragments, serpentine n order
+__global__ void serpentine_over_register_tile() {
 for (int m = 0; m < ROW_TILES; ++m) {                 // [register_blocking]
   for (int n = 0; n < COL_TILES; ++n) {               // [multiple_accumulators]
     int n_serp = (m % 2) ? (COL_TILES - 1 - n) : n;   // reuse Rb across iterations
     mma_3xtf32(D[m][n_serp], Abig[m], Asmall[m], Bbig[n_serp], Bsmall[n_serp]);
   }
 }
+}
 ```
-
-## References
-- CUTLASS `examples/27_ampere_3xtf32_fast_accurate_tensorop_gemm/27_ampere_3xtf32_fast_accurate_tensorop_gemm.cu` (big/small split formulas, `Gemm_3xTF32` device GEMM)
-- CUTLASS `include/cutlass/gemm/warp/mma_tensor_op_fast_f32.h` (`MmaTensorOpFastF32`, `TensorFloat32Op::k3xTF32/k4xTF32`, 3-call mma sequence, serpentine visitation, `ConvertAndPackAccurateF32`)
-- Member strategy docs: strategies/tensor_core_precision_tuning.md, strategies/mma_sync_instructions.md, strategies/register_blocking.md, strategies/multiple_accumulators.md

@@ -51,8 +51,3 @@ void run_fused_pipeline(float* d_out, const float* d_in, int N, int iters) {
     cudaStreamDestroy(stream);
 }
 ```
-
-## References
-- CUDA Runtime API: `cudaGraphCreate`, `cudaGraphInstantiate`, `cudaGraphLaunch`, `cudaMallocAsync`
-- CUTLASS device launch path: `include/cutlass/gemm/device/gemm.h` (`Gemm::run`)
-- Member strategy docs: strategies/stream_ordered_allocation.md, strategies/cuda_graphs.md

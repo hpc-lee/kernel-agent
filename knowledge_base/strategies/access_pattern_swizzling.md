@@ -112,9 +112,3 @@ the buffer scalar-only.
 - **Morton/Z-order assumes power-of-two tiles** (see Caveats): other tile
 dimensions make the bit-interleave emit out-of-range addresses; use an
 XOR swizzle instead.
-## References
-- CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (Shared Memory)
-- NVIDIA Developer Blog: "An Efficient Matrix Transpose in CUDA C/C++"
-- CUTLASS: `include/cute/swizzle.hpp` (a general-purpose swizzle operator library)
-- "Demystifying GPU Microarchitecture through Microbenchmarking" (Wong et al., ISPASS 2010)
-- Source anchor: CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses". CUTLASS/CuTe implements the corresponding structure in `include/cute/swizzle.hpp`.

@@ -57,9 +57,3 @@ __global__ void stencil_blocked(const float* __restrict__ in,
     }
 }
 ```
-
-## References
-- CUDA C Programming Guide: Device Memory Accesses, cache blocking; CUDA C Best Practices Guide: prefetching and loop unrolling.
-- CUTLASS `include/cutlass/gemm/threadblock/mma_multistage.h` (shared-memory tile reuse)
-- CUTLASS `include/cutlass/transform/threadblock/predicated_tile_iterator.h` (tile prefetch iterators)
-- Member strategy docs: strategies/cache_blocking_algorithms.md, strategies/prefetching_strategies.md, strategies/double_buffering.md

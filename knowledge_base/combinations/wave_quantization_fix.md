@@ -52,7 +52,3 @@ void launch_wave_aligned(float* data, int N) {
     aligned_drain_kernel<<<aligned_blocks, block_size>>>(data, N);
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (persistent and rasterized schedulers)
-- Member strategy docs: strategies/grid_wave_alignment.md, strategies/tail_effect_mitigation.md

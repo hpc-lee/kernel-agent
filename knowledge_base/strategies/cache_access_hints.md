@@ -121,9 +121,8 @@ void setup_memory_hints(float* streaming_data, size_t stream_size,
 // Most useful on heterogeneous systems (multi-GPU / CPU+GPU)
 void prefetch_data(float* data, size_t size, int device, cudaStream_t stream) {
     // Hint: the data will be accessed by the specified device; migrate it early.
-    // Current signature (CUDA 12+): (devPtr, count, cudaMemLocation, flags, stream)
-    cudaMemLocation loc = {cudaMemLocationTypeDevice, device};
-    cudaMemPrefetchAsync(data, size, loc, 0, stream);
+    // CUDA 11.x signature: (devPtr, count, dstDevice, stream)
+    cudaMemPrefetchAsync(data, size, device, stream);
 }
 
 // Example 5: .cv load -- fetch from memory again, do not cache
@@ -171,14 +170,3 @@ __device__ __forceinline__ float load_volatile(const float* ptr) {
 - **Hint API unsupported or misapplied** — cudaMemAdvise/cudaMemPrefetchAsync on non-managed or non-UVA memory, and L2 policy windows on pre-sm_80 devices, fail with cudaErrorInvalidValue (1) or cudaErrorNotSupported (801); an ignored status leaves the policy unapplied. Fix/check: gate on device attributes and check every return code.
 - **ld.global PTX on a non-global address** — passing a shared/local pointer through the inline `l` constraint to `ld.global` performs a global-space access on a non-global address, faulting with cudaErrorIllegalAddress (700). Fix/check: restrict PTX cache operators to known-global pointers and use __ldg for generic ones.
 - **.cv used broadly** — forcing every load to refetch from memory serializes the loop and erases cache benefits. Fix/check: reserve .cv for genuine coherence needs and measure against plain loads.
-
-## References
-
-- PTX ISA §9.7.9.1 "Cache Operators" (`.ca`, `.cg`, `.cs`, `.lu`, `.cv`, `.nc`)
-- CUDA C++ Programming Guide §6.2.3 "Device Memory L2 Access Management" (L2 cache)
-- CUDA C++ Programming Guide §10.10 "Read-Only Data Cache Load Function" (`__ldg`)
-- CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (L1/L2 caching of global loads)
-- CUDA Runtime API: `cudaMemAdvise`, `cudaMemPrefetchAsync`
-- NVIDIA Volta Architecture Whitepaper (L1 / L2 cache architecture)
-- NVIDIA Ampere Architecture Whitepaper (L2 persistence, etc.)
-- Source anchor: PTX ISA §9.7.9.1 "Cache Operators". CUTLASS/CuTe implements the corresponding structure in `include/cutlass/arch/memory.h`.

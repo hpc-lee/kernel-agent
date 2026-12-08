@@ -106,7 +106,3 @@ void consumer_wgmma_loop() {
     mbarrier_arrive(empty_bar[(K_TILES - 1) % STAGES]);
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm90_mma_multistage_gmma_rs_warpspecialized.hpp` (CollectiveMma for `MainloopSm90CpAsyncGmmaRmemAWarpSpecialized<Stages, ClusterShape, KernelSchedule>`; `PipelineAsync<Stages>`, `cpasync_barrier_arrive`, smem->rmem A copy atoms, in-smem B transpose, `warpgroup_wait<2>`)
-- Member strategy docs: strategies/cp_async_pipelining.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md

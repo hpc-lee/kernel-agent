@@ -359,14 +359,3 @@ change: element type, tile shape, tensor rank/geometry, and the compute loop.
 - **Coordinates are element indices in descriptor dim order** — the hardware zero-fills
   out-of-range coordinates (`CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE`), so a swapped or wrong-scale
   coordinate does NOT crash: it silently reads the wrong region and fails numerics verification.
-
-## References
-
-- CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using the Tensor Memory
-  Accelerator (TMA)"
-- Hopper Tuning Guide: "Leveraging the Tensor Memory Accelerator"
-- PTX ISA: `cp.async.bulk.tensor` instructions
-- CUTLASS CuTe: `include/cute/arch/copy_sm90_tma.hpp`
-- NVIDIA Developer Blog: "Hopper Architecture Whitepaper"
-- `cuda::pipeline` and `cuda::barrier` (libcu++)
-- Source anchor: CUDA C++ Programming Guide §10.29 "Asynchronous Data Copies using TMA". CUTLASS/CuTe implements the corresponding structure in `include/cute/arch/copy_sm90_tma.hpp`.

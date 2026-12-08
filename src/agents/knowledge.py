@@ -48,16 +48,14 @@ STRATEGY_SECTIONS = (
     "Code Example",
     "Caveats",
     "Runtime Pitfalls",
-    "References",
 )
-# The company combination sample has five sections; all 30 checked-in
-# combination documents follow it.
+# The combination documents use four sections; all checked-in combination
+# documents follow it.
 COMBINATION_SECTIONS = (
     "Overview",
     "Principle",
     "Applicable Scenarios",
     "Code Example",
-    "References",
 )
 GENERATION_SECTIONS = (
     "Principle",
@@ -109,9 +107,6 @@ _COMPLEX_CODE_TOKENS = (
     "cudagraph",
 )
 _VENDOR_CODE_TOKENS = (
-    "cutlass",
-    "cute::",
-    "cute/",
     "cublas",
     "cudnn",
     "cusparse",
@@ -290,11 +285,10 @@ def applicable(sm_list: frozenset[str] | None, gpu_sm: str) -> bool:
 def _generation_excerpt(
     sections: dict[str, str], include_code_example: bool = True
 ) -> str:
-    """Generation sections, ending before ``References``.
+    """Implementation sections injected into the model prompt.
 
-    References are provenance for humans; they are not implementation
-    guidance and are kept out of the model prompt. Code Example is included
-    only when the document uses an API that benefits from a few-shot example.
+    Code Example is included only when the document uses an API that
+    benefits from a few-shot example.
     """
     parts = []
     for name in GENERATION_SECTIONS:
@@ -332,9 +326,9 @@ def _needs_code_example(
 
     Documents whose Code Example is an upstream reference are documentation
     only and are never injected. Otherwise, code that uses an explicit
-    low-level API gets the example; common patterns do not. Vendor calls are
-    excluded (the generation prompt bans those libraries), but vendor names
-    in comments do not disqualify an otherwise native-CUDA example.
+    low-level API gets the example; common patterns do not. Calls to banned
+    vendor libraries are excluded (CUTLASS and CuTe are permitted), but
+    vendor names in comments do not disqualify an otherwise native example.
     """
     if name in _HIDE_CODE_EXAMPLES:
         return False

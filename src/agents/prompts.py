@@ -1218,13 +1218,16 @@ def build_generation_prompt(
         _section(
             "LIBRARY BAN",
             "HARD CONSTRAINTS:\n"
-            "- Implement the operator yourself in CUDA. Do NOT include "
-            "torch/ATen headers or call torch::/at:: APIs.\n"
-            "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, "
-            "Thrust, NCCL, or any vendor library.\n"
+            "- Implement the operator in CUDA. Do NOT include torch/ATen "
+            "headers or call torch::/at:: APIs.\n"
+            "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, "
+            "or any vendor library that performs the operator for you.\n"
+            "- CUTLASS and CuTe ARE allowed (header-only template libraries): "
+            "their building blocks (layout algebra, copy atoms, MMA atoms, "
+            "pipeline helpers) may be used directly.\n"
             "- Do NOT wrap the driver's reference implementation.\n"
             "- Only the CUDA runtime, the C++ standard library, compiler "
-            "intrinsics, and inline PTX are allowed.",
+            "intrinsics, inline PTX, CUTLASS and CuTe are allowed.",
         ),
         _section("ANTI-CHEAT", cheating),
         _section(
@@ -1299,9 +1302,10 @@ def build_repair_prompt(
         "to a private stream outside the timed window. Fix the real defect "
         "instead.\n"
         "- Do NOT include torch/ATen headers or call torch::/at:: APIs, and "
-        "do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, "
+        "do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, "
         "NCCL, or any vendor library. Use only the CUDA runtime, the C++ "
-        "standard library, compiler intrinsics, and inline PTX.\n"
+        "standard library, compiler intrinsics, and inline PTX. CUTLASS and "
+        "CuTe are permitted.\n"
         "- Change the minimum necessary to clear the error and pass "
         "validation. The rest of the code is presumed correct — leave it "
         "byte-for-byte identical where it is not implicated in the error.\n"
@@ -1443,9 +1447,9 @@ def build_reformat_prompt(
         _section(
             "LIBRARY BAN",
             "Preserve the kernel-only constraint: do NOT use torch/ATen, "
-            "cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS, CUB, Thrust, NCCL, or "
+            "cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or "
             "any vendor library. Use plain CUDA, the C++ standard library, "
-            "intrinsics, and inline PTX.",
+            "intrinsics, and inline PTX. CUTLASS and CuTe are permitted.",
         ),
         _section(
             "RESPONSE FORMAT",

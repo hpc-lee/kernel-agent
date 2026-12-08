@@ -55,7 +55,3 @@ __global__ void gemm_stream_k(const half* A, const half* B, float* C,
     }
 }
 ```
-
-## References
-- CUTLASS reference: `include/cutlass/gemm/kernel/sm90_tile_scheduler_stream_k.hpp` (PersistentTileSchedulerSm90StreamK: WorkTileInfo with k_tile_count/k_tile_remaining/is_final_split, reduction workspace + lock workspace, wait_eq/wait_lt/arrive_inc, BlockStripedReduce store/reduce/load_add, separate reduction units)
-- Member strategy docs: strategies/persistent_kernels.md, strategies/workload_balancing.md, strategies/tail_effect_mitigation.md, strategies/atomic_optimization.md, strategies/grid_wave_alignment.md

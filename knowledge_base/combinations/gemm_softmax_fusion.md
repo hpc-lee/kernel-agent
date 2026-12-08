@@ -67,7 +67,3 @@ __global__ void gemm_softmax_fused(const float* A, const float* B,
 // Host side: single launch — kernel_fusion removed the separate softmax kernel and
 // the intermediate global buffer.
 ```
-
-## References
-- CUTLASS: examples/35_gemm_softmax/gemm_with_softmax.h, examples/35_gemm_softmax/gemm_with_epilogue_visitor.h, include/cutlass/epilogue/threadblock/epilogue_visitor_with_softmax.h (EpilogueVisitorSoftmax: warp-reduced max/sum, fast_exp, partial-row final reduction)
-- Member strategy docs: strategies/fused_operations.md, strategies/warp_reduction_pattern.md, strategies/warp_level_primitives.md, strategies/fast_math_optimization.md

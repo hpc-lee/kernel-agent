@@ -72,8 +72,3 @@ void mma_loop() {
 // register_tiling_gemm now applies to that TMEM->register epilogue fragment handling
 // (the mainloop reads A/B purely through smem descriptors — no operand register fragments).
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm100_mma_warpspecialized.hpp` (CollectiveMma for `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount, AccumulatorPipelineStageCount, ClusterShape, ArchTag>`; `PipelineTmaUmmaAsync`, `is_tmem` accumulators, `accumulator_pipeline.producer_acquire`, `UMMA::ScaleOut`, TMA 2SM atoms)
-- CUTLASS `include/cutlass/gemm/kernel/sm100_gemm_tma_warpspecialized.hpp` (`WarpCategory {MMA, Sched, MainloopLoad, EpilogueLoad, Epilogue}`, TMEM allocator + `TmemAllocBarrier`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md, strategies/register_blocking.md

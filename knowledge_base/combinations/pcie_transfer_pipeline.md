@@ -84,8 +84,3 @@ void pipeline_batches(const float* h_in, float* h_out, int n_batches, int batch_
     // clean up (cudaFreeHost / cudaFree / cudaStreamDestroy)
 }
 ```
-
-## References
-- CUDA Runtime API: `cudaMemcpyAsync`, `cudaHostAlloc`, `cudaStreamCreate`, `cudaEventRecord`
-- CUTLASS device launch path used by the compute stage: `include/cutlass/gemm/device/gemm.h`
-- Member strategy docs: strategies/transfer_optimization.md, strategies/pipeline_parallelism.md, strategies/asynchronous_execution.md

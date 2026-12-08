@@ -34,25 +34,29 @@ Once register pressure drops below a certain threshold, the occupancy gain bring
 ```cuda
 // Pseudocode: load_tile/store_small_tile and the tile sizes are placeholders.
 // Before: 16 float accumulators per thread (128x128 tile version)
-float acc[16] = {0.0f};
-for (int k = 0; k < K; k += BK) {
-    load_tile();
-    for (int i = 0; i < 16; i++) acc[i] += a[i] * b[i];
+__global__ void accumulate_before() {
+    float acc[16] = {0.0f};
+    for (int k = 0; k < K; k += BK) {
+        load_tile();
+        for (int i = 0; i < 16; i++) acc[i] += a[i] * b[i];
+    }
 }
 
 // After: smaller tile + streaming computation, only 4 accumulators per thread
-float acc[4] = {0.0f};  // registers halved
-for (int m = 0; m < M; m += BM_SMALL) {
-    for (int n = 0; n < N; n += BN_SMALL) {
-        for (int k = 0; k < K; k += BK) {
-            load_small_tile();
+__global__ void accumulate_after() {
+    float acc[4] = {0.0f};  // registers halved
+    for (int m = 0; m < M; m += BM_SMALL) {
+        for (int n = 0; n < N; n += BN_SMALL) {
+            for (int k = 0; k < K; k += BK) {
+                load_small_tile();
+                #pragma unroll
+                for (int i = 0; i < 4; i++) acc[i] += a[i] * b[i];
+            }
+            store_small_tile(acc);
+            // Reset to zero; do not reuse accumulators across tiles
             #pragma unroll
-            for (int i = 0; i < 4; i++) acc[i] += a[i] * b[i];
+            for (int i = 0; i < 4; i++) acc[i] = 0.0f;
         }
-        store_small_tile(acc);
-        // Reset to zero; do not reuse accumulators across tiles
-        #pragma unroll
-        for (int i = 0; i < 4; i++) acc[i] = 0.0f;
     }
 }
 ```
@@ -71,11 +75,3 @@ for (int m = 0; m < M; m += BM_SMALL) {
 - **Occupancy becomes shared-memory-limited** — moving arrays from registers to __shared__ raises per-block smem instead of lowering occupancy pressure, and dynamic smem past the default limit fails the launch with cudaErrorInvalidValue (1). Fix/check: recompute occupancy for both limits and call cudaFuncSetAttribute when opting into large dynamic smem.
 - **Edge strips lost after shrinking tiles** — smaller BM/BN no longer divide M/N and the updated loops drop their predicates, so a strip of the output is never written or a read runs past the last tile (cudaErrorIllegalAddress (700)). Fix/check: keep explicit row/col predicates on every load/store and test non-multiple dimensions.
 - **No occupancy change from the smaller register count** — register allocation is rounded to a fixed granularity, so shaving a couple of registers leaves the resident-warp count unchanged. Fix/check: read the ptxas register count and recompute blocks per SM before restructuring further.
-
-## References
-
-- CUDA C++ Programming Guide §8.2 "Maximize Utilization" (§8.2.3 "Multiprocessor Level")
-- CUDA C++ Programming Guide §10.38 "Launch Bounds"
-- CUDA C++ Best Practices Guide §11.1 "Occupancy"
-- Nsight Compute Profiling Guide: `launch__occupancy_limit_registers` metric
-- Source anchor: CUDA C++ Programming Guide §8.2.3 "Multiprocessor Level" and §10.38 "Launch Bounds".

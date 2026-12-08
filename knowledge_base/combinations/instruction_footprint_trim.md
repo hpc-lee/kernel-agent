@@ -74,9 +74,3 @@ trimmed_grid_stride(float* __restrict__ out, const float* __restrict__ in,
     }
 }
 ```
-
-## References
-- Member strategy docs: strategies/loop_fusion_optimization.md, strategies/constant_memory_usage.md, strategies/loop_unrolling.md
-- CUDA C++ Programming Guide §5.4 "Maximize Instruction Throughput" (instruction cache and fetch behavior)
-- CUDA C++ Programming Guide §10.2.5.1 "Constant Memory" (`__constant__` and the constant cache)
-- CUDA C++ Best Practices Guide §12.1 "Arithmetic Instructions" (loop unrolling and code size)

@@ -5,9 +5,8 @@ The filename MUST match the technique name exactly (`<technique>.md`).
 
 The strategy selection menu uses each document's Overview and Applicable
 Scenarios. When a strategy is picked, generation receives Principle,
-Implementation Notes, Code Example, Caveats, and Runtime Pitfalls. The
-`## References` section is kept for human provenance and is NOT injected into
-the prompt. `## Code Example` is injected only for low-level APIs the model is
+Implementation Notes, Code Example, Caveats, and Runtime Pitfalls.
+`## Code Example` is injected only for low-level APIs the model is
 likely to hallucinate (sm_90+ techniques, or code using cp.async / mbarrier /
 wgmma / tcgen05 / TMA / cluster / TF32 / inline PTX); common patterns
 (vectorization, tiling, unrolling, occupancy) omit it. If the file is missing,
@@ -33,7 +32,6 @@ Total: 99 strategy documents, matching the 99 techniques in the 24-bottleneck se
 ## Code Example
 ## Caveats
 ## Runtime Pitfalls
-## References
 ```
 
 ## Document Index by Bottleneck Category

@@ -70,8 +70,3 @@ void consumer_loop() {
     }
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm90_sparse_mma_tma_gmma_ss_warpspecialized.hpp` (CollectiveMma for `MainloopSm90TmaGmmaWarpSpecializedSparse<Stages, ClusterShape, KernelSchedule>`; 3 TMA streams A/E/B under one `PipelineTmaAsync<Stages>` barrier, `make_zip_tensor(tCrA, tErE)` sparse wgmma, `K_PIPE_MMAS` gating)
-- CUTLASS `include/cutlass/gemm/collective/builders/sm90_sparse_config.inl` (`ElementASparsity == 2`, 4-bit metadata per chunk, 2 bits/element FP16/BF16, 4 bits TF32)
-- Member strategy docs: strategies/compression_techniques.md, strategies/tma_async_copy.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/wgmma_async.md

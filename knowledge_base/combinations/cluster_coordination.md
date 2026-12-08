@@ -28,8 +28,3 @@ Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30
   https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
 
 This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
-
-## References
-- CUTLASS `include/cute/arch/cluster_sm90.hpp` (cluster launch and cluster-wide barriers)
-- CUTLASS `include/cutlass/gemm/kernel/sm90_tile_scheduler.hpp` (cluster-aware tile scheduling)
-- Member strategy docs: strategies/cooperative_groups.md, strategies/thread_block_cluster.md

@@ -129,9 +129,3 @@ void update_and_launch(cudaGraphExec_t exec, cudaGraphNode_t kernel_node,
 - **Forked capture streams never rejoined** — when capture forks work onto side streams, the fork must be joined back to the origin stream with an event before `cudaStreamEndCapture`, otherwise the side-stream work is missing from the graph or the capture is reported as invalid. Fix/check: record an event on each forked stream, make the origin stream wait on it, and only then end capture.
 - **Only one node of a multi-node chain updated** — changing the producer node's output pointer but not the consumer node's input pointer leaves the graph reading the old buffer, so the replay runs cleanly and computes results from stale data. Fix/check: update every node that references a changed buffer in the same pass, or rebuild the graph when buffer bindings change.
 - **Graph rebuilt on every call** — instantiating a new graph inside the hot loop costs more than the plain launches it replaces, so latency rises instead of falling with no CUDA error. Fix/check: build once per shape and cache the `cudaGraphExec_t`, rebuilding only when pointers or launch geometry change.
-
-## References
-
-- CUDA C++ Programming Guide §6.2.8.7 "CUDA Graphs"
-- CUDA C++ Programming Guide §6.2.8.7.3 "Creating a Graph Using Stream Capture"
-- CUDA Runtime API: `cudaGraphCreate`, `cudaGraphLaunch`, `cudaStreamBeginCapture`

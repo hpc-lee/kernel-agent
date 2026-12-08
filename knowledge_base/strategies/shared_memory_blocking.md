@@ -101,9 +101,3 @@ gemm_shared<<<grid, block>>>(C, A, B, M, N, K);
 - **Static tile above 48 KB** — `__shared__ float tile[128][128]` exceeds the static limit and fails to compile or to launch with `cudaErrorLaunchOutOfResources (701)`. Switch to extern dynamic shared memory and set `cudaFuncAttributeMaxDynamicSharedMemorySize`.
 - **Boundary load reads past the matrix** — a tile whose origin is near the edge loads `A[row * K + k0 + threadIdx.x]` without the `row < M` / `k0 + threadIdx.x < K` guard, raising `cudaErrorIllegalAddress (700)`. Predicate every tile load and zero-fill the halo.
 - **Dynamic shared memory size mismatch** — the launch's dynamic smem argument is smaller than the kernel's indexing assumes, so threads write past the allocation and corrupt other blocks' data or fault. Pass the exact tile bytes and query occupancy with the same size.
-
-## References
-
-- CUDA C++ Programming Guide §8.3 "Shared Memory" (latency, bandwidth, bank conflicts) and §10.5 "Occupancy"
-- CUTLASS `include/cutlass/gemm/threadblock/mma_multistage.h` and `include/cutlass/gemm/threadblock/mma_base.h` (shared-memory operand tiles)
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (multi-stage shared-memory mainloop)

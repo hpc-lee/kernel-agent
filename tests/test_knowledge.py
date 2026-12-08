@@ -81,7 +81,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertEqual(tuple(doc.sections), STRATEGY_SECTIONS)
         self.assertTrue(doc.generation_excerpt.startswith("## Principle"))
         self.assertIn("Implementation Notes", doc.generation_excerpt)
-        self.assertTrue(doc.sections["References"])
+        self.assertNotIn("References", doc.sections)
         self.assertNotIn("## References", doc.generation_excerpt)
 
     def test_combination_document_shape(self):
@@ -91,7 +91,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIn("cp_async_pipelining", combo.members)
         self.assertTrue(combo.generation_excerpt.startswith("## Principle"))
         self.assertIn("Code Example", combo.generation_excerpt)
-        self.assertTrue(combo.sections["References"])
+        self.assertNotIn("References", combo.sections)
         self.assertNotIn("## References", combo.generation_excerpt)
 
     def test_common_strategy_omits_code_example_from_prompt(self):
@@ -110,19 +110,20 @@ class KnowledgeLoadTests(unittest.TestCase):
 
     def test_vendor_names_and_links_stay_out_of_the_prompt(self):
         # The prompt keeps the implementation approach and the API/instruction
-        # names, including the new local Code Examples, but never vendor
-        # library names, upstream URLs, or commit hashes.
+        # names, including the new local Code Examples, but never banned
+        # vendor library names (CUTLASS/CuTe are permitted), upstream URLs,
+        # or commit hashes.
         doc = self.kb.combination_doc("sm90_gemm_tma_warpspecialized")
         excerpt = doc.generation_excerpt
         self.assertIn("wgmma.mma_async", excerpt)
         self.assertIn("mbarrier", excerpt)
-        for token in ("cutlass", "github.com", "dc45f979"):
+        for token in ("cublas", "github.com", "dc45f979"):
             self.assertNotIn(token, excerpt.lower())
 
         strategy = self.kb.strategy_doc("tma_async_copy")
         self.assertIn("cp.async.bulk.tensor", strategy.generation_excerpt)
         self.assertIn("mbarrier", strategy.generation_excerpt)
-        self.assertNotIn("cutlass", strategy.generation_excerpt.lower())
+        self.assertNotIn("cublas", strategy.generation_excerpt.lower())
 
     def test_hidden_code_example_is_not_injected(self):
         for name in ("tcgen05_blackwell", "dynamic_parallelism"):
@@ -153,10 +154,10 @@ class KnowledgeLoadTests(unittest.TestCase):
         )
 
     def test_code_examples_are_native_cuda(self):
-        # Comments count too: a vendor name in a comment still steers the
-        # model toward that library.
+        # Comments count too: a banned vendor name in a comment still steers
+        # the model toward that library. CUTLASS and CuTe are permitted.
         pattern = re.compile(
-            r"(cutlass|cublas|cudnn|cusparse|cufft|thrust|cute::|cute/|\bcub\b|\bcute\b)",
+            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b)",
             re.I,
         )
         for directory in ("strategies", "combinations"):
@@ -475,10 +476,10 @@ class KnowledgeLoadTests(unittest.TestCase):
                 self.assertNotIn("http", doc.generation_excerpt.lower(), name)
 
     def test_generation_excerpts_are_vendor_free(self):
-        # Only References may name a vendor library; everything injected into
-        # the generation prompt must stand on CUDA alone.
+        # Ban the still-forbidden vendor libraries only; CUTLASS and CuTe
+        # are permitted template libraries.
         pattern = re.compile(
-            r"(cutlass|cublas|cudnn|cusparse|cufft|thrust|cute::|cute/|\bcub\b|\bcute\b)",
+            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b)",
             re.I,
         )
         for docs in (self.kb._strategy_docs, self.kb._combinations):

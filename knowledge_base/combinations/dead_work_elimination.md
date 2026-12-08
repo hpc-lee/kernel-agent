@@ -73,9 +73,3 @@ __global__ void compute_active(const float* in, float* out, const int* idx,
 // Host: cudaMemsetAsync(count, 0, ...); compact_active<<<...>>>(...);
 //       copy count back; compute_active<<<ceil(count/256), 256>>>(...);
 ```
-
-## References
-- Member strategy docs: strategies/algorithmic_changes.md, strategies/redundant_computation_elimination.md, strategies/stream_compaction.md
-- CUDA C++ Best Practices Guide §10.1 "Data Transfer Between Host and Device" (remove work before optimizing it)
-- CUDA C++ Programming Guide §10.19 "Warp Vote Functions" (`__ballot_sync` for compaction)
-- CUDA C++ Programming Guide §10.22 "Warp Shuffle Functions" (`__shfl_sync` for the warp base)

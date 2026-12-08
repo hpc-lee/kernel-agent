@@ -59,8 +59,3 @@ __global__ void block_reduce_two_stage(float* out, const float* in, int N) {
     // total __syncthreads() count: 1-2 instead of log2(blockDim.x)
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/reduction/thread/reduce.h` (warp/thread reduction operators)
-- CUTLASS `include/cutlass/reduction/kernel/tensor_reduce_affine_contiguous.h` (block reduction kernel)
-- Member strategy docs: strategies/warp_reduction_pattern.md, strategies/block_reduction_pattern.md

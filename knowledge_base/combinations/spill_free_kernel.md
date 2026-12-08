@@ -68,9 +68,3 @@ spill_free_window(float* out, const float* in, int n, int shift) {
 }
 // Check: nvcc -Xptxas -v must report 0 bytes stack frame for the second kernel.
 ```
-
-## References
-- Member strategy docs: strategies/register_pressure_reduction.md, strategies/spill_elimination.md, strategies/launch_bounds_tuning.md
-- CUDA C++ Programming Guide §10.38 "Launch Bounds" (`__launch_bounds__`, `maxrregcount`)
-- CUDA C++ Best Practices Guide §12.2 "Register Pressure" (live ranges and spills)
-- NVIDIA Nsight Compute: `launch__registers_per_thread`, `memory_l1tex__t_sectors_pipe_lsu_mem_local_op_ld`

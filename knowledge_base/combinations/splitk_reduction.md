@@ -66,7 +66,3 @@ reduce_split_k(const float* workspace, float* dst, int partitions, int partition
     reinterpret_cast<float4*>(dst + ...)[threadIdx.x] = acc;
 }
 ```
-
-## References
-- CUTLASS reference: `include/cutlass/reduction/device/reduce_split_k.h` (driver launching Kernel<<<grid, block>>>, grid_shape = problem_size / Shape, kPartitionsPerStage=4 staged accumulate, AlignedArray fragments, partition_stride workspace layout), `include/cutlass/reduction/kernel/reduce_split_k.h` (ReduceSplitK operator body)
-- Member strategy docs: strategies/workload_balancing.md, strategies/atomic_optimization.md, strategies/block_reduction_pattern.md, strategies/grid_size_optimization.md, strategies/multiple_accumulators.md

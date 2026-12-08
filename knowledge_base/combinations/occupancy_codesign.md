@@ -35,9 +35,3 @@ occupancy_kernel(float* out, const float* in, int n) {
 // Host: cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
 //       occupancy_kernel<<<grid, BLOCK, bytes>>>(out, in, n);
 ```
-
-## References
-- CUDA C Programming Guide: Occupancy, launch bounds, shared memory; Nsight Compute Occupancy section (limiter: registers/shared).
-- CUTLASS `include/cutlass/kernel_hardware_info.h` (SM count)
-- CUTLASS `include/cutlass/gemm/threadblock/mma_multistage.h` (tile and occupancy tradeoff)
-- Member strategy docs: strategies/launch_bounds_tuning.md, strategies/shared_memory_optimization.md, strategies/register_pressure_reduction.md

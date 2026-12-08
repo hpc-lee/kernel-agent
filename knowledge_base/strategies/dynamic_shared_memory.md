@@ -125,11 +125,3 @@ void launch_tiled_matmul(float* C_d, const float* A_d, const float* B_d,
 `attr.sharedSizeBytes` (there is no `cudaFuncGetAttribute` singular and no
 `cudaFuncAttributeSharedSizeBytes` enum), then size the dynamic part as the maximum minus
 the static bytes.
-
-## References
-
-- CUDA C++ Programming Guide §6.2.4 "Shared Memory" (dynamic shared memory declaration)
-- CUDA C++ Programming Guide §20.7.3 "Shared Memory" (Compute Capability 8.x dynamic smem >48KB)
-- CUDA C++ Programming Guide §20.8.3 "Shared Memory" (Compute Capability 9.0)
-- CUDA Runtime API: `cudaFuncSetAttribute` / `cudaFuncAttributeMaxDynamicSharedMemorySize`
-- Source anchor: CUDA C++ Programming Guide §6.2.4 "Shared Memory".

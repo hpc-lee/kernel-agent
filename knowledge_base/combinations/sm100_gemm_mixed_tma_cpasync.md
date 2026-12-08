@@ -67,7 +67,3 @@ void mma_loop() {
     tcgen05_mma_wait();
 }
 ```
-
-## References
-- CUTLASS `include/cutlass/gemm/collective/sm100_mma_mixed_tma_cpasync_warpspecialized.hpp` (`MainloopPipelineTMA = PipelineTmaUmmaAsync<Stages>`, `MainloopPipelineCpAsync = PipelineUmmaConsumerAsync<Stages>`, `load_tma`/`load_cpasync`, `producer_commit_local(..., cpasync_barrier_arrive)`, dual `consumer_wait` + `mma_trampoline_barrier` in `mma()`)
-- Member strategy docs: strategies/tma_async_copy.md, strategies/cp_async_pipelining.md, strategies/async_pipeline_sync_reduction.md, strategies/warp_specialization.md, strategies/tcgen05_blackwell.md, strategies/tmem_allocation_tuning.md
