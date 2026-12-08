@@ -22,6 +22,8 @@ export MODEL=deepseek-flash
 export OUTPUT_MODEL_NAME=deepseek-v4.1-flash
 
 export NUM_ITERATIONS=30
+# Resume each operator from folder/state.json when true; false starts over.
+export RESUME="${RESUME:-true}"
 # Reasoning effort: low / high / max.
 export REASONING_EFFORT=max
 

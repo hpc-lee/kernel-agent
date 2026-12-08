@@ -33,6 +33,14 @@ class SystemConfig:
 
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     NUM_ITERATIONS = int(os.getenv("NUM_ITERATIONS", "200"))
+    # Continue an interrupted operator from folder/state.json when true.
+    # Set RESUME=false in the runner's environment to start over.
+    RESUME = os.getenv("RESUME", "true").strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
     # Reasoning effort for thinking-mode calls. Supported levels: low, high, max.
     # Passed to the gateway as {"reasoning_effort": ...}; empty = server default.
     REASONING_EFFORT = os.getenv("REASONING_EFFORT", "max").strip()
@@ -98,6 +106,7 @@ class SystemConfig:
 - Compiler server: {cls.COMPILE_SERVER_URL}
 - GPU server: {cls.GPU_SERVER_URL}
 - Max steps: {cls.NUM_ITERATIONS}
+- Resume from state.json: {cls.RESUME}
 """
         logger.info(f"Config:\n{config_str}")
 

@@ -165,14 +165,6 @@ async def async_main():
         help="Replace an existing experiment directory (default: refuse)",
     )
     parser.add_argument(
-        "--resume",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Continue each operator from folder/state.json when present "
-        "(default: on). Use --no-resume to start over; the experiment "
-        "directory is kept for operators that have a state file.",
-    )
-    parser.add_argument(
         "operator_paths",
         nargs="+",
         help="Operator directories to optimize; each must contain init.cu, "
@@ -193,25 +185,26 @@ async def async_main():
         (OUT_DIR / entry["id"] / "state.json").exists()
         for entry in entries
     )
-    if not (args.resume and any_state) and experiment_conflict(
+    resume = config.RESUME
+    if not (resume and any_state) and experiment_conflict(
         OUT_DIR, args.overwrite
     ):
         print(
             f"Error: experiment directory already exists: {OUT_DIR}\n"
             "Refusing to delete its versions, logs and error samples. "
-            "Re-run with --overwrite to replace it, --resume to continue "
-            "a run that has state.json, or choose a new --experiment-name.",
+            "Re-run with --overwrite to replace it, or choose a new "
+            "--experiment-name.",
             file=sys.stderr,
         )
         return 1
 
-    if not args.resume:
+    if not resume:
         for entry in entries:
             state_path = OUT_DIR / entry["id"] / "state.json"
             if state_path.exists():
                 logger.warning(
-                    f"Resume state found at {state_path}, but --no-resume "
-                    "was given; this operator will start from scratch."
+                    f"Resume state found at {state_path}, but RESUME=false "
+                    "is set; this operator will start from scratch."
                 )
 
     # configure loggers
@@ -277,7 +270,7 @@ async def async_main():
                 semaphore,
                 init_semaphore,
                 knowledge,
-                resume=args.resume,
+                resume=resume,
             )
         )
         logger.debug(f"Created task for {problem_id}")
