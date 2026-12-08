@@ -205,6 +205,78 @@ class KnowledgeLoadTests(unittest.TestCase):
             with self.assertRaises(KnowledgeError):
                 _validate_code_example("bad.md", sections)
 
+    def test_placeholder_target_arch_is_rejected(self):
+        for overview in (
+            '- Target architecture: <arch or "all">',
+            "- Target architecture: arch",
+            "- Target architecture: ",
+            "- Target architecture: sm_90a+ (Hopper)",
+        ):
+            with self.assertRaises(KnowledgeError) as ctx:
+                _require_target_arch("x.md", {"Overview": overview})
+            if "sm_90a+" in overview:
+                self.assertIn("architecture-exact", str(ctx.exception))
+
+    def test_arch_floor_and_a_variant_semantics(self):
+        # Bare sm_NN+ is a floor; a variants are exact families.
+        self.assertTrue(arch_compatible("sm_90+", "sm_100a"))
+        self.assertFalse(arch_compatible("sm_90a", "sm_100a"))
+        self.assertFalse(arch_compatible("sm_100a", "sm_120a"))
+        self.assertFalse(arch_compatible("sm_120a", "sm_100a"))
+        self.assertTrue(arch_compatible("sm_90a", "sm_90a"))
+
+    def test_menu_is_filtered_by_sm(self):
+        from src.agents.selection import menu_entries
+
+        def menu_names(gpu_sm):
+            names = set()
+            for bottleneck in self.kb.bottlenecks_for_route(Route.KERNEL):
+                techniques, combinations = menu_entries(
+                    self.kb, bottleneck.name, gpu_sm
+                )
+                names.update(t.name for t in techniques)
+                names.update(c.name for c in combinations)
+            return names
+
+        sm86 = menu_names("sm_86")
+        for name in (
+            "wgmma_async",
+            "tma_async_copy",
+            "tcgen05_blackwell",
+            "thread_block_cluster",
+            "setmaxnreg_register_reallocation",
+            "tmem_allocation_tuning",
+            "cluster_geometry_tuning",
+            "programmatic_dependent_launch",
+            "tma_swizzle_bank_conflicts",
+        ):
+            self.assertNotIn(name, sm86)
+        sm100 = menu_names("sm_100a")
+        self.assertIn("tcgen05_blackwell", sm100)
+        self.assertNotIn("wgmma_async", sm100)
+
+    def test_empty_gpu_sm_disables_filter(self):
+        from src.agents.selection import menu_entries
+
+        self.assertTrue(arch_compatible("sm_100a", ""))
+        names = set()
+        for bottleneck in self.kb.bottlenecks_for_route(Route.KERNEL):
+            techniques, combinations = menu_entries(
+                self.kb, bottleneck.name, ""
+            )
+            names.update(t.name for t in techniques)
+            names.update(c.name for c in combinations)
+        self.assertIn("wgmma_async", names)
+        self.assertIn("tcgen05_blackwell", names)
+
+    def test_arch_matrix_doc_matches_knowledge_base(self):
+        from scripts.render_arch_matrix import render
+
+        path = Path(__file__).resolve().parents[1] / "docs" / (
+            "knowledge-base-arch-matrix.md"
+        )
+        self.assertEqual(render(self.kb), path.read_text(encoding="utf-8"))
+
     def test_target_arch_is_required(self):
         self.assertEqual(
             _require_target_arch(

@@ -221,13 +221,41 @@ def _target_arch(overview: str) -> str:
 def _require_target_arch(source: str, sections: dict[str, str]) -> str:
     """Every document must state its target; blank arch silently disables
     the architecture filter, which would offer sm_90-only strategies to an
-    sm_86 card."""
+    sm_86 card.
+
+    The value must start with ``all`` or name at least one ``sm_<NN>``
+    target.  Templates such as ``<arch or "all">`` parse to no SM token and
+    would silently disable filtering, so they are load errors.  An ``a``
+    variant is architecture-exact and cannot carry a floor ``+``.
+    """
     target_arch = _target_arch(sections.get("Overview", ""))
-    if not target_arch:
+    value = re.sub(r"^[\s`*\-]+", "", target_arch or "")
+    value = re.sub(r"[\s`*]+$", "", value)
+    if not value:
         raise KnowledgeError(
             f"{source}: Overview is missing a 'Target architecture:' line"
         )
-    return target_arch
+    lower = value.lower()
+    if re.search(r"sm_\d+a\s*\+", lower):
+        raise KnowledgeError(
+            f"{source}: an 'a' variant is architecture-exact; write "
+            f"'sm_90a' or 'sm_90+', not {value!r}"
+        )
+    # Angle-bracket placeholders such as ``<arch or "all">`` must not pass;
+    # comparison operators in the prose ("asyncEngineCount >= 1") are fine.
+    if "<" in value:
+        raise KnowledgeError(
+            f"{source}: Target architecture must start with 'all' or name "
+            f"an sm_<NN> target, got {value!r}"
+        )
+    if lower.startswith("all"):
+        return value
+    if not re.search(r"sm_\d+", lower):
+        raise KnowledgeError(
+            f"{source}: Target architecture must start with 'all' or name "
+            f"an sm_<NN> target, got {value!r}"
+        )
+    return value
 
 
 def _parse_sm(value: str) -> tuple[Optional[int], bool]:

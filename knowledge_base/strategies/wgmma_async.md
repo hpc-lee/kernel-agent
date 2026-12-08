@@ -1,8 +1,9 @@
 # wgmma_async
 
 ## Overview
-- Target architecture: sm_90a+ (Hopper H100/H200 and later, warpgroup-level asynchronous MMA)
+- Target architecture: sm_90a (Hopper H100/H200 only; Blackwell datacenter uses tcgen05_blackwell)
 - Bottleneck type: compute throughput (warp-level MMA cannot saturate the Tensor Cores, or MMA latency blocks instruction issue)
+- PTX scope: `wgmma.mma_async` is "Target ISA Notes: Requires sm_90a" and does not exist on sm_100a/103a; Blackwell datacenter uses tcgen05 (TMEM accumulators), and sm_120 (consumer Blackwell) has neither, so those targets fall back to `mma.sync`.
 
 ## Principle
 
