@@ -11,12 +11,12 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 | A40 | sm_86 | 92 | 22 |
 | A100 | sm_80 | 92 | 22 |
 | H100/H200 | sm_90a | 97 | 32 |
-| B200 | sm_100a | 97 | 25 |
-| B300 | sm_103a | 97 | 25 |
-| GB300 | sm_103a | 97 | 25 |
-| Jetson Thor | sm_110a | 97 | 25 |
-| RTX 50 | sm_120a | 95 | 22 |
-| GB10 | sm_121a | 95 | 22 |
+| B200 | sm_100a | 98 | 26 |
+| B300 | sm_103a | 98 | 26 |
+| GB300 | sm_103a | 98 | 26 |
+| Jetson Thor | sm_110a | 98 | 26 |
+| RTX 50 | sm_120a | 96 | 23 |
+| GB10 | sm_121a | 96 | 23 |
 
 ## Strategy and combination availability
 
@@ -87,7 +87,7 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 | strategy | `register_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `register_pressure_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `resource_balanced_design` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `setmaxnreg_register_reallocation` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| strategy | `setmaxnreg_register_reallocation` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_reuse` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -153,7 +153,7 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 | combination | `splitk_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `streamk_load_balanced` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
 | combination | `tiled_double_buffered_cpasync` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `tma_multicast_swizzle` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `tma_multicast_swizzle` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `two_stage_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `wave_quantization_fix` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
@@ -163,9 +163,9 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 
 - **sm_90a**: strategies — tcgen05_blackwell, tmem_allocation_tuning; combinations — sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline
 
-- **sm_100a**: strategies — setmaxnreg_register_reallocation, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
+- **sm_100a**: strategies — wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced
 
-- **sm_120a**: strategies — setmaxnreg_register_reallocation, tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
+- **sm_120a**: strategies — tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced
 
 ## Semantics
 

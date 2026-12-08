@@ -292,6 +292,51 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertNotIn("wgmma_async", sm120)
         self.assertIn("cp_async_pipelining", sm120)
 
+    def test_key_whitelists_match_the_hardware_requirements(self):
+        from src.agents.selection import menu_entries
+
+        def doc_sm(name):
+            doc = self.kb.strategy_doc(name) or self.kb.combination_doc(name)
+            return doc.applicable_sm
+
+        six = frozenset(
+            {
+                "sm_90a",
+                "sm_100a",
+                "sm_103a",
+                "sm_110a",
+                "sm_120a",
+                "sm_121a",
+            }
+        )
+        dc = frozenset({"sm_100a", "sm_103a", "sm_110a"})
+        self.assertEqual(doc_sm("wgmma_async"), frozenset({"sm_90a"}))
+        self.assertEqual(doc_sm("setmaxnreg_register_reallocation"), six)
+        self.assertEqual(doc_sm("tma_async_copy"), six)
+        self.assertEqual(doc_sm("tma_multicast_swizzle"), six)
+        self.assertEqual(doc_sm("tcgen05_blackwell"), dc)
+        self.assertEqual(doc_sm("tmem_allocation_tuning"), dc)
+        self.assertIsNone(doc_sm("cp_async_pipelining"))
+        self.assertIsNone(doc_sm("mma_sync_instructions"))
+
+        def menu_names(gpu_sm):
+            names = set()
+            for bottleneck in self.kb.bottlenecks_for_route(Route.KERNEL):
+                techniques, combinations = menu_entries(
+                    self.kb, bottleneck.name, gpu_sm
+                )
+                names.update(t.name for t in techniques)
+                names.update(c.name for c in combinations)
+            return names
+
+        self.assertNotIn(
+            "setmaxnreg_register_reallocation", menu_names("sm_86")
+        )
+        self.assertIn(
+            "setmaxnreg_register_reallocation", menu_names("sm_120a")
+        )
+        self.assertIn("tma_multicast_swizzle", menu_names("sm_100a"))
+
     def test_empty_gpu_sm_disables_filter(self):
         from src.agents.selection import menu_entries
 
@@ -548,9 +593,9 @@ class KnowledgeLoadTests(unittest.TestCase):
                 "low_occupancy_register_pressure", "sm_120a"
             )
         }
-        # The derived whitelist for setmaxnreg is sm_90a only.
-        self.assertNotIn("setmaxnreg_register_reallocation", occupancy103)
-        self.assertNotIn("setmaxnreg_register_reallocation", occupancy120)
+        # setmaxnreg is supported on the Blackwell a-variants too.
+        self.assertIn("setmaxnreg_register_reallocation", occupancy103)
+        self.assertIn("setmaxnreg_register_reallocation", occupancy120)
 
         combos103 = {
             c.name
