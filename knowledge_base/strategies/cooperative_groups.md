@@ -92,7 +92,6 @@ void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters)
   compute the upper bound with `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
 - The CG header may increase compile time and code size
 - The `tiled_partition` size must be a compile-time constant and a power of 2
-- Cluster-scoped groups (`cluster_group`, cluster barriers) require sm_90+ with Thread Block Clusters enabled and are covered in `cluster_coordination`; this document covers the warp/block/grid scopes only.
 
 ## Runtime Pitfalls
 
