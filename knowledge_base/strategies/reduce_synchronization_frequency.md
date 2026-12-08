@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: synchronization overhead / latency (__syncthreads hotspots)
 
 ## Principle

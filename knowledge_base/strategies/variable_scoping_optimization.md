@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: register pressure / occupancy
 
 ## Principle

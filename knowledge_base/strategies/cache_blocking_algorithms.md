@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 cache hit rate)
 
 ## Principle

@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): cp_async_pipelining -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
-- Applicable SM: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM with a cp.async producer and a warp-specialized wgmma consumer)
 
 ## Principle

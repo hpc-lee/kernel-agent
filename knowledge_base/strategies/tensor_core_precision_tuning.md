@@ -1,8 +1,7 @@
 # tensor_core_precision_tuning
 
 ## Overview
-- Target architecture: sm_70+ (Tensor Core precision support expands across architectures; sm_80+ has the richest set)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput (Tensor Core utilization is directly affected by the precision choice; lower precision gives higher throughput)
 
 ## Principle

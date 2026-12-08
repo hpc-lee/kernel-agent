@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): launch_bounds_tuning -> shared_memory_optimization -> register_pressure_reduction
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: occupancy (register or shared-memory limits cap resident warps)
 
 ## Principle

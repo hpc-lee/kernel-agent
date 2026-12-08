@@ -1,8 +1,7 @@
 # l2_cache_persistence
 
 ## Overview
-- Target architecture: sm_80+ (Ampere and newer; some features available since sm_70)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory bandwidth / L2 cache hit rate
 
 ## Principle

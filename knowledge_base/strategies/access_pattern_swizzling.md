@@ -1,7 +1,6 @@
 # access_pattern_swizzling
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 ## Principle
 A bank conflict arises when the shared memory addresses accessed by threads in a warp collide on the bank dimension.

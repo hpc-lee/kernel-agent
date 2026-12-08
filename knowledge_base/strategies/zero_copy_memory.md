@@ -1,8 +1,7 @@
 # zero_copy_memory
 
 ## Overview
-- Target architecture: all (the device must support mapped page-locked memory, i.e., `cudaDeviceProp.canMapHostMemory == 1`)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: transfer bandwidth / programming convenience (small-data scenarios)
 
 ## Principle

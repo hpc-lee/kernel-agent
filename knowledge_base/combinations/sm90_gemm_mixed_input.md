@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async -> tensor_core_precision_tuning
 - Target architecture: sm_90a
-- Applicable SM: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM with mixed input dtypes; dequantization must overlap MMA)
 
 ## Principle

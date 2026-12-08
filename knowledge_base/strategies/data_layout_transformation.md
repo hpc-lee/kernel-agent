@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: memory bandwidth (bandwidth wasted when the access pattern does not match the data layout)
 
 ## Principle

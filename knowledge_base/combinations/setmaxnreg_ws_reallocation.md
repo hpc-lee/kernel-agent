@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): setmaxnreg_register_reallocation -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
-- Applicable SM: sm_90a
 - Bottleneck type: occupancy / register pressure (warp-specialized roles need different register budgets)
 
 ## Principle

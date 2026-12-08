@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): shared_memory_tiling -> bank_conflict_padding -> access_pattern_swizzling
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: shared-memory bandwidth (tile staging with bank conflicts)
 
 ## Principle

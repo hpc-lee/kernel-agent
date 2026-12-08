@@ -1,8 +1,7 @@
 # multi_stage_software_pipeline
 
 ## Overview
-- Target architecture: sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory latency / insufficient compute-load overlap (loads and compute are serial; pipeline depth too shallow)
 
 ## Principle

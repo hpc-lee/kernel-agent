@@ -2,7 +2,7 @@
 
 # Knowledge-base architecture matrix
 
-Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts/render_arch_matrix.py` after changing one.
+Generated from each document's `Target architecture` whitelist; rerun `python3 scripts/render_arch_matrix.py` after changing one.
 
 ## Selectable counts per deployment target
 
@@ -15,12 +15,12 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 | B300 | sm_103a | 98 | 26 |
 | GB300 | sm_103a | 98 | 26 |
 | Jetson Thor | sm_110a | 98 | 26 |
-| RTX 50 | sm_120a | 96 | 23 |
-| GB10 | sm_121a | 96 | 23 |
+| RTX 50 | sm_120a | 96 | 22 |
+| GB10 | sm_121a | 96 | 22 |
 
 ## Strategy and combination availability
 
-| Kind | Entry | Applicable SM | sm_80 | sm_86 | sm_89 | sm_90a | sm_100a | sm_103a | sm_110a | sm_120a | sm_121a |
+| Kind | Entry | Target architecture | sm_80 | sm_86 | sm_89 | sm_90a | sm_100a | sm_103a | sm_110a | sm_120a | sm_121a |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | strategy | `SIMD_operations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `access_pattern_swizzling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -153,7 +153,7 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 | combination | `splitk_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `streamk_load_balanced` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
 | combination | `tiled_double_buffered_cpasync` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `tma_multicast_swizzle` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `tma_multicast_swizzle` | sm_90a, sm_100a, sm_103a, sm_110a | · | · | · | ✓ | ✓ | ✓ | ✓ | · | · |
 | combination | `two_stage_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `wave_quantization_fix` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
@@ -165,11 +165,11 @@ Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts
 
 - **sm_100a**: strategies — wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced
 
-- **sm_120a**: strategies — tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced
+- **sm_120a**: strategies — tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
 
 ## Semantics
 
-- `Applicable SM: all` means every supported SM.
-- Otherwise the line is an explicit whitelist: an SM is selectable only when it appears in the list. There is no numeric-floor or architecture-family inference.
+- `Target architecture: all` means every supported SM.
+- Otherwise the value is an explicit whitelist: an SM is selectable only when it appears in the list. There is no numeric-floor or architecture-family inference.
 - Multiple entries are alternatives; the whitelist itself is the complete set.
 - An empty `gpu_sm` disables filtering inside `applicable`; the runtime refuses to start with an empty `GPU_SM`, so production runs are always filtered.

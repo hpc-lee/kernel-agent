@@ -2,8 +2,7 @@
 
 ## Overview
 - Members (in application order): double_buffering -> cp_async_pipelining -> prefetching_strategies
-- Target architecture: sm_80
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory latency (global loads are not overlapped with compute)
 
 ## Principle

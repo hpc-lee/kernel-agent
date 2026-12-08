@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): predicated_execution -> branch_reduction_techniques -> instruction_scheduling_optimization -> SIMD_operations
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: thread divergence (divergent branches waste issue slots and unbalance the instruction mix)
 
 ## Principle

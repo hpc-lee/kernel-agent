@@ -1,8 +1,7 @@
 # pipeline_parallelism
 
 ## Overview
-- Target architecture: all (requires a device with asyncEngineCount >= 1)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: PCIe transfer / compute-transfer overlap
 
 ## Principle

@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: mixed (redundant memory reads/writes between multi-step operations)
 
 ## Principle

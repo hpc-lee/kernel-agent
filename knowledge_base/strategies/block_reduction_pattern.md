@@ -1,8 +1,7 @@
 # block_reduction_pattern
 
 ## Overview
-- Target architecture: all (the warp shuffle optimization requires sm_30+)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: parallelism / latency (block-level reduction)
 
 ## Principle

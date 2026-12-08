@@ -2,8 +2,7 @@
 
 ## Overview
 - Members (in application order): tensor_core_precision_tuning -> mma_sync_instructions -> register_blocking -> multiple_accumulators
-- Target architecture: sm_80
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput (FP32 GEMM: tensor cores idle because full FP32 accuracy is required)
 
 ## Principle

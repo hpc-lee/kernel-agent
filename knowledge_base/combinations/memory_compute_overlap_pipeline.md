@@ -2,8 +2,7 @@
 
 ## Overview
 - Members (in application order): memory_compute_overlap -> cp_async_pipelining -> multi_stage_software_pipeline
-- Target architecture: sm_80
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: hybrid (memory and compute are both busy but are not overlapped)
 
 ## Principle

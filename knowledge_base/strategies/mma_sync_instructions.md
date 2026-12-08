@@ -1,8 +1,7 @@
 # mma_sync_instructions
 
 ## Overview
-- Target architecture: sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput (Tensor Core operations need fine-grained control to maximize utilization)
 
 ## Principle

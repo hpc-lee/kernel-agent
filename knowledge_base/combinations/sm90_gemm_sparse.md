@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): compression_techniques -> tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async
 - Target architecture: sm_90a
-- Applicable SM: sm_90a
 - Bottleneck type: compute throughput (Hopper sparse GEMM; metadata and three TMA streams must stay in lockstep)
 
 ## Principle

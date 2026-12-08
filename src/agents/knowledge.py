@@ -227,81 +227,42 @@ def _target_arch(overview: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def _require_target_arch(source: str, sections: dict[str, str]) -> str:
-    """Every document must state its target; blank arch silently disables
-    the architecture filter, which would offer sm_90-only strategies to an
-    sm_86 card.
+def parse_applicable_sm(
+    source: str, sections: dict[str, str]
+) -> tuple[str, frozenset[str] | None]:
+    """Parse the one ``Target architecture`` line as an SM whitelist.
 
-    The value must start with ``all`` or name at least one ``sm_<NN>``
-    target.  Templates such as ``<arch or "all">`` parse to no SM token and
-    would silently disable filtering, so they are load errors.  An ``a``
-    variant is architecture-exact and cannot carry a floor ``+``.
+    The value is ``all`` (every supported SM) or a comma-separated list of
+    GPU targets.  The line is the machine-readable filtering source, so
+    prose, floors (``+``), parentheses and unknown targets are load errors.
+    Returns the raw value (for display) and the parsed set (``None`` = all).
     """
-    target_arch = _target_arch(sections.get("Overview", ""))
-    value = re.sub(r"^[\s`*\-]+", "", target_arch or "")
+    value = _target_arch(sections.get("Overview", ""))
+    value = re.sub(r"^[\s`*\-]+", "", value or "")
     value = re.sub(r"[\s`*]+$", "", value)
     if not value:
         raise KnowledgeError(
             f"{source}: Overview is missing a 'Target architecture:' line"
         )
-    lower = value.lower()
-    if re.search(r"sm_\d+a\s*\+", lower):
-        raise KnowledgeError(
-            f"{source}: an 'a' variant is architecture-exact; write "
-            f"'sm_90a' or 'sm_90+', not {value!r} - filtering uses the "
-            "'Applicable SM' whitelist"
-        )
-    # Angle-bracket placeholders such as ``<arch or "all">`` must not pass;
-    # comparison operators in the prose ("asyncEngineCount >= 1") are fine.
-    if "<" in value:
-        raise KnowledgeError(
-            f"{source}: Target architecture must start with 'all' or name "
-            f"an sm_<NN> target, got {value!r}"
-        )
-    if lower.startswith("all"):
-        return value
-    if not re.search(r"sm_\d+", lower):
-        raise KnowledgeError(
-            f"{source}: Target architecture must start with 'all' or name "
-            f"an sm_<NN> target, got {value!r}"
-        )
-    return value
-
-
-def _require_applicable_sm(
-    source: str, sections: dict[str, str]
-) -> frozenset[str] | None:
-    """Parse the ``Applicable SM`` whitelist; ``None`` means every SM.
-
-    This line is the only filtering source of truth.  A missing line is a
-    load error: silently treating it as "all" would offer architecture-
-    specific code to a card that cannot run it.
-    """
-    overview = sections.get("Overview", "")
-    match = re.search(r"Applicable SM:\s*(.+)", overview or "", re.I)
-    if not match:
-        raise KnowledgeError(
-            f"{source}: Overview is missing an 'Applicable SM:' line"
-        )
-    value = re.sub(r"^[\s`*\-]+", "", match.group(1))
-    value = re.sub(r"[\s`*]+$", "", value)
-    if not value:
-        raise KnowledgeError(
-            f"{source}: Applicable SM is empty"
-        )
     if value.lower() == "all":
-        return None
-    targets = [
-        token
-        for token in re.split(r"[,\s]+", value.lower())
-        if token
-    ]
-    unknown = sorted({token for token in targets if token not in _GPU_TARGETS})
+        return "all", None
+    if any(ch in value for ch in "+()<>") or "hopper" in value.lower():
+        raise KnowledgeError(
+            f"{source}: Target architecture must be 'all' or a "
+            f"comma-separated SM whitelist, got {value!r}"
+        )
+    tokens = [token.strip().lower() for token in value.split(",")]
+    if any(not token for token in tokens):
+        raise KnowledgeError(
+            f"{source}: Target architecture has an empty SM entry: "
+            f"{value!r}"
+        )
+    unknown = sorted({token for token in tokens if token not in _GPU_TARGETS})
     if unknown:
         raise KnowledgeError(
-            f"{source}: Applicable SM names unknown targets: {unknown}"
+            f"{source}: Target architecture names unknown targets: {unknown}"
         )
-    return frozenset(targets)
+    return value, frozenset(tokens)
 
 
 def _parse_sm(value: str) -> tuple[Optional[int], bool]:
@@ -313,7 +274,7 @@ def _parse_sm(value: str) -> tuple[Optional[int], bool]:
 
 
 def applicable(sm_list: frozenset[str] | None, gpu_sm: str) -> bool:
-    """Whether an Applicable SM whitelist admits ``gpu_sm``.
+    """Whether a Target architecture whitelist admits ``gpu_sm``.
 
     ``None`` means every SM.  An empty ``gpu_sm`` disables filtering (the
     runtime refuses to start without ``GPU_SM``).  Otherwise this is strict
@@ -487,8 +448,9 @@ class KnowledgeBase:
                     f"got {tuple(sections)}"
                 )
             _validate_code_example(path.name, sections)
-            target_arch = _require_target_arch(path.name, sections)
-            applicable_sm = _require_applicable_sm(path.name, sections)
+            target_arch, applicable_sm = parse_applicable_sm(
+                path.name, sections
+            )
             name = path.stem
             include_code = _needs_code_example(name, sections, target_arch)
             generation = _generation_excerpt(sections, include_code)
@@ -516,8 +478,9 @@ class KnowledgeBase:
                     f"got {tuple(sections)}"
                 )
             _validate_code_example(path.name, sections)
-            target_arch = _require_target_arch(path.name, sections)
-            applicable_sm = _require_applicable_sm(path.name, sections)
+            target_arch, applicable_sm = parse_applicable_sm(
+                path.name, sections
+            )
             match = re.search(
                 r"Members \(in application order\):\s*(.+)", text, re.I
             )

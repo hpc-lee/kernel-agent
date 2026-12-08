@@ -1,8 +1,7 @@
 # unified_memory_optimization
 
 ## Overview
-- Target architecture: all (full Unified Memory support requires the device properties in Programming Guide §24.1.1, e.g., pageableMemoryAccess = 1, typically Pascal sm_60+ on 64-bit Linux; other platforms support managed memory with reduced features)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory bandwidth (on-demand migration latency caused by page faults)
 
 ## Principle

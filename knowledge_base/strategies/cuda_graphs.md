@@ -1,8 +1,7 @@
 # cuda_graphs
 
 ## Overview
-- Target architecture: all (introduced in CUDA 10.0; mature in CUDA 11+)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: API launch overhead (many small kernels)
 
 ## Principle

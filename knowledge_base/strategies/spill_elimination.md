@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: register spilling / memory bandwidth / latency
 
 ## Principle

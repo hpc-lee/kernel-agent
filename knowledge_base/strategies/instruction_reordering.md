@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: dependency latency / critical path (compute and reduction kernels)
 
 ## Principle

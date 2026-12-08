@@ -1,8 +1,7 @@
 # fma_conversion
 
 ## Overview
-- Target architecture: all (FMA instructions supported since Fermi, sm_20)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput / instruction count (separate mul + add instructions)
 
 ## Principle

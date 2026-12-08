@@ -1,8 +1,7 @@
 # cluster_geometry_tuning
 
 ## Overview
-- Target architecture: sm_90+ (Thread Block Clusters)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: parallelism / data locality
 
 ## Principle

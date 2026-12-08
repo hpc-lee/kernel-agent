@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): warp_reduction_pattern -> block_reduction_pattern
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: insufficient parallelism / reduction (warp-level then block-level reduction)
 
 ## Principle

@@ -1,8 +1,7 @@
 # instruction_level_parallelism
 
 ## Overview
-- Target architecture: all (all architectures benefit; deeper-pipelined architectures benefit more)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput / latency (a single dependency chain cannot fill the pipeline slots)
 
 ## Principle

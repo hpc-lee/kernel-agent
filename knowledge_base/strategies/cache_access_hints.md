@@ -1,8 +1,7 @@
 # cache_access_hints
 
 ## Overview
-- Target architecture: sm_70+ (Volta and later; some features available on sm_35+)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory bandwidth / cache efficiency (L1/L2 hit rate, cache pollution)
 
 ## Principle

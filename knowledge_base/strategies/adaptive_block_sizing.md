@@ -1,8 +1,7 @@
 # adaptive_block_sizing
 
 ## Overview
-- Target architecture: all (occupancy APIs require CUDA 6.5+; cluster-aware sizing requires sm_90+)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: hybrid / occupancy (memory-compute balance and grid fill)
 
 ## Principle

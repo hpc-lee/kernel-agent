@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: occupancy / flexibility (shared memory size determined at runtime)
 
 ## Principle

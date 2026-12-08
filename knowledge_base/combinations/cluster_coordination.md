@@ -2,8 +2,7 @@
 
 ## Overview
 - Members (in application order): cooperative_groups -> thread_block_cluster
-- Target architecture: sm_90
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: insufficient parallelism (single-CTA work cannot fill the GPU; cluster cooperation is required)
 
 ## Principle

@@ -1,8 +1,7 @@
 # memory_layout_permutation
 
 ## Overview
-- Target architecture: all (TMA swizzle modes are architecture-specific; the layout concept is universal)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory latency / shared-memory bank conflicts / L2 bandwidth (layout mismatch with the hot access pattern)
 
 ## Principle

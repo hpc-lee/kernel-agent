@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): workload_balancing -> atomic_optimization -> block_reduction_pattern -> grid_size_optimization -> multiple_accumulators
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: insufficient parallelism / atomic contention (the K dimension is split across CTAs to fill the grid and reduce atomic pressure)
 
 ## Principle

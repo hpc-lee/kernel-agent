@@ -1,8 +1,7 @@
 # tma_swizzle_bank_conflicts
 
 ## Overview
-- Target architecture: sm_90+ (Hopper / H100 Tensor Memory Accelerator)
-- Applicable SM: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
+- Target architecture: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
 ## Principle

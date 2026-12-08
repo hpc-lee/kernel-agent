@@ -1,8 +1,7 @@
 # texture_memory_usage
 
 ## Overview
-- Target architecture: all (texture capabilities vary slightly across generations)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory latency / irregular read-only access
 
 ## Principle

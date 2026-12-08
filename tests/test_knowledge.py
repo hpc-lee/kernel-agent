@@ -1,6 +1,4 @@
 import re
-import shutil
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,11 +12,11 @@ from src.agents.knowledge import (
     Route,
     _needs_code_example,
     _parse_sections,
-    _require_target_arch,
     _validate_cheat_ids,
     _validate_code_example,
     _VENDOR_CODE_TOKENS,
     applicable,
+    parse_applicable_sm,
 )
 
 
@@ -208,19 +206,58 @@ class KnowledgeLoadTests(unittest.TestCase):
             with self.assertRaises(KnowledgeError):
                 _validate_code_example("bad.md", sections)
 
-    def test_placeholder_target_arch_is_rejected(self):
-        for overview in (
-            '- Target architecture: <arch or "all">',
-            "- Target architecture: arch",
-            "- Target architecture: ",
-            "- Target architecture: sm_90a+ (Hopper)",
-        ):
-            with self.assertRaises(KnowledgeError) as ctx:
-                _require_target_arch("x.md", {"Overview": overview})
-            if "sm_90a+" in overview:
-                self.assertIn("architecture-exact", str(ctx.exception))
+    def test_target_architecture_is_a_whitelist(self):
+        targets = {entry["target"] for entry in GPU_CAPABILITIES.values()}
+        docs = (
+            list(self.kb._strategy_docs.values())
+            + self.kb.all_combinations()
+        )
+        self.assertEqual(len(docs), 134)
+        for doc in docs:
+            value = doc.target_arch
+            self.assertFalse(
+                any(ch in value for ch in "+()<>"), f"{doc.name}: {value}"
+            )
+            self.assertNotIn("hopper", value.lower(), doc.name)
+            if value == "all":
+                self.assertIsNone(doc.applicable_sm, doc.name)
+                continue
+            self.assertIsNotNone(doc.applicable_sm, doc.name)
+            self.assertTrue(doc.applicable_sm <= targets, doc.name)
+            self.assertEqual(
+                doc.applicable_sm,
+                frozenset(
+                    token.strip() for token in value.split(",")
+                ),
+                doc.name,
+            )
 
-    def test_applicable_sm_is_membership_not_floor(self):
+        invalid = (
+            "- Target architecture: sm_90a+",
+            "- Target architecture: sm_90+ (Hopper)",
+            "- Target architecture: all (all architectures benefit)",
+            "- Target architecture: Hopper",
+            "- Target architecture: sm_99a",
+            "- Target architecture: ",
+            "- Bottleneck type: x",
+        )
+        for overview in invalid:
+            with self.assertRaises(KnowledgeError):
+                parse_applicable_sm("x.md", {"Overview": overview})
+        self.assertEqual(
+            parse_applicable_sm(
+                "x.md", {"Overview": "- Target architecture: all"}
+            ),
+            ("all", None),
+        )
+        raw, sm_set = parse_applicable_sm(
+            "x.md",
+            {"Overview": "- Target architecture: sm_90a, sm_100a"},
+        )
+        self.assertEqual(raw, "sm_90a, sm_100a")
+        self.assertEqual(sm_set, frozenset({"sm_90a", "sm_100a"}))
+
+    def test_whitelist_membership_not_floor(self):
         self.assertTrue(applicable(None, "sm_100a"))
         self.assertTrue(applicable(None, ""))
         self.assertTrue(applicable(frozenset({"sm_90a"}), "sm_90a"))
@@ -233,35 +270,6 @@ class KnowledgeLoadTests(unittest.TestCase):
         )
         # An empty gpu_sm disables filtering even with a narrow whitelist.
         self.assertTrue(applicable(frozenset({"sm_86"}), ""))
-
-    def test_every_doc_declares_applicable_sm(self):
-        targets = {entry["target"] for entry in GPU_CAPABILITIES.values()}
-        docs = (
-            list(self.kb._strategy_docs.values())
-            + self.kb.all_combinations()
-        )
-        self.assertEqual(len(docs), 134)
-        for doc in docs:
-            self.assertIn(
-                "- Applicable SM:", doc.sections["Overview"], doc.name
-            )
-            if doc.applicable_sm is not None:
-                self.assertTrue(doc.applicable_sm, doc.name)
-                self.assertTrue(doc.applicable_sm <= targets, doc.name)
-
-    def test_missing_applicable_line_raises(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "knowledge_base"
-            shutil.copytree(self.kb.root, root)
-            path = root / "strategies" / "wgmma_async.md"
-            lines = [
-                line
-                for line in path.read_text(encoding="utf-8").splitlines()
-                if not line.startswith("- Applicable SM:")
-            ]
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            with self.assertRaisesRegex(KnowledgeError, "Applicable SM"):
-                KnowledgeBase.load(root)
 
     def test_menu_counts_per_sm(self):
         from src.agents.selection import menu_entries
@@ -276,6 +284,19 @@ class KnowledgeLoadTests(unittest.TestCase):
                 names.update(c.name for c in combinations)
             return names
 
+        def strategy_count(gpu_sm):
+            return sum(
+                1
+                for doc in self.kb._strategy_docs.values()
+                if applicable(doc.applicable_sm, gpu_sm)
+            )
+
+        self.assertEqual(len(self.kb._strategy_docs), 99)
+        self.assertEqual(strategy_count("sm_86"), 92)
+        self.assertEqual(strategy_count("sm_90a"), 97)
+        self.assertEqual(strategy_count("sm_100a"), 98)
+        self.assertEqual(strategy_count("sm_120a"), 96)
+
         sm86 = menu_names("sm_86")
         self.assertNotIn("wgmma_async", sm86)
         self.assertNotIn("tcgen05_blackwell", sm86)
@@ -286,11 +307,13 @@ class KnowledgeLoadTests(unittest.TestCase):
         sm100 = menu_names("sm_100a")
         self.assertIn("tcgen05_blackwell", sm100)
         self.assertNotIn("wgmma_async", sm100)
+        self.assertIn("tma_multicast_swizzle", sm100)
 
         sm120 = menu_names("sm_120a")
         self.assertNotIn("tcgen05_blackwell", sm120)
         self.assertNotIn("wgmma_async", sm120)
         self.assertIn("cp_async_pipelining", sm120)
+        self.assertNotIn("tma_multicast_swizzle", sm120)
 
     def test_key_whitelists_match_the_hardware_requirements(self):
         from src.agents.selection import menu_entries
@@ -309,11 +332,14 @@ class KnowledgeLoadTests(unittest.TestCase):
                 "sm_121a",
             }
         )
+        multicast = frozenset(
+            {"sm_90a", "sm_100a", "sm_103a", "sm_110a"}
+        )
         dc = frozenset({"sm_100a", "sm_103a", "sm_110a"})
         self.assertEqual(doc_sm("wgmma_async"), frozenset({"sm_90a"}))
         self.assertEqual(doc_sm("setmaxnreg_register_reallocation"), six)
         self.assertEqual(doc_sm("tma_async_copy"), six)
-        self.assertEqual(doc_sm("tma_multicast_swizzle"), six)
+        self.assertEqual(doc_sm("tma_multicast_swizzle"), multicast)
         self.assertEqual(doc_sm("tcgen05_blackwell"), dc)
         self.assertEqual(doc_sm("tmem_allocation_tuning"), dc)
         self.assertIsNone(doc_sm("cp_async_pipelining"))
@@ -351,6 +377,21 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIn("wgmma_async", names)
         self.assertIn("tcgen05_blackwell", names)
 
+    def test_arch_verification_doc_covers_key_capabilities(self):
+        path = Path(__file__).resolve().parents[1] / "docs" / (
+            "arch-verification.md"
+        )
+        self.assertTrue(path.exists(), path)
+        text = path.read_text(encoding="utf-8")
+        for token in (
+            "wgmma.mma_async",
+            "tcgen05.mma",
+            "cp.async.bulk.tensor",
+            "setmaxnreg",
+            "cp.async",
+        ):
+            self.assertIn(token, text)
+
     def test_arch_matrix_doc_matches_knowledge_base(self):
         from scripts.render_arch_matrix import render
 
@@ -358,16 +399,6 @@ class KnowledgeLoadTests(unittest.TestCase):
             "knowledge-base-arch-matrix.md"
         )
         self.assertEqual(render(self.kb), path.read_text(encoding="utf-8"))
-
-    def test_target_arch_is_required(self):
-        self.assertEqual(
-            _require_target_arch(
-                "x.md", {"Overview": "- Target architecture: sm_86"}
-            ),
-            "sm_86",
-        )
-        with self.assertRaises(KnowledgeError):
-            _require_target_arch("x.md", {"Overview": "- no target here"})
 
     def test_cheat_mappings_must_reference_existing_constraints(self):
         _validate_cheat_ids({"s": ["C1"]}, {"C1": {}})

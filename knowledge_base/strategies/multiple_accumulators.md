@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: instruction latency / serial dependency chain (a single accumulator yields low throughput)
 
 ## Principle

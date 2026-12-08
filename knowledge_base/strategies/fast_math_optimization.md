@@ -1,8 +1,7 @@
 # fast_math_optimization
 
 ## Overview
-- Target architecture: all (all architectures provide fast math instructions, but the exact instruction set varies by architecture)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: compute throughput (dense use of slow instructions such as special functions, division, and square root)
 
 ## Principle

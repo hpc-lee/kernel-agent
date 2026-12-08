@@ -1,8 +1,7 @@
 # warp_reduction_pattern
 
 ## Overview
-- Target architecture: sm_50+ (`__shfl_down_sync` requires compute capability 5.0 and above)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: parallelism / latency (reduction-style operations)
 
 ## Principle

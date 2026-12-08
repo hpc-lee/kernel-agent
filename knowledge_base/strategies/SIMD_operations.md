@@ -1,8 +1,7 @@
 # SIMD_operations
 
 ## Overview
-- Target architecture: sm_53+ (half2 vector arithmetic, e.g., `__hfma2`); sm_80+ best for BF16 and overall performance
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: mixed / compute throughput
 
 ## Principle

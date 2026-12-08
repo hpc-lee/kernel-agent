@@ -3,7 +3,6 @@
 ## Overview
 - Members (in application order): register_pressure_reduction -> spill_elimination -> launch_bounds_tuning
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: local memory spill (the register allocator spills live values to local memory, adding latency and traffic to the hot loop)
 
 ## Principle

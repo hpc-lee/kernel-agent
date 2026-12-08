@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: memory bandwidth / memory access efficiency / global memory coalescing
 
 ## Principle

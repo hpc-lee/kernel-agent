@@ -1,8 +1,7 @@
 # cooperative_groups
 
 ## Overview
-- Target architecture: sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: parallelism / synchronization overhead (cross-block collaboration)
 
 ## Principle

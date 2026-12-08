@@ -1,8 +1,7 @@
 # stream_ordered_allocation
 
 ## Overview
-- Target architecture: all (introduced in CUDA 11.2+)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: API overhead (frequent memory allocation/deallocation)
 
 ## Principle

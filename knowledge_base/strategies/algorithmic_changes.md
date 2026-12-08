@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: algorithm / compute throughput / memory bandwidth
 
 ## Principle

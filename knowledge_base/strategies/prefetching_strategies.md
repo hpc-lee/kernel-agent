@@ -1,8 +1,7 @@
 # prefetching_strategies
 
 ## Overview
-- Target architecture: all (software prefetch); sm_80+ has hardware-accelerated cp.async
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory latency
 
 ## Principle

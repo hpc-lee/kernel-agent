@@ -1,8 +1,7 @@
 # dynamic_smem_opt_in
 
 ## Overview
-- Target architecture: sm_70+ (Volta and later)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: capacity (shared memory beyond the 48KB limit)
 
 ## Principle

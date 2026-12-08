@@ -1,8 +1,7 @@
 # compression_techniques
 
 ## Overview
-- Target architecture: all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: memory bandwidth (the data volume itself is too large; moving bytes is the bottleneck)
 
 ## Principle

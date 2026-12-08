@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: API launch overhead (extremely fine-grained tasks)
 
 ## Principle

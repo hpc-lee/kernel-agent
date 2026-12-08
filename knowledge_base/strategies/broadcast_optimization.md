@@ -1,8 +1,7 @@
 # broadcast_optimization
 
 ## Overview
-- Target architecture: all (mechanisms differ slightly by architecture)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
 ## Principle

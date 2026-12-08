@@ -1,8 +1,7 @@
 # atomic_optimization
 
 ## Overview
-- Target architecture: sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`)
-- Applicable SM: all
+- Target architecture: all
 - Bottleneck type: parallelism / latency (high-contention atomics)
 
 ## Principle

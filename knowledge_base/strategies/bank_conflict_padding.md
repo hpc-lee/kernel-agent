@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: shared memory bandwidth / latency (shared memory bank conflicts)
 
 ## Principle

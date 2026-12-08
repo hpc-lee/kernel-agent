@@ -1,8 +1,7 @@
 # setmaxnreg_register_reallocation
 
 ## Overview
-- Target architecture: sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants)
-- Applicable SM: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
+- Target architecture: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
 - Bottleneck type: occupancy / register resources (warp specialization scenarios)
 
 ## Principle

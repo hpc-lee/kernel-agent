@@ -2,7 +2,6 @@
 
 ## Overview
 - Target architecture: all
-- Applicable SM: all
 - Bottleneck type: parallelism / tail effect (the last batch of work is unevenly distributed)
 
 ## Principle

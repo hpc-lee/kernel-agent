@@ -69,8 +69,8 @@ def render(kb: KnowledgeBase | None = None) -> str:
         "",
         "# Knowledge-base architecture matrix",
         "",
-        "Generated from each document's `Applicable SM` whitelist; rerun "
-        "`python3 scripts/render_arch_matrix.py` after changing one.",
+        "Generated from each document's `Target architecture` whitelist; "
+        "rerun `python3 scripts/render_arch_matrix.py` after changing one.",
         "",
         "## Selectable counts per deployment target",
         "",
@@ -92,7 +92,7 @@ def render(kb: KnowledgeBase | None = None) -> str:
         "",
         "## Strategy and combination availability",
         "",
-        "| Kind | Entry | Applicable SM | "
+        "| Kind | Entry | Target architecture | "
         + " | ".join(SM_TIERS)
         + " |",
         "| --- | --- | --- | "
@@ -132,8 +132,8 @@ def render(kb: KnowledgeBase | None = None) -> str:
     lines += [
         "## Semantics",
         "",
-        "- `Applicable SM: all` means every supported SM.",
-        "- Otherwise the line is an explicit whitelist: an SM is selectable "
+        "- `Target architecture: all` means every supported SM.",
+        "- Otherwise the value is an explicit whitelist: an SM is selectable "
         "only when it appears in the list. There is no numeric-floor or "
         "architecture-family inference.",
         "- Multiple entries are alternatives; the whitelist itself is the "
