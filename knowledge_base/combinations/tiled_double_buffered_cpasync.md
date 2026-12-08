@@ -17,24 +17,36 @@ The stage buffers are exactly a tiled double buffer: each stage holds one operan
 - global loads are coalesced but latency-bound
 
 ## Code Example
+
 ```cuda
 // Tiled GEMM: shared-memory tiling + double buffering + cp.async multi-stage (sm_80+).
 #include <cuda_pipeline.h>
 
-#define TILE_M 128          // shared_memory_tiling: tile shapes chosen for reuse
+#define TILE_M 128   // shared_memory_tiling: tile shapes chosen for reuse
 #define TILE_N 128
 #define TILE_K 32
-#define STAGES 3            // double_buffering is STAGES=2; 3-5 stages hide deeper latency
+#define STAGES 3     // double_buffering is STAGES=2; 3-5 stages hide deeper latency
 
 __global__ void gemm_tiled_double_cpasync(float* C, const float* A, const float* B,
                                           int M, int N, int K) {
     // shared_memory_tiling: tiles resident in smem, reused K/TILE_K times
-    __shared__ float sA[STAGES][TILE_M][TILE_K];
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
+    // 4-3 stages x 128x32 fp32 tiles = 96-128 KB total > 48 KB static cap: these
+    // MUST be dynamic shared memory. Host side (before first launch):
+    //   cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BYTES);
+    //   kernel<<<grid, block, BYTES>>>(...)
+    // See strategies/dynamic_smem_opt_in.md.
+    extern __shared__ float smem[];
+    auto sA = reinterpret_cast<float(*)[TILE_M][TILE_K]>(smem);                              // [STAGES][TILE_M][TILE_K]
+    auto sB = reinterpret_cast<float(*)[TILE_K][TILE_N]>(smem + STAGES * TILE_M * TILE_K);   // [STAGES][TILE_K][TILE_N]
 
     // Prologue: preload the first STAGES tiles (cp.async, no register round trip)
     #pragma unroll
-    for (int s = 0; s < STAGES; s++) {
+    // Prologue: prefetch only STAGES-1 tiles — buffer (k+STAGES-1)%STAGES is the
+    // WRITER while k%STAGES%... see the steady-state loop; preloading all STAGES
+    // tiles would still be fine for index algebra, but prefetching STAGES-1 makes
+    // the steady-state issue index k+STAGES-1 land on a free buffer (the classic
+    // overwrite-before-consume race is issuing into the buffer about to be read).
+    for (int s = 0; s < STAGES - 1; s++) {
         __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + s * TILE_K],
                                 sizeof(float) * TILE_M * TILE_K);
         __pipeline_memcpy_async(&sB[s][0][0], &B[s * TILE_K * N + blockIdx.x * TILE_N],
@@ -45,22 +57,22 @@ __global__ void gemm_tiled_double_cpasync(float* C, const float* A, const float*
     float acc[TILE_M / 32][TILE_N / 32] = {0};
 
     for (int k = 0; k < K / TILE_K; k++) {
-        if (k + STAGES < K / TILE_K) {          // double_buffering: load next tile now
-            int s = (k + STAGES) % STAGES;
-            __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + (k + STAGES) * TILE_K],
+        if (k + STAGES - 1 < K / TILE_K) {   // double_buffering: load next tile now
+            int s = (k + STAGES - 1) % STAGES;   // NOT (k+STAGES)%STAGES == k%STAGES:
+                                                 // that is the buffer compute is READING
+            __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + (k + STAGES - 1) * TILE_K],
                                     sizeof(float) * TILE_M * TILE_K);
-            __pipeline_memcpy_async(&sB[s][0][0], &B[(k + STAGES) * TILE_K * N + blockIdx.x * TILE_N],
+            __pipeline_memcpy_async(&sB[s][0][0], &B[(k + STAGES - 1) * TILE_K * N + blockIdx.x * TILE_N],
                                     sizeof(float) * TILE_K * TILE_N);
         }
         __pipeline_commit();
 
         // cp_async_pipelining handoff: wait for the current tile, not the whole pipeline
-        __pipeline_wait_prior(STAGES - 1);
+        __pipeline_wait_prior(STAGES - 2);   // keep STAGES-2 newest groups in flight; tile k's group must be DONE
         __syncthreads();
 
         // Compute from the current stage; the stage index replaces the buffer toggle
         mma_compute(acc, sA[k % STAGES], sB[k % STAGES]);
-
         __syncthreads();   // current stage is safe to overwrite by the load above
     }
     // epilogue: write acc to C ...

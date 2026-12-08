@@ -58,7 +58,6 @@ Main hint mechanisms:
 // Example 1: bypass the L1 cache (streaming data, L2 only)
 // Suitable for large arrays accessed only once; avoids polluting L1
 // Implemented with inline PTX .cg (cache-global: cached in L2 only, bypassing L1)
-
 __device__ __forceinline__ float load_streaming(const float* ptr) {
     float val;
     asm volatile("ld.global.cg.f32 %0, [%1];"
@@ -79,7 +78,6 @@ __global__ void streaming_kernel(float* out, const float* in, int N) {
 // Example 2: read-only cache (__ldg) mixed with streaming loads
 // Two kinds of data in one kernel: weights (read-only, accessed repeatedly)
 // and input (streaming, single-use)
-
 __global__ void mixed_access_kernel(float* out,
                                     const float* __restrict__ weights,  // read-only cache path
                                     const float* input,                 // streaming, bypass L1
@@ -88,8 +86,8 @@ __global__ void mixed_access_kernel(float* out,
     if (tid < N) {
         float sum = 0.0f;
         for (int k = 0; k < K; k++) {
-            float w = weights[k];           // read-only cache path; weights accessed repeatedly
-            float x;                         // streaming load for input
+            float w = weights[k];   // read-only cache path; weights accessed repeatedly
+            float x;                // streaming load for input
             asm volatile("ld.global.cg.f32 %0, [%1];"
                          : "=f"(x)
                          : "l"(&input[tid * K + k]));
@@ -101,7 +99,6 @@ __global__ void mixed_access_kernel(float* out,
 
 // Example 3: set memory-region properties with cudaMemAdvise
 // For configuring the caching strategy of large regions from the host
-
 #include <cuda_runtime.h>
 
 void setup_memory_hints(float* streaming_data, size_t stream_size,
@@ -122,18 +119,18 @@ void setup_memory_hints(float* streaming_data, size_t stream_size,
 
 // Example 4: Prefetch hint -- move data to closer memory ahead of time
 // Most useful on heterogeneous systems (multi-GPU / CPU+GPU)
-
 void prefetch_data(float* data, size_t size, int device, cudaStream_t stream) {
-    // Hint: the data will be accessed by the specified device; migrate it early
-    cudaMemPrefetchAsync(data, size, device, stream);
+    // Hint: the data will be accessed by the specified device; migrate it early.
+    // Current signature (CUDA 12+): (devPtr, count, cudaMemLocation, flags, stream)
+    cudaMemLocation loc = {cudaMemLocationTypeDevice, device};
+    cudaMemPrefetchAsync(data, size, loc, 0, stream);
 }
 
 // Example 5: .cv load -- fetch from memory again, do not cache
 // For scenarios requiring strong coherence (e.g., cross-block communication, debugging)
-
 __device__ __forceinline__ float load_volatile(const float* ptr) {
     float val;
-    asm volatile("ld.global.cv.f32 %0, [%1];"  // cv = don't cache, fetch again
+    asm volatile("ld.global.cv.f32 %0, [%1];"   // cv = don't cache, fetch again
                  : "=f"(val)
                  : "l"(ptr)
                  : "memory");
@@ -142,12 +139,12 @@ __device__ __forceinline__ float load_volatile(const float* ptr) {
 
 // Example 6: overview of the PTX cache operators (conceptual)
 // The <op> in ld.global.<op>.f32 can be:
-//   .ca  - cache at all levels (default, L1+L2)
-//   .cg  - cache global (bypass L1, L2 only)
-//   .cs  - cache streaming (stream through L2, evicted first)
-//   .lu  - last use (hint that this is the final access; data may be discarded)
-//   .cv  - don't cache, fetch again (strong coherence)
-//   .nc  - non-coherent (read-only data cache path; valid only on ld.global.nc)
+//   .ca - cache at all levels (default, L1+L2)
+//   .cg - cache global (bypass L1, L2 only)
+//   .cs - cache streaming (stream through L2, evicted first)
+//   .lu - last use (hint that this is the final access; data may be discarded)
+//   .cv - don't cache, fetch again (strong coherence)
+//   .nc - non-coherent (read-only data cache path; valid only on ld.global.nc)
 //
 // Note: the supported operators vary slightly by architecture; see the PTX ISA spec
 ```

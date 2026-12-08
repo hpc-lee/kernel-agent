@@ -38,34 +38,94 @@ The transformation is legal only when the operation is associative. Floating-poi
 ## Code Example
 
 ```cuda
-// Estrin evaluation of p(x) = c0 + c1*x + ... + c7*x^7.
-// Critical path: 3 dependent FMAs instead of 7 (Horner).
-__device__ __forceinline__ float poly_estrin(const float c[8], float x) {
-    float x2 = x * x;
-    float x4 = x2 * x2;
-
-    float p01 = fmaf(c[1], x, c[0]);
-    float p23 = fmaf(c[3], x, c[2]);
-    float p45 = fmaf(c[5], x, c[4]);
-    float p67 = fmaf(c[7], x, c[6]);
-
-    float p03 = fmaf(p23, x2, p01);
-    float p47 = fmaf(p67, x2, p45);
-    return fmaf(p47, x4, p03);
+// Scenario: Reduction (sum)
+// Original: sequential accumulation (serial chain) -- per-thread accumulation
+float sum_sequential(float* data, int N) {
+    float sum = 0.0f;
+    for (int i = 0; i < N; i++) {
+        sum += data[i];   // every step depends on the previous one
+    }
+    return sum;
 }
 
-// Four independent accumulators shorten the dot-product chain.
-__device__ __forceinline__ float dot4(const float* a, const float* b, int n) {
-    float s0 = 0.f, s1 = 0.f, s2 = 0.f, s3 = 0.f;
+// Optimized: tree reassociation (tree reduction) -- multiple accumulators
+float sum_tree(float* data, int N) {
+    // 8 independent accumulators (8-way parallel accumulation)
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f,
+                    0.0f, 0.0f, 0.0f, 0.0f};
+
     int i = 0;
-    for (; i + 3 < n; i += 4) {
-        s0 = fmaf(a[i + 0], b[i + 0], s0);
-        s1 = fmaf(a[i + 1], b[i + 1], s1);
-        s2 = fmaf(a[i + 2], b[i + 2], s2);
-        s3 = fmaf(a[i + 3], b[i + 3], s3);
+    #pragma unroll 8
+    for (; i + 7 < N; i += 8) {
+        acc[0] += data[i + 0];
+        acc[1] += data[i + 1];
+        acc[2] += data[i + 2];
+        acc[3] += data[i + 3];
+        acc[4] += data[i + 4];
+        acc[5] += data[i + 5];
+        acc[6] += data[i + 6];
+        acc[7] += data[i + 7];
     }
-    for (; i < n; ++i) s0 = fmaf(a[i], b[i], s0);
-    return (s0 + s1) + (s2 + s3);
+
+    // handle the tail
+    for (; i < N; i++) acc[0] += data[i];
+
+    // Tree merge: 8 -> 4 -> 2 -> 1
+    // Critical path: log2(8) = 3 steps (instead of a serial chain plus the merge)
+    // Note: the loop body has 8 independent additions, issuable in parallel
+    // Merge phase:
+    acc[0] += acc[4]; acc[1] += acc[5];
+    acc[2] += acc[6]; acc[3] += acc[7];
+    // 4 -> 2
+    acc[0] += acc[2]; acc[1] += acc[3];
+    // 2 -> 1
+    acc[0] += acc[1];
+
+    return acc[0];
+}
+
+// Scenario: polynomial evaluation
+// Original: Horner's rule (serial) -- p(x) = a0 + x*(a1 + x*(a2 + x*a3))
+float poly_horner(float x, float* coeff, int degree) {
+    float result = coeff[degree];
+    for (int i = degree - 1; i >= 0; i--) {
+        result = result * x + coeff[i];   // every step depends on the previous FMA
+    }
+    return result;
+}
+
+// Optimized: Estrin's scheme (tree-parallel evaluation, suited to large degrees)
+// Core idea: split the polynomial into left and right halves, evaluate in
+// parallel, then combine. E.g., degree=7: p(x) = L(x) + x^4 * R(x)
+float poly_estrin(float x, float* coeff, int degree) {
+    // (simplified) compute x^2, x^4, x^8... as tree nodes
+    float x2 = x * x;
+    float x4 = x2 * x2;
+    // ...
+    // merge level by level
+    // (a real implementation is more involved and pays off for large degrees)
+    return 0.0f;   // illustration only
+}
+
+// Scenario: block-level tree reduction (reduce to a single value)
+__shared__ float s_sum[512];
+
+__device__ float block_reduce_tree(float val) {
+    int tid = threadIdx.x;
+    s_sum[tid] = val;
+    __syncthreads();
+
+    // Tree reduction: halve each round
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (tid < s) {
+            s_sum[tid] += s_sum[tid + s];   // s/2 independent additions per round
+        }
+        __syncthreads();
+    }
+
+    // Critical path: log2(512) = 9 steps x (FMA latency + __syncthreads),
+    // instead of 512 sequential steps
+    return s_sum[0];
 }
 ```
 

@@ -42,46 +42,53 @@ This warp-aggregation pattern is very effective for histograms, sparse matrix ac
 ## Code Example
 
 ```cuda
-// Aggregate atomicAdd within a warp using __match_any_sync.
+// Aggregate atomicAdd within a warp using __match_any_sync
 __device__ float warp_aggregated_atomic_add(float* addr, float val) {
-    const unsigned full = 0xffffffffu;
-    const int lane = threadIdx.x & 31;
-    const unsigned peers = __match_any_sync(full, (unsigned long long)addr);
-    const int leader = __ffs(peers) - 1;
+    unsigned int full_mask = 0xffffffff;
+    unsigned int lane = threadIdx.x % 32;
 
-    // Every lane executes every shuffle (full mask); each thread sums only
-    // the lanes that share its address.
-    float sum = 0.0f;
-    for (int src = 0; src < 32; ++src) {
-        const float v = __shfl_sync(full, val, src);
-        if ((peers >> src) & 1u) sum += v;
+    // Find all threads in the warp that write the same address
+    unsigned int same_addr_mask = __match_any_sync(full_mask, (unsigned long long)addr);
+
+    // The lowest set lane of the group is the leader
+    unsigned int leader = __ffs(same_addr_mask) - 1;
+
+    // Reduce within the group: the leader sums one value per group member.
+    // Note: the group is generally not a contiguous range of lanes, and
+    // __shfl_sync must be executed by all lanes named in the mask, so the
+    // shuffle is issued by the whole group and only the leader accumulates.
+    float result = 0.0f;
+    for (int src = 0; src < 32; src++) {
+        if ((same_addr_mask >> src) & 1) {   // warp-uniform condition
+            float v = __shfl_sync(same_addr_mask, val, src);
+            if (lane == leader) {
+                result += v;
+            }
+        }
     }
 
-    // One atomic per peer group, issued by the lowest lane.
-    float old = 0.0f;
-    if (lane == leader) old = atomicAdd(addr, sum);
-    return __shfl_sync(full, old, leader);
+    // Only the leader issues the single atomic
+    if (lane == leader) {
+        result = atomicAdd(addr, result);
+    }
+
+    // Broadcast the result back to all threads in the group
+    result = __shfl_sync(same_addr_mask, result, leader);
+    return result;
 }
 
-// Histogram example: warp-aggregated atomics (float bins).
-#define NUM_BINS 256
-__global__ void histogram_kernel(float* hist, const float* data, int N,
-                                 float min_val, float bin_width) {
+// Histogram example: warp-aggregated atomics (hist is float* to match
+// warp_aggregated_atomic_add(float*, float) above)
+__global__ void histogram_kernel(float* hist, const float* data, int N, float min_val, float bin_width) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int stride = gridDim.x * blockDim.x;
 
     for (int i = idx; i < N; i += stride) {
         int bin = (int)((data[i] - min_val) / bin_width);
-        // Keep every lane in the warp-wide collective. Out-of-range lanes
-        // contribute a zero increment to bin 0 instead of skipping the
-        // match/shuffle, which would make the full-mask intrinsics undefined.
-        float* addr = &hist[0];
-        float add = 0.0f;
         if (bin >= 0 && bin < NUM_BINS) {
-            addr = &hist[bin];
-            add = 1.0f;
+            // Aggregated atomic with much less contention
+            warp_aggregated_atomic_add(&hist[bin], 1.0f);
         }
-        warp_aggregated_atomic_add(addr, add);
     }
 }
 ```

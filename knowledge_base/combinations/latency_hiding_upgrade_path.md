@@ -17,6 +17,7 @@ The multi-stage implementation uses `Stages` rotating shared-memory buffers, whe
 - the shared-memory budget allows at least two stages
 
 ## Code Example
+
 ```cuda
 // Latency-hiding upgrade path for a tiled GEMM (sm_80+).
 // Stage 1 (double_buffering): 2 shared-memory buffers, software swap.
@@ -27,45 +28,55 @@ The multi-stage implementation uses `Stages` rotating shared-memory buffers, whe
 #define TILE_M 128
 #define TILE_N 128
 #define TILE_K 32
-#define STAGES 4          // upgrade: 2 (double buffer) -> 3-5 (cp.async pipeline)
+#define STAGES 4   // upgrade: 2 (double buffer) -> 3-5 (cp.async pipeline)
 
 __global__ void gemm_latency_upgrade(float* C, const float* A, const float* B,
                                      int M, int N, int K) {
     // cp_async_pipelining: one buffer per stage; double_buffering is STAGES == 2
-    __shared__ float sA[STAGES][TILE_M][TILE_K];
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
+    // 4-3 stages x 128x32 fp32 tiles = 96-128 KB total > 48 KB static cap: these
+    // MUST be dynamic shared memory. Host side (before first launch):
+    //   cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BYTES);
+    //   kernel<<<grid, block, BYTES>>>(...)
+    // See strategies/dynamic_smem_opt_in.md.
+    extern __shared__ float smem[];
+    auto sA = reinterpret_cast<float(*)[TILE_M][TILE_K]>(smem);                              // [STAGES][TILE_M][TILE_K]
+    auto sB = reinterpret_cast<float(*)[TILE_K][TILE_N]>(smem + STAGES * TILE_M * TILE_K);   // [STAGES][TILE_K][TILE_N]
 
     // prefetching_strategies: prologue preloads the first STAGES tiles, so the
     // first wait below is already satisfied (prefetch distance = STAGES-1 tiles)
     #pragma unroll
-    for (int s = 0; s < STAGES; s++) {
+    // Prologue: prefetch only STAGES-1 tiles — buffer (k+STAGES-1)%STAGES is the
+    // WRITER while k%STAGES%... see the steady-state loop; preloading all STAGES
+    // tiles would still be fine for index algebra, but prefetching STAGES-1 makes
+    // the steady-state issue index k+STAGES-1 land on a free buffer (the classic
+    // overwrite-before-consume race is issuing into the buffer about to be read).
+    for (int s = 0; s < STAGES - 1; s++) {
         __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + s * TILE_K],
-                                sizeof(float) * TILE_M * TILE_K);  // 16B-aligned cp.async
+                                sizeof(float) * TILE_M * TILE_K);   // 16B-aligned cp.async
         __pipeline_memcpy_async(&sB[s][0][0], &B[s * TILE_K * N + blockIdx.x * TILE_N],
                                 sizeof(float) * TILE_K * TILE_N);
-        __pipeline_commit();          // commit_group: close this copy group
+        __pipeline_commit();   // commit_group: close this copy group
     }
 
     float acc[TILE_M / 32][TILE_N / 32] = {0};
 
     for (int k = 0; k < K / TILE_K; k++) {
-        if (k + STAGES < K / TILE_K) {                    // issue load for tile k+STAGES
-            int s = (k + STAGES) % STAGES;
-            __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + (k + STAGES) * TILE_K],
+        if (k + STAGES - 1 < K / TILE_K) {   // issue load for tile k+STAGES-1 (ahead window = STAGES-1)
+            int s = (k + STAGES - 1) % STAGES;
+            __pipeline_memcpy_async(&sA[s][0][0], &A[blockIdx.y * TILE_M * K + (k + STAGES - 1) * TILE_K],
                                     sizeof(float) * TILE_M * TILE_K);
-            __pipeline_memcpy_async(&sB[s][0][0], &B[(k + STAGES) * TILE_K * N + blockIdx.x * TILE_N],
+            __pipeline_memcpy_async(&sB[s][0][0], &B[(k + STAGES - 1) * TILE_K * N + blockIdx.x * TILE_N],
                                     sizeof(float) * TILE_K * TILE_N);
         }
         __pipeline_commit();
 
         // cp_async_pipelining handoff: wait until the current tile's group is done;
         // the most recent STAGES-1 groups (the prefetch window) stay in flight
-        __pipeline_wait_prior(STAGES - 1);
-        __syncthreads();              // make the stage visible to the whole block
+        __pipeline_wait_prior(STAGES - 2);   // keep STAGES-2 newest groups in flight; tile k's group must be DONE
+        __syncthreads();                     // make the stage visible to the whole block
 
         mma_compute(acc, sA[k % STAGES], sB[k % STAGES]);   // compute overlaps next loads
-
-        __syncthreads();              // stage k%STAGES is free to be overwritten
+        __syncthreads();                                    // stage k%STAGES is free to be overwritten
     }
     // epilogue: write acc to C ...
 }

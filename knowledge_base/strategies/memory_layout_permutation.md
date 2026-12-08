@@ -40,46 +40,78 @@ The permutation is applied once at the boundary (host-side packing, a transpose 
 ## Code Example
 
 ```cuda
-struct Particle {
+// Example 1: AoS → SoA conversion, eliminating bank conflicts of array-of-structs access
+//
+// AoS layout (conflicts):
+//   struct Particle { float x, y, z, w; };
+//   __shared__ Particle particles[1024];
+//   Thread tid reads particles[tid].x → addresses are 16 bytes apart
+//   (stride of 4 words): banks 0, 4, 8, ..., 28 repeat every 8 threads
+//   → 4-way bank conflict
+//
+// SoA layout (conflict-free):
+//   __shared__ float px[1024], py[1024], pz[1024], pw[1024];
+//   Thread tid reads px[tid] → consecutive access, no conflict
+
+// Global memory stores AoS; shared memory stores SoA
+struct ParticleAoS {
     float x, y, z, w;
 };
 
-// AoS -> SoA: field-wise consumers read one contiguous stream per field.
-__global__ void aos_to_soa(const Particle* __restrict__ in,
-                           float* __restrict__ x, float* __restrict__ y,
-                           float* __restrict__ z, float* __restrict__ w,
-                           int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    Particle p = in[i];
-    x[i] = p.x;
-    y[i] = p.y;
-    z[i] = p.z;
-    w[i] = p.w;
-}
+__global__ void soa_optimized_kernel(ParticleAoS* particles_in, int N) {
+    __shared__ float sx[1024];   // SoA: x coordinates in a separate array
+    __shared__ float sy[1024];   // SoA: y coordinates in a separate array
+    __shared__ float sz[1024];   // SoA: z coordinates in a separate array
+    __shared__ float sw[1024];   // SoA: w coordinates in a separate array
 
-// SoA -> AoS for a consumer that needs the fields together.
-__global__ void soa_to_aos(const float* __restrict__ x, const float* __restrict__ y,
-                           const float* __restrict__ z, const float* __restrict__ w,
-                           Particle* __restrict__ out, int n) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    out[i] = Particle{x[i], y[i], z[i], w[i]};
-}
+    int tid = threadIdx.x;
 
-// Column-major storage for a consumer that walks columns.
-// Physical index: col * rows + row (pitch is the leading dimension).
-__global__ void transpose_tiled(const float* __restrict__ src,
-                                float* __restrict__ dst,
-                                int rows, int cols) {
-    __shared__ float tile[32][33];          // +1 pad removes the write conflict
-    int x = blockIdx.x * 32 + threadIdx.x;
-    int y = blockIdx.y * 32 + threadIdx.y;
-    if (x < cols && y < rows) tile[threadIdx.y][threadIdx.x] = src[y * cols + x];
+    // global (AoS) → shared (SoA) conversion
+    if (tid < 1024 && tid < N) {
+        ParticleAoS p = particles_in[tid];
+        sx[tid] = p.x;   // consecutive writes, no conflicts
+        sy[tid] = p.y;
+        sz[tid] = p.z;
+        sw[tid] = p.w;
+    }
     __syncthreads();
-    x = blockIdx.y * 32 + threadIdx.x;
-    y = blockIdx.x * 32 + threadIdx.y;
-    if (x < rows && y < cols) dst[x * rows + y] = tile[threadIdx.x][threadIdx.y];
+
+    // Compute: access by field, consecutive and conflict-free
+    // Each thread accesses sx[i], sy[i], sz[i], sw[i] → distinct banks
+    for (int i = tid; i < 1024; i += blockDim.x) {
+        float x = sx[i];
+        float y = sy[i];
+        float z = sz[i];
+        float w = sw[i];
+        // ... compute ...
+        sx[i] = x * 2.0f;
+    }
+    __syncthreads();
+
+    // shared (SoA) → global (AoS) write-back
+    if (tid < 1024 && tid < N) {
+        particles_in[tid].x = sx[tid];
+        particles_in[tid].y = sy[tid];
+        particles_in[tid].z = sz[tid];
+        particles_in[tid].w = sw[tid];
+    }
+}
+
+// Example 2: 2D tiled layout (Z-order block storage) for 2D local access
+// In a plain row-major layout, reading tile[ty][tx] with 32 threads of a warp on the same row
+// has no conflicts, but for algorithms that frequently access neighborhoods (e.g., stencil),
+// row-major has poor 2D locality
+// A tiled layout stores data in small contiguous blocks, improving cache utilization
+// and bank balance
+#define TILE 16   // each micro-block is 16x16
+
+__device__ __forceinline__ int tiled_index(int row, int col, int major_tile) {
+    int block_row = row / TILE;
+    int block_col = col / TILE;
+    int inner_row = row % TILE;
+    int inner_col = col % TILE;
+    return (block_row * major_tile + block_col) * TILE * TILE
+           + inner_row * TILE + inner_col;
 }
 ```
 

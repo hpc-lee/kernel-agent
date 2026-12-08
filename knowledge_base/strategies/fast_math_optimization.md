@@ -54,11 +54,15 @@ __device__ void softmax_fast(float* input, float* output, int n) {
 
     float sum = 0.0f;
     for (int i = 0; i < n; i++) {
-        // __expf is a fast approximate exponential, about 5-10x faster than expf
+        // __expf maps to a single MUFU.EX2-based sequence (1-2 SASS instructions);
+        // expf adds range-reduction + fixup (~6 extra FFMA). The "order of
+        // magnitude" gap appears only when expf needs the slow-path argument
+        // reduction (large |x|), which also touches local memory.
         float e = __expf(input[i] - max_val);
         output[i] = e;
         sum += e;
     }
+
     // __fdividef for fast division
     float inv_sum = __fdividef(1.0f, sum);
     for (int i = 0; i < n; i++) {
@@ -75,9 +79,9 @@ __device__ float rsqrt_example(float x) {
 }
 
 // Approach 3: enable globally at compile time (on the nvcc command line)
-// nvcc -use_fast_math kernel.cu -o kernel
+//   nvcc -use_fast_math kernel.cu -o kernel
 // is equivalent to:
-// nvcc -ftz=true -prec-div=false -prec-sqrt=false -fmad=true kernel.cu -o kernel
+//   nvcc -ftz=true -prec-div=false -prec-sqrt=false -fmad=true kernel.cu -o kernel
 ```
 
 ## Caveats

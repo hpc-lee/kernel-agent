@@ -114,7 +114,7 @@ void launch_stencil_cluster(float* d_out, const float* d_in, int N, int M) {
 - The cluster shape affects performance: 2D shapes suit 2D stencils, 1D suits 1D domain
   decomposition
 - Under MIG, the maximum cluster size may be reduced
-- A committed GroupNorm cluster kernel (3.77x, 035_GroupNorm fp16) shows the full pattern:
+- A GroupNorm cluster kernel shows the full pattern:
   `cg::this_cluster()` + `cluster.block_rank()`, publish -> `cluster.sync()` ->
   `cluster.map_shared_rank(&partial, r)` peer reads through Distributed Shared Memory. Four
   blocks each reduce a chunk of one normalization group, exchange partials, and all compute

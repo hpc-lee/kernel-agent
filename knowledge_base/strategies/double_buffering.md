@@ -50,64 +50,52 @@ specifically targets tile loading at the shared memory level and needs space for
 ## Code Example
 
 ```cuda
-// Double-buffered GEMM: shared memory double buffering + load/compute overlap
-#define TILE_M 32
-#define TILE_N 32
-#define TILE_K 32
-#define STAGES 2  // double buffering = 2-stage pipeline
+// Double-buffered GEMM: same tiled structure as shared_memory_tiling.md, but the
+// next tile's loads are issued BEFORE computing on the current tile, so the
+// global loads of tile t+1 overlap the shared-memory compute of tile t.
 
-__global__ void gemm_double_buffer(float* C, const float* A, const float* B,
-                                   int M, int N, int K) {
-    int row = blockIdx.y * TILE_M + threadIdx.y;
-    int col = blockIdx.x * TILE_N + threadIdx.x;
+#define TILE_SIZE 32
 
-    // Double buffering: two shared tiles
-    __shared__ float sA[2][TILE_M][TILE_K];
-    __shared__ float sB[2][TILE_N][TILE_K];  // note: B's storage direction may differ
-                                             // depending on the access pattern
+__global__ void matmul_double_buffer(float* C, const float* A, const float* B,
+                                     int M, int N, int K) {
+    __shared__ float sA[2][TILE_SIZE][TILE_SIZE];
+    __shared__ float sB[2][TILE_SIZE][TILE_SIZE];
+
+    int bx = blockIdx.x, by = blockIdx.y;
+    int tx = threadIdx.x, ty = threadIdx.y;
+    int row = by * TILE_SIZE + ty;
+    int col = bx * TILE_SIZE + tx;
 
     float sum = 0.0f;
-    int buf = 0;  // index of the buffer currently being computed
+    int num_tiles = (K + TILE_SIZE - 1) / TILE_SIZE;
 
-    // Preload tile 0 into buffer 0
-    if (row < M && threadIdx.x < K)
-        sA[0][threadIdx.y][threadIdx.x] = A[row * K + threadIdx.x];
-    if (col < N && threadIdx.y < K)
-        sB[0][threadIdx.x][threadIdx.y] = B[threadIdx.y * N + col];
-    __syncthreads();
-
-    int num_tiles = (K + TILE_K - 1) / TILE_K;
+    // Load tile 0 into buffer 0
+    int a_col = tx, b_row = ty;
+    sA[0][ty][tx] = (row < M && a_col < K) ? A[row * K + a_col] : 0.0f;
+    sB[0][ty][tx] = (b_row < K && col < N) ? B[b_row * N + col] : 0.0f;
 
     for (int t = 0; t < num_tiles; t++) {
-        int next_t = t + 1;
-        int next_buf = 1 - buf;
+        int cur = t & 1;        // buffer holding tile t
+        int nxt = cur ^ 1;      // buffer receiving tile t+1
 
-        // --- Load the next tile into next_buf (overlaps with the current compute) ---
-        if (next_t < num_tiles) {
-            int k_next = next_t * TILE_K;
-            if (row < M && k_next + threadIdx.x < K)
-                sA[next_buf][threadIdx.y][threadIdx.x] =
-                    A[row * K + k_next + threadIdx.x];
-            else
-                sA[next_buf][threadIdx.y][threadIdx.x] = 0.0f;
-
-            if (col < N && k_next + threadIdx.y < K)
-                sB[next_buf][threadIdx.x][threadIdx.y] =
-                    B[(k_next + threadIdx.y) * N + col];
-            else
-                sB[next_buf][threadIdx.x][threadIdx.y] = 0.0f;
+        // --- 1. Issue the loads of tile t+1 FIRST (into the other buffer) ---
+        // These are global loads; the memory transactions are in flight while
+        // the threads below compute on the already-resident tile t.
+        if (t + 1 < num_tiles) {
+            int a_c = (t + 1) * TILE_SIZE + tx;
+            int b_r = (t + 1) * TILE_SIZE + ty;
+            sA[nxt][ty][tx] = (row < M && a_c < K) ? A[row * K + a_c] : 0.0f;
+            sB[nxt][ty][tx] = (b_r < K && col < N) ? B[b_r * N + col] : 0.0f;
         }
 
-        // --- Compute the current tile (using buf) ---
-        // Note: the load instructions were issued above; the GPU executes the memory
-        // transactions while computing
+        // --- 2. Compute on tile t (buffer cur) ---
         #pragma unroll
-        for (int i = 0; i < TILE_K; i++) {
-            sum += sA[buf][threadIdx.y][i] * sB[buf][threadIdx.x][i];
+        for (int k = 0; k < TILE_SIZE; k++) {
+            sum += sA[cur][ty][k] * sB[cur][k][tx];
         }
 
-        __syncthreads();  // make sure all threads finished reading the current buffer
-        buf = next_buf;   // switch buffers
+        // --- 3. Barrier before the next iteration overwrites the buffer ---
+        __syncthreads();
     }
 
     if (row < M && col < N)

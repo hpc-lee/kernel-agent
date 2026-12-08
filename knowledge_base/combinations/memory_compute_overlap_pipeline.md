@@ -17,6 +17,7 @@ The same overlap is expressed by a multi-stage cp.async mainloop on sm_80, and b
 - shared memory holds multiple stages
 
 ## Code Example
+
 ```cuda
 // Tiled GEMM, hybrid-bound: overlap tile loads with tile math (sm_80+).
 #include <cuda_pipeline.h>
@@ -24,24 +25,30 @@ The same overlap is expressed by a multi-stage cp.async mainloop on sm_80, and b
 #define TILE_M 128
 #define TILE_N 128
 #define TILE_K 32
-#define STAGES 4          // multi_stage_software_pipeline: depth (3-5 typical)
+#define STAGES 4   // multi_stage_software_pipeline: depth (3-5 typical)
 
 __global__ void gemm_pipelined(float* C, const float* A, const float* B,
                                int M, int N, int K) {
     // One shared-memory buffer per pipeline stage
-    __shared__ float sA[STAGES][TILE_M][TILE_K];
-    __shared__ float sB[STAGES][TILE_K][TILE_N];
+    // 4-3 stages x 128x32 fp32 tiles = 96-128 KB total > 48 KB static cap: these
+    // MUST be dynamic shared memory. Host side (before first launch):
+    //   cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BYTES);
+    //   kernel<<<grid, block, BYTES>>>(...)
+    // See strategies/dynamic_smem_opt_in.md.
+    extern __shared__ float smem[];
+    auto sA = reinterpret_cast<float(*)[TILE_M][TILE_K]>(smem);                              // [STAGES][TILE_M][TILE_K]
+    auto sB = reinterpret_cast<float(*)[TILE_K][TILE_N]>(smem + STAGES * TILE_M * TILE_K);   // [STAGES][TILE_K][TILE_N]
 
     // === Prologue: cp_async_pipelining preloads the first STAGES-1 tiles ===
     #pragma unroll
     for (int s = 0; s < STAGES - 1; s++) {
         __pipeline_memcpy_async(&sA[s][0][0],
-            &A[(blockIdx.x * TILE_M) * K + s * TILE_K],
-            sizeof(float) * TILE_M * TILE_K);   // cp.async: no register round trip
+                                &A[(blockIdx.x * TILE_M) * K + s * TILE_K],
+                                sizeof(float) * TILE_M * TILE_K);   // cp.async: no register round trip
         __pipeline_memcpy_async(&sB[s][0][0],
-            &B[s * TILE_K * N + blockIdx.y * TILE_N],
-            sizeof(float) * TILE_K * TILE_N);
-        __pipeline_commit();                    // commit_group: boundary of a group
+                                &B[s * TILE_K * N + blockIdx.y * TILE_N],
+                                sizeof(float) * TILE_K * TILE_N);
+        __pipeline_commit();   // commit_group: boundary of a group
     }
 
     float acc[TILE_M / 32][TILE_N / 32] = {0};
@@ -52,25 +59,23 @@ __global__ void gemm_pipelined(float* C, const float* A, const float* B,
             int s_next = (k + STAGES - 1) % STAGES;
             int k_next = k + STAGES - 1;
             __pipeline_memcpy_async(&sA[s_next][0][0],
-                &A[(blockIdx.x * TILE_M) * K + k_next * TILE_K],
-                sizeof(float) * TILE_M * TILE_K);
+                                    &A[(blockIdx.x * TILE_M) * K + k_next * TILE_K],
+                                    sizeof(float) * TILE_M * TILE_K);
             __pipeline_memcpy_async(&sB[s_next][0][0],
-                &B[k_next * TILE_K * N + blockIdx.y * TILE_N],
-                sizeof(float) * TILE_K * TILE_N);
+                                    &B[k_next * TILE_K * N + blockIdx.y * TILE_N],
+                                    sizeof(float) * TILE_K * TILE_N);
         }
-        __pipeline_commit();  // always commit: keeps exactly STAGES groups in flight,
-                              // including during the drain (empty groups complete immediately)
+        __pipeline_commit();   // always commit: keeps exactly STAGES groups in flight,
+                               // including during the drain (empty groups complete immediately)
 
         // === memory_compute_overlap: wait only for the current tile, then compute ===
-        __pipeline_wait_prior(STAGES - 1);  // wait_group: current tile's copies done
-        __syncthreads();                    // make the tile visible to the whole block
+        __pipeline_wait_prior(STAGES - 1);   // wait_group: current tile's copies done
+        __syncthreads();                     // make the tile visible to the whole block
 
         int s_cur = k % STAGES;
         mma_compute(acc, sA[s_cur], sB[s_cur]);   // compute overlaps the next loads
-
-        __syncthreads();   // safe to overwrite this stage in the next iteration
+        __syncthreads();                          // safe to overwrite this stage in the next iteration
     }
-
     // epilogue: write acc to C ...
 }
 ```

@@ -70,7 +70,6 @@ cudaGraph_t build_graph(float* d_out, const float* d_in, int N) {
     // End capture and get the graph
     cudaGraph_t graph;
     cudaStreamEndCapture(stream, &graph);
-
     cudaStreamDestroy(stream);
     return graph;
 }
@@ -96,9 +95,10 @@ void run_graph_repeatedly(cudaGraph_t graph, int iterations) {
 // Dynamically update kernel parameters in a graph
 void update_and_launch(cudaGraphExec_t exec, cudaGraphNode_t kernel_node,
                        float* new_ptr, int new_N, cudaStream_t stream) {
-    // Get the current parameters
+    // Get the current parameters from the SOURCE graph node — the exec
+    // graph only supports Set (cudaGraphExecKernelNodeSetParams), not Get
     cudaKernelNodeParams params;
-    cudaGraphExecKernelNodeGetParams(exec, kernel_node, &params);
+    cudaGraphKernelNodeGetParams(kernel_node, &params);
 
     // Modify the parameters
     void* new_args[] = {&new_ptr, &new_N};

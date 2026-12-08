@@ -75,8 +75,8 @@ __global__ void __cluster_dims__(2, 2, 1) gemm_tma_multicast(   // thread_block_
         uint16_t mcast_mask_B = cx ? 0x000A : 0x0005;   // col pair {0,2} / {1,3}
         // (derive from cluster.block_rank() in general, not hardcoded constants)
 
-        // The real inline-PTX form (verified compiling under sm_90; the helper
-        // below is lifted from a committed kernel). Constraint letters matter:
+        // The real inline-PTX form (verified compiling under sm_90).
+        // Constraint letters matter:
         // "r" for 32-bit shared addresses, "l" for the 64-bit tensormap pointer,
         // "h" for the 16-bit multicast mask.
         if (row_leader)

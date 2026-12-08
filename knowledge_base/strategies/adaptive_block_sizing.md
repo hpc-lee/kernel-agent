@@ -37,54 +37,63 @@ The same device limits (SM count and maximum active clusters) can be queried onc
 ## Code Example
 
 ```cuda
-#include <cuda_runtime.h>
-#include <algorithm>
-
-struct LaunchCfg {
-    int block;
-    int grid;
-    size_t smem;
+struct LaunchConfig {
+    int block_size;
+    int grid_size;
 };
 
-template <typename Kernel>
-LaunchCfg pick_launch(Kernel kernel, int work_items, size_t dynamic_smem) {
-    int device = 0;
-    cudaGetDevice(&device);
-    cudaDeviceProp prop{};
-    cudaGetDeviceProperties(&prop, device);
+// Compute the launch configuration adaptively
+LaunchConfig adaptive_launch_config(
+    void* kernel,
+    int total_work,          // total work (number of elements)
+    int dynamic_smem = 0,    // dynamic shared memory
+    int min_block = 64,      // minimum block size
+    int max_block = 1024     // maximum block size
+) {
+    int sm_count;
+    cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, 0);
 
-    if (dynamic_smem > 48 * 1024) {
-        cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                             static_cast<int>(dynamic_smem));
+    // Candidate block sizes (multiples of 32)
+    int candidates[] = {64, 128, 256, 512, 1024};
+    int num_candidates = 5;
+
+    int best_block = 256;
+    int best_blocks_per_sm = 0;
+    float best_score = -1.0f;
+
+    for (int i = 0; i < num_candidates; i++) {
+        int bs = candidates[i];
+        if (bs < min_block || bs > max_block) continue;
+
+        int blocks_per_sm;
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &blocks_per_sm, kernel, bs, dynamic_smem);
+        if (blocks_per_sm == 0) continue;
+
+        // Compute the grid size (grid-stride loop, so at least fill the SMs)
+        int min_grid = sm_count * blocks_per_sm;
+        int grid_size = max(min_grid, (total_work + bs - 1) / bs);
+
+        // Score based on occupancy; for small inputs, a large enough grid matters more
+        float occupancy = (float)(blocks_per_sm * bs) / 2048.0f;  // assume max 2048 threads/SM
+        float score = occupancy;
+
+        if (score > best_score) {
+            best_score = score;
+            best_block = bs;
+            best_blocks_per_sm = blocks_per_sm;
+        }
     }
 
-    int min_grid = 0;
-    int block = 0;
-    cudaOccupancyMaxPotentialBlockSize(&min_grid, &block, kernel,
-                                       dynamic_smem, 0);
-    if (block < 32) block = 32;
-    block -= block % 32;
-
-    int active_blocks = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-        &active_blocks, kernel, block, dynamic_smem);
-    if (active_blocks < 1) active_blocks = 1;
-
-    int full_wave = prop.multiProcessorCount * active_blocks;
-    int grid = (work_items + block - 1) / block;
-    // Safe only when the kernel has a grid-stride loop.
-    grid = std::min(grid, std::max(full_wave, min_grid));
-    grid = std::max(grid, 1);
-
-    return {block, grid, dynamic_smem};
+    int grid_size = max(sm_count * best_blocks_per_sm,
+                        (total_work + best_block - 1) / best_block);
+    return {best_block, grid_size};
 }
 
-// The kernel must use a grid-stride loop when grid may be capped.
-__global__ void scale_kernel(float* x, int n, float a) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x;
-         i < n; i += gridDim.x * blockDim.x) {
-        x[i] *= a;
-    }
+// Usage example
+void launch_my_kernel(float* data, int N) {
+    auto cfg = adaptive_launch_config((void*)my_kernel, N);
+    my_kernel<<<cfg.grid_size, cfg.block_size>>>(data, N);
 }
 ```
 

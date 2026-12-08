@@ -97,7 +97,7 @@ __global__ void specialized_kernel(...) {
   maximum register count
 - Hand-written usage is complex; isolate it behind a small helper and verify the resulting register counts with `cuobjdump --dump-resource-usage`.
   and error-prone
-- From a committed kernel (12.21x, 001_Square_matrix_multiplication fp32 V6): `.dec` goes at
+- `.dec` goes at
   the TOP of the producer branch — releasing registers FIRST is what funds the consumer. The
   symmetric `.inc` is optional: with `__launch_bounds__(THREADS, 1)` the consumer already holds
   the max budget, and `.inc` BLOCKS until the producer's release lands, so omitting it is both

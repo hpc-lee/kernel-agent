@@ -51,22 +51,29 @@ Load-balancing optimizations include:
 ## Code Example
 
 ```cuda
-// Scheme 1: dynamic assignment (one atomic per block, not per thread)
-__device__ int g_next_block = 0;   // reset with cudaMemcpyToSymbol(g_next_block, &zero, sizeof(int)) before launch
+// Scheme 1: dynamic task assignment (atomic task pool)
+__global__ void dynamic_workload_kernel(Task* tasks, int num_tasks, float* output) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    __shared__ int s_task_idx;
 
-__global__ void dynamic_workload_kernel(const float* in, float* out,
-                                        int num_blocks, int n) {
-    __shared__ int s_block;
-    if (threadIdx.x == 0) s_block = atomicAdd(&g_next_block, 1);
+    if (threadIdx.x == 0) {
+        s_task_idx = atomicAdd(&d_global_task_counter, 32);   // grab 32 at a time
+    }
     __syncthreads();
 
-    while (s_block < num_blocks) {
-        const int i = s_block * blockDim.x + threadIdx.x;
-        if (i < n) out[i] = in[i] * 2.0f;
+    int base = s_task_idx;
+    int local_tid = threadIdx.x;
 
-        // the block claims the next chunk as a unit
-        if (threadIdx.x == 0) s_block = atomicAdd(&g_next_block, 1);
+    while (base + local_tid < num_tasks) {
+        // process the task
+        process_task(&tasks[base + local_tid], output);
+
+        // grab the next batch
+        if (threadIdx.x == 0) {
+            s_task_idx = atomicAdd(&d_global_task_counter, 32);
+        }
         __syncthreads();
+        base = s_task_idx;
     }
 }
 
@@ -80,10 +87,10 @@ __global__ void balanced_stencil(float* out, const float* in, int N) {
     if (valid) {
         val = (in[idx-1] + in[idx] + in[idx+1]) / 3.0f;
     }
+
     // all threads reach this point at nearly the same time; the divergent
     // region is short
-
-    __syncthreads(); // the work before the sync point is fairly balanced
+    __syncthreads();   // the work before the sync point is fairly balanced
 
     if (valid) {
         out[idx] = val;

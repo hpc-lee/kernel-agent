@@ -17,35 +17,35 @@ The host-side work in this recipe is built from CUDA Runtime API graph and strea
 - single-kernel benchmark tasks are excluded
 
 ## Code Example
-```cuda
-// The sequence is captured as-is; fusion, if needed, happens in the kernel.
-__global__ void elementwise_kernel(float* out, const float* in, int n,
-                                   float scale, float bias) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) out[i] = fmaxf(in[i] * scale + bias, 0.f);
-}
 
-void run_captured_pipeline(float* d_out, const float* d_in, int N, int iters) {
+```cuda
+// API-overhead-dominated loop: fuse, then capture, with stream-ordered temporaries.
+// (Fusion step is a code change, not a runtime call: the three small kernels
+// mul_scale/add_bias/apply_relu become one fused kernel - see kernel_fusion.md.)
+void run_fused_pipeline(float* d_out, const float* d_in, int N, int iters) {
     cudaStream_t stream;
     cudaStreamCreate(&stream);
 
-    // [stream_ordered_allocation] the temporary is capturable; cudaMalloc is not.
-    float* d_tmp = nullptr;
+    // stream_ordered_allocation: temporary is capturable (legacy cudaMalloc is not)
+    float* d_tmp;
     cudaMallocAsync(&d_tmp, N * sizeof(float), stream);
 
-    // [cuda_graphs] capture once, replay with one API call per iteration.
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t graphExec = nullptr;
+    // Capture the whole per-iteration sequence once
+    cudaGraph_t graph;   // must exist before EndCapture
     cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
-    elementwise_kernel<<<(N + 255) / 256, 256, 0, stream>>>(d_tmp, d_in, N, 2.f, 0.5f);
-    elementwise_kernel<<<(N + 255) / 256, 256, 0, stream>>>(d_out, d_tmp, N, 1.f, 0.f);
+    fused_scale_bias_relu<<<(N + 255) / 256, 256, 0, stream>>>(d_tmp, d_in, N);
+    fused_norm_kernel<<<(N + 255) / 256, 256, 0, stream>>>(d_out, d_tmp, N);
     cudaStreamEndCapture(stream, &graph);
-    cudaGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0);
 
-    for (int i = 0; i < iters; ++i) cudaGraphLaunch(graphExec, stream);
+    // Instantiate once; replay with a single cheap API call per iteration
+    cudaGraphExec_t graphExec;
+    cudaGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0);
+    for (int i = 0; i < iters; i++) {
+        cudaGraphLaunch(graphExec, stream);   // no per-node CPU launch overhead
+    }
     cudaStreamSynchronize(stream);
 
-    cudaFreeAsync(d_tmp, stream);
+    cudaFreeAsync(d_tmp, stream);   // pool reuse; no synchronous free
     cudaGraphExecDestroy(graphExec);
     cudaGraphDestroy(graph);
     cudaStreamDestroy(stream);

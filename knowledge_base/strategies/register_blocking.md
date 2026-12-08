@@ -62,10 +62,10 @@ Their combination is the standard recipe for high-performance GEMM/convolution.
 ```cuda
 // GEMM with register blocking (each thread outputs TM x TN elements)
 #define TILE_K 32
-#define TM 8      // output rows per thread
-#define TN 8      // output columns per thread
-#define TILE_M (32)  // block rows = 32 / TM = 4 thread rows
-#define TILE_N (32)  // block cols = 32 / TN = 4 thread cols
+#define TM 8   // output rows per thread
+#define TN 8   // output columns per thread
+#define TILE_M (32)   // block rows = 32 / TM = 4 thread rows
+#define TILE_N (32)   // block cols = 32 / TN = 4 thread cols
 
 __global__ void gemm_regblock(float* C, const float* A, const float* B,
                               int M, int N, int K) {
@@ -81,28 +81,24 @@ __global__ void gemm_regblock(float* C, const float* A, const float* B,
     float a[TM];
     float b[TN];
 
-    // Launch with blockDim = (TILE_N / TN, TILE_M / TM) = (4, 4).
-    const int tid = threadIdx.y * blockDim.x + threadIdx.x;
-    const int nthreads = blockDim.x * blockDim.y;
-
     for (int k = 0; k < K; k += TILE_K) {
-        // Cooperatively load both shared tiles (A: TILE_M x TILE_K,
-        // B: TILE_K x TILE_N), with bounds guards for the K tail.
-        for (int idx = tid; idx < TILE_M * TILE_K; idx += nthreads) {
-            const int r = idx / TILE_K;
-            const int c = idx % TILE_K;
-            const int gm = blockIdx.y * TILE_M + r;
-            if (gm < M && k + c < K)
-                sA[r][c] = A[gm * K + k + c];
+        // Cooperatively load the FULL shared tiles with a grid-stride sweep over
+        // the tile elements (all 16 threads cover all TILE_M*TILE_K and
+        // TILE_K*TILE_N elements; out-of-range positions are zero-padded).
+        // (Real implementations assign contiguous 16-byte chunks per thread
+        // for coalescing; this linear sweep is correct but not optimal.)
+        for (int i = threadIdx.y * blockDim.x + threadIdx.x;
+             i < TILE_M * TILE_K; i += blockDim.x * blockDim.y) {
+            int r = i / TILE_K, cc = i % TILE_K;
+            int gr = blockIdx.y * TILE_M + r, gc = k + cc;
+            sA[r][cc] = (gr < M && gc < K) ? A[gr * K + gc] : 0.0f;
         }
-        for (int idx = tid; idx < TILE_K * TILE_N; idx += nthreads) {
-            const int r = idx / TILE_N;
-            const int c = idx % TILE_N;
-            const int gn = blockIdx.x * TILE_N + c;
-            if (k + r < K && gn < N)
-                sB[r][c] = B[(k + r) * N + gn];
+        for (int i = threadIdx.y * blockDim.x + threadIdx.x;
+             i < TILE_K * TILE_N; i += blockDim.x * blockDim.y) {
+            int r = i / TILE_N, cc = i % TILE_N;
+            int gr = k + r, gc = blockIdx.x * TILE_N + cc;
+            sB[r][cc] = (gr < K && gc < N) ? B[gr * N + gc] : 0.0f;
         }
-
         __syncthreads();
 
         // K-direction iteration: read shared into registers, then TM*TN FMAs
@@ -125,7 +121,6 @@ __global__ void gemm_regblock(float* C, const float* A, const float* B,
                 for (int n = 0; n < TN; n++)
                     c[m][n] += a[m] * b[n];
         }
-
         __syncthreads();
     }
 

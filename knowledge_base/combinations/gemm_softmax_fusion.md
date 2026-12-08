@@ -15,17 +15,19 @@
 - the tolerance permits fused fast-exp approximations
 
 ## Code Example
+
 ```cuda
 // GEMM + row softmax fused into one launch (epilogue fusion pattern).
 // Mainloop: standard register-tiled MMA accumulating C into registers.
+
 __device__ float warp_reduce_max(float v) {   // warp_reduction_pattern / warp_level_primitives
-    unsigned m = 0xffffffff;                  // full mask: all 32 lanes participate
+    unsigned m = 0xffffffff;   // full mask: all 32 lanes participate
     v = fmaxf(v, __shfl_down_sync(m, v, 16));
     v = fmaxf(v, __shfl_down_sync(m, v, 8));
     v = fmaxf(v, __shfl_down_sync(m, v, 4));
     v = fmaxf(v, __shfl_down_sync(m, v, 2));
     v = fmaxf(v, __shfl_down_sync(m, v, 1));
-    return v;                                 // row max in lane 0
+    return v;   // row max in lane 0
 }
 
 __device__ float warp_reduce_sum(float v) {
@@ -35,12 +37,13 @@ __device__ float warp_reduce_sum(float v) {
     v += __shfl_down_sync(m, v, 4);
     v += __shfl_down_sync(m, v, 2);
     v += __shfl_down_sync(m, v, 1);
-    return v;                                 // row sum in lane 0
+    return v;   // row sum in lane 0
 }
 
 __global__ void gemm_softmax_fused(const float* A, const float* B,
                                    float* out, float* soft_out, int M, int N, int K) {
     float acc[TILE_M / 32][TILE_N / 32] = {0};   // fused_operations: keep GEMM result in registers
+
     // ... mainloop: load tiles, mma_compute(acc, ...) (omitted for brevity) ...
 
     // === Epilogue: softmax fused onto the GEMM accumulator (no global round trip) ===
@@ -55,9 +58,13 @@ __global__ void gemm_softmax_fused(const float* A, const float* B,
 
     float inv_sum = __fdividef(1.0f, row_sum);           // fast reciprocal instead of x / y
     out[gidx] = e * inv_sum;                             // normalized output
-    soft_out[gidx] = e;                                  // softmax output (same pass)
+    soft_out[gidx] = e * inv_sum;                        // softmax output IS the normalized
+                                                         // value — `e` alone is the
+                                                         // UN-normalized exponential (rows
+                                                         // would not sum to 1)
 }
-// Host side: single launch — fused_operations removed the separate softmax kernel and
+
+// Host side: single launch — kernel_fusion removed the separate softmax kernel and
 // the intermediate global buffer.
 ```
 

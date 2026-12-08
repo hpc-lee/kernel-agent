@@ -1520,3 +1520,115 @@ playbook 与外层模板）。
 - **护栏**：新增 `test_bulk_tensor_ptx_uses_the_tile_qualifier`，扫描
   knowledge_base 所有 ```cuda 块中的 `cp.async.bulk.tensor.<n>d.` 指令，
   缺少 `.tile`（且非 im2col / tile::gather4 / tile::scatter4 变体）即失败。
+
+## 15. 知识库移植（第二批）：Code Example 批量替换（2026-12-08）
+
+### 15.1 来源与口径
+
+材料：`/home/lihl/reference/kb_code_replace_2026-12-07_part1.md`（1–14 篇策略）
+与 `..._part2.md`（15–24 篇 + 附录 A/B/C）。范围 24 篇（18 篇策略 + 6 篇组合）：
+把每篇 `## Code Example` 到下一个 `## ` 之间的内容整体替换为材料给出的
+```cuda 块，代码逐字照抄；文档其余章节不动。附录 A 的文档一律不动，特别是
+`tma_swizzle_bank_conflicts`、`cluster_coordination`、
+`multi_stage_software_pipeline`、`tensor_core_precision_tuning` 与
+`cp_async_pipelining` 的 Code Example 本体。
+
+### 15.2 逐篇替换结果
+
+24 篇全部存在 `## Code Example` 段，无缺失、无结构错位；全部为闭合
+```cuda 块。代码块逐行与材料比对：**24/24 一致**（`tma_async_copy` 按
+§15.4 补 `.tile` 后再比对）。
+
+| # | 文档 | 类型 | 代码行数 | 备注 |
+| --: | ---- | ---- | --: | ---- |
+| 1 | `adaptive_block_sizing` | 策略 | 58 | |
+| 2 | `async_pipeline_sync_reduction` | 策略 | 104 | |
+| 3 | `atomic_optimization` | 策略 | 49 | |
+| 4 | `cache_access_hints` | 策略 | 92 | |
+| 5 | `cuda_graphs` | 策略 | 55 | |
+| 6 | `double_buffering` | 策略 | 51 | 材料代码后有 661 字符说明文字，按任务口径只保留代码块，未收录（见 §15.7） |
+| 7 | `fast_math_optimization` | 策略 | 38 | |
+| 8 | `instruction_level_parallelism` | 策略 | 47 | 示例含 `wmma::`，替换后由不注入变为注入（见 §15.7） |
+| 9 | `instruction_reordering` | 策略 | 89 | |
+| 10 | `l2_cache_persistence` | 策略 | 72 | |
+| 11 | `memory_compute_overlap` | 策略 | 55 | |
+| 12 | `memory_layout_permutation` | 策略 | 73 | |
+| 13 | `reduce_synchronization_frequency` | 策略 | 62 | |
+| 14 | `register_blocking` | 策略 | 72 | |
+| 15 | `shared_memory_blocking` | 策略 | 46 | |
+| 16 | `tma_async_copy` | 策略 | 223 | 代码后的 851 字符说明文字保留在代码块之后（含 "What to change: element type, tile shape, tensor rank/geometry, and the compute loop."） |
+| 17 | `unified_memory_optimization` | 策略 | 48 | |
+| 18 | `workload_balancing` | 策略 | 45 | |
+| 19 | `api_overhead_stack` | 组合 | 31 | 代码注释引用不存在的 `kernel_fusion.md`（见 §15.7） |
+| 20 | `gemm_softmax_fusion` | 组合 | 49 | |
+| 21 | `latency_hiding_upgrade_path` | 组合 | 61 | |
+| 22 | `memory_compute_overlap_pipeline` | 组合 | 59 | |
+| 23 | `pcie_transfer_pipeline` | 组合 | 64 | |
+| 24 | `tiled_double_buffered_cpasync` | 组合 | 58 | |
+
+### 15.3 附录 B：性能倍数清理（7 条）
+
+| # | 文档 | 位置 | 改动 | 状态 |
+| --: | ---- | ---- | ---- | ---- |
+| 1 | `strategies/cp_async_pipelining.md` | 第 139 行 | `Two committed shapes worth copying. Form 1, single-buffer prefetch (RMSNorm, 82.3x)` → `Two canonical shapes. Form 1, single-buffer prefetch (RMSNorm)` | 已改 |
+| 2 | `strategies/cp_async_pipelining.md` | 第 142 行 | `Form 2, fast path with checked fallback (depthwise conv, 6.85x)` → `Form 2, fast path with checked fallback (depthwise conv)` | 已改 |
+| 3 | `strategies/setmaxnreg_register_reallocation.md` | 第 100 行 | 删除 `From a committed kernel (12.21x, 001_Square_matrix_multiplication fp32 V6): `，句子从 `.dec` 开始 | 已改 |
+| 4 | `strategies/thread_block_cluster.md` | 第 117 行 | `A committed GroupNorm cluster kernel (3.77x, 035_GroupNorm fp16) shows the full pattern` → `A GroupNorm cluster kernel shows the full pattern` | 已改 |
+| 5 | `combinations/tma_multicast_swizzle.md` | 第 78 行 | `verified compiling under sm_90; the helper below is lifted from a committed kernel` → `verified compiling under sm_90` | 已改 |
+| 6 | `strategies/fast_math_optimization.md` | — | 删除 `Measured on H800/CUDA 12.9: ~1.2x for moderate arguments;`，保留后半句技术描述 | 原文不存在：仓库内无该句，无需改动；替换后的代码与正文也不含它 |
+| 7 | `strategies/tma_async_copy.md` | 代码后说明文字（第 301 行起） | 删除 `; 1.11x on an fp16 sum-reduction over dim1 of a [batch, dim1, dim2] tensor`，保留 `(committed after passing compile + numerics verification)` | 原文不存在：材料给的尾注本身只有 `(committed after passing compile + numerics verification)`，无 1.11x 句；已原样保留该括号 |
+
+保留的硬件规格与精度事实未动：A100 164KB smem / H100 228KB
+（`shared_memory_optimization.md`、`dynamic_smem_opt_in.md` 等）、A100 40MB L2
+（`l2_cache_persistence.md`）、H100 TF32 ~495 TFLOPS 与 10 位尾数
+（`tensor_core_precision_tuning.md`、`tensor_core_utilization.md` 等）、PCIe
+带宽/延迟（`pcie_transfer_pipeline.md` 正文等）。
+
+### 15.4 第二处对材料的刻意偏离：`.tile`
+
+材料第 16 篇 `tma_async_copy` 的代码又一次把内联 PTX 写成
+`cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes`，
+缺 `.tile`。按 PTX ISA 官方文档（同 §14.7）保留正确形式
+`cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes`，
+其余逐字照抄（写入前由脚本只替换该一处）。这是继 §14.7 之后第二处对材料的
+刻意偏离；`test_bulk_tensor_ptx_uses_the_tile_qualifier` 继续覆盖。
+
+### 15.5 注入 prompt 字符数变化
+
+口径同 §14.4：所有 strategy/combination 文档 `generation_excerpt` 长度之和。
+
+| 项目 | 本轮前 | 本轮后 | 变化 |
+| ---- | -----: | -----: | ---: |
+| strategies 注入文档数 | 20 | 21 | +1 |
+| combinations 注入文档数 | 16 | 16 | 0 |
+| strategy excerpt 字符 | 563,179 | 569,188 | +6,009（+1.07%） |
+| combination excerpt 字符 | 92,426 | 92,424 | −2（−0.002%） |
+| **合计字符** | **655,605** | **661,612** | **+6,007（+0.92%）** |
+
+策略侧 +1 的注入文档是 `instruction_level_parallelism`：新示例含 `wmma::`
+（`_COMPLEX_CODE_TOKENS` 之一），因此从「不注入」变为「注入」。
+
+### 15.6 自查
+
+- 24 篇 `## Code Example` 全部是闭合 ```cuda 块；代码块与材料逐行比对
+  24/24 一致（`tma_async_copy` 按 §15.4 替换后比对），第 16 篇尾注 851 字符
+  与材料逐字一致。
+- `KnowledgeBase()` 加载成功；`python3 scripts/validate_knowledge.py` 通过
+  （exit 0）。
+- 全量单测：**335 tests OK**。
+- 厂商名扫描（generation excerpt + 非 upstream Code Example）：0 命中。
+
+### 15.7 需要人工判断的结构差异
+
+1. 24 篇均不缺 `## Code Example`，没有结构缺失。
+2. 材料第 6 篇 `double_buffering` 在代码块之后还有 661 字符说明
+   （"Two notes on why this shape works: ..."）。任务只要求保留第 16 篇的
+   代码后文字，因此这两段未收录；如需并入文档，需要人工决定放哪一节。
+3. `api_overhead_stack` 新代码注释引用 `see kernel_fusion.md`，仓库没有
+   `kernel_fusion.md`（相近文档是 `fused_operations.md` /
+   `loop_fusion_optimization.md`）；按材料原样保留。
+4. 附录 C 给出的既有 pytest 结果（335 passed, 1 skipped）与本仓库 unittest
+   套件（335 tests OK）不是同一套 runner，仅作数量对照。
+5. 若把材料中的示例直接编译：多数是片段（引用 `mma_compute`、`TILE_M`、
+   `TM`/`TN`、`process_batch`、`kernel_a` 等未定义符号），loader 只校验
+   fence 结构，不保证可独立编译；这是材料示例的固有形态，未改写。

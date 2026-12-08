@@ -298,6 +298,18 @@ void launch_gpu_implementation(
 }
 ```
 
+This is a **complete, verified-working kernel** (committed after passing compile + numerics
+verification), not a skeleton. Use it as the structural template: your job is to adapt the tile sizes, the tensor-map
+geometry, and the compute loop to the operator at hand — not to re-derive the mbarrier/TMA
+plumbing from memory. Adapt `CU_TENSOR_MAP_DATA_TYPE_*` and `sizeof(...)` to the actual element
+type.
+
+What to keep verbatim when adapting (these are where historical attempts die): the three
+mbarrier helpers, the `cp.async.bulk.tensor` operand order, `__grid_constant__` on the kernel
+parameter, `fence.proxy.async.shared::cta` after init, the `expect_tx` byte count matching the
+box size, the parity toggle (`r % 2`), and the 16-byte-stride padding precondition. What to
+change: element type, tile shape, tensor rank/geometry, and the compute loop.
+
 ## Caveats
 
 - **Architecture dependency**: TMA requires sm_90+; the code needs an architecture check and a

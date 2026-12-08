@@ -38,37 +38,52 @@ The tile size is a resource tradeoff. Larger tiles increase reuse but consume sh
 ## Code Example
 
 ```cuda
-#define TILE 16
+// Basic GEMM with shared memory blocking (C = A * B)
+#define TILE_M 32
+#define TILE_N 32
+#define TILE_K 32
 
-__global__ void gemm_tiled(const float* __restrict__ A,
-                           const float* __restrict__ B,
-                           float* __restrict__ C,
-                           int M, int N, int K) {
-    __shared__ float As[TILE][TILE];
-    __shared__ float Bs[TILE][TILE];
+__global__ void gemm_shared(float* C, const float* A, const float* B,
+                            int M, int N, int K) {
+    int row = blockIdx.y * TILE_M + threadIdx.y;
+    int col = blockIdx.x * TILE_N + threadIdx.x;
 
-    int row = blockIdx.y * TILE + threadIdx.y;
-    int col = blockIdx.x * TILE + threadIdx.x;
-    float acc = 0.f;
+    __shared__ float sA[TILE_M][TILE_K];
+    __shared__ float sB[TILE_K][TILE_N];
 
-    for (int k0 = 0; k0 < K; k0 += TILE) {
-        As[threadIdx.y][threadIdx.x] =
-            (row < M && k0 + threadIdx.x < K) ? A[row * K + k0 + threadIdx.x] : 0.f;
-        Bs[threadIdx.y][threadIdx.x] =
-            (col < N && k0 + threadIdx.y < K) ? B[(k0 + threadIdx.y) * N + col] : 0.f;
-        __syncthreads();
+    float sum = 0.0f;
 
+    for (int k = 0; k < K; k += TILE_K) {
+        // Cooperatively load A's tile (TILE_M x TILE_K)
+        if (row < M && k + threadIdx.x < K)
+            sA[threadIdx.y][threadIdx.x] = A[row * K + k + threadIdx.x];
+        else
+            sA[threadIdx.y][threadIdx.x] = 0.0f;
+
+        // Cooperatively load B's tile (TILE_K x TILE_N)
+        if (k + threadIdx.y < K && col < N)
+            sB[threadIdx.y][threadIdx.x] = B[(k + threadIdx.y) * N + col];
+        else
+            sB[threadIdx.y][threadIdx.x] = 0.0f;
+
+        __syncthreads();   // wait for the tile load to finish
+
+        // Compute on shared memory (low latency)
         #pragma unroll
-        for (int k = 0; k < TILE; ++k) {
-            acc += As[threadIdx.y][k] * Bs[k][threadIdx.x];
-        }
-        __syncthreads();   // protect the buffers before the next load
+        for (int i = 0; i < TILE_K; i++)
+            sum += sA[threadIdx.y][i] * sB[i][threadIdx.x];
+
+        __syncthreads();   // wait until all reads finish before overwriting shared next round
     }
 
-    if (row < M && col < N) C[row * N + col] = acc;
+    if (row < M && col < N)
+        C[row * N + col] = sum;
 }
 
-// Launch: dim3 block(TILE, TILE); dim3 grid(ceil(N/TILE), ceil(M/TILE));
+// Launch: blockDim = (TILE_N, TILE_M)
+dim3 block(TILE_N, TILE_M);
+dim3 grid((N + TILE_N - 1) / TILE_N, (M + TILE_M - 1) / TILE_M);
+gemm_shared<<<grid, block>>>(C, A, B, M, N, K);
 ```
 
 ## Caveats

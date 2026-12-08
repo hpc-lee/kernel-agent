@@ -65,7 +65,6 @@ giving it higher priority so it is less likely to be replaced. The main mechanis
 ```cuda
 // Example 1: mark weights as read-mostly with cudaMemAdvise + boost L2 retention priority
 // Suitable for weight matrices reused across neural network inference / training
-
 #include <cuda_runtime.h>
 
 void optimize_weights_for_l2(float* weights, size_t weight_size) {
@@ -77,25 +76,43 @@ void optimize_weights_for_l2(float* weights, size_t weight_size) {
 }
 
 // Example 2: L2 persistent access policy window (sm_80+)
-// Mark an address range with high priority to reduce the probability of eviction
-
+// Per the CUDA C++ Programming Guide §6.2.3: set aside the persisting region
+// FIRST, then attach the access policy window to the stream.
 void setup_persistent_l2_window(cudaStream_t stream, void* base_ptr, size_t size) {
-    cudaAccessPolicyWindow window;
-    window.base_ptr = base_ptr;
-    window.num_bytes = size;
-    window.hitRatio = 1.0f;    // desired hit ratio 100% (just a hint)
-    window.hitProp = cudaAccessPropertyPersisting;  // persisting: keep resident in L2
-    window.missProp = cudaAccessPropertyStreaming;  // streaming: do not retain on a miss
+    cudaDeviceProp prop;
+    cudaGetDeviceProperties(&prop, 0);
 
-    cudaStreamAttrValue attr = {};
-    attr.accessPolicyWindow = window;
-    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
+    // 1. Set aside up to 3/4 of L2 (or the max allowed) for persisting accesses.
+    // Without this, the set-aside defaults to a small fraction of L2.
+    size_t set_aside = min((size_t)(prop.l2CacheSize * 0.75),
+                           (size_t)prop.persistingL2CacheMaxSize);
+    cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, set_aside);
+
+    // 2. The window size must not exceed accessPolicyMaxWindowSize.
+    size_t window_size = min(size, (size_t)prop.accessPolicyMaxWindowSize);
+
+    // 3. Attach the policy window to the stream (cudaStreamAttrValue, CUDA 12+).
+    cudaStreamAttrValue stream_attribute;
+    stream_attribute.accessPolicyWindow.base_ptr  = base_ptr;
+    stream_attribute.accessPolicyWindow.num_bytes = window_size;
+    stream_attribute.accessPolicyWindow.hitRatio  = 1.0f;   // fraction receiving hitProp (random selection)
+    stream_attribute.accessPolicyWindow.hitProp   = cudaAccessPropertyPersisting;   // keep resident in the set-aside
+    stream_attribute.accessPolicyWindow.missProp  = cudaAccessPropertyStreaming;    // do not retain on a miss
+
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &stream_attribute);
+}
+
+// When the persistent phase is over, free the L2 for normal accesses:
+void teardown_persistent_l2(cudaStream_t stream) {
+    cudaStreamAttrValue stream_attribute;
+    stream_attribute.accessPolicyWindow.num_bytes = 0;   // window size 0 disables it
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &stream_attribute);
+    cudaCtxResetPersistingL2Cache();   // drop lingering persisting lines
 }
 
 // Example 3: read-only data path in the kernel (const __restrict__)
 // Hints the compiler to use the read-only cache (read-only data cache / texture cache),
 // an L1-level read-only cache separate from the normal L1, reducing pollution
-
 __global__ void kernel_with_const_restrict(float* out,
                                            const float* __restrict__ A,
                                            const float* __restrict__ B,

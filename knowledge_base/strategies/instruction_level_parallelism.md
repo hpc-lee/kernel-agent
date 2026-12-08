@@ -37,27 +37,52 @@ ILP and TLP (thread-level parallelism) are two complementary dimensions of laten
 ## Code Example
 
 ```cuda
-// Serial: one accumulator forms a long FMA dependency chain (ILP = 1).
-__device__ __forceinline__ float dot_serial(const float* __restrict__ a,
-                                            const float* __restrict__ b, int n) {
+// Before: single accumulator, long dependency chain, ILP = 1
+__device__ float dot_product_bad(const float* a, const float* b, int n) {
     float sum = 0.0f;
-    for (int i = 0; i < n; ++i) sum += a[i] * b[i];
+    for (int i = 0; i < n; i++) {
+        sum += a[i] * b[i];   // each step depends on the previous sum
+    }
     return sum;
 }
 
-// ILP: four independent accumulators, so four FMAs can be in flight at once.
-__device__ __forceinline__ float dot_ilp4(const float* __restrict__ a,
-                                          const float* __restrict__ b, int n) {
-    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+// After: 4-way partial sums, ILP ~ 4
+__device__ float dot_product_ilp4(const float* a, const float* b, int n) {
+    float sum0 = 0.0f, sum1 = 0.0f, sum2 = 0.0f, sum3 = 0.0f;
     int i = 0;
+
+    #pragma unroll
     for (; i + 3 < n; i += 4) {
-        s0 += a[i + 0] * b[i + 0];  // four independent FMA chains
-        s1 += a[i + 1] * b[i + 1];
-        s2 += a[i + 2] * b[i + 2];
-        s3 += a[i + 3] * b[i + 3];
+        sum0 += a[i + 0] * b[i + 0];   // 4 independent FMAs
+        sum1 += a[i + 1] * b[i + 1];   // that can all be in flight
+        sum2 += a[i + 2] * b[i + 2];
+        sum3 += a[i + 3] * b[i + 3];
     }
-    for (; i < n; ++i) s0 += a[i] * b[i];  // scalar tail for n % 4 != 0
-    return (s0 + s1) + (s2 + s3);          // combine every accumulator
+
+    // Tail handling
+    for (; i < n; i++) {
+        sum0 += a[i] * b[i];
+    }
+
+    return sum0 + sum1 + sum2 + sum3;
+}
+
+// GEMM: each warp computes 2x2 MMA tiles to raise ILP
+// (schematic: interleave mma00, mma01, mma10, mma11 within the same warp)
+__device__ void warp_gemm_ilp(...) {
+    wmma::fragment<...> c00, c01, c10, c11;   // 4 independent accumulators
+    wmma::fill_fragment(c00, 0.0f);
+    wmma::fill_fragment(c01, 0.0f);
+    wmma::fill_fragment(c10, 0.0f);
+    wmma::fill_fragment(c11, 0.0f);
+
+    for (int k = 0; k < K_TILES; k++) {
+        // load a_tile_k, b_tile_k ...
+        wmma::mma_sync(c00, a0, b0, c00);   // 4 independent MMAs
+        wmma::mma_sync(c01, a0, b1, c01);   // filling the Tensor Core pipeline
+        wmma::mma_sync(c10, a1, b0, c10);
+        wmma::mma_sync(c11, a1, b1, c11);
+    }
 }
 ```
 
