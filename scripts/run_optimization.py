@@ -166,9 +166,11 @@ async def async_main():
     )
     parser.add_argument(
         "--resume",
-        action="store_true",
-        help="Continue each operator from folder/state.json instead of "
-        "starting over (implies the experiment directory is kept)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Continue each operator from folder/state.json when present "
+        "(default: on). Use --no-resume to start over; the experiment "
+        "directory is kept for operators that have a state file.",
     )
     parser.add_argument(
         "operator_paths",
@@ -187,12 +189,18 @@ async def async_main():
     model_name = config.OUTPUT_MODEL_NAME
     OUT_DIR = ROOT_DIR / "output" / model_name / args.experiment_name
 
-    if not args.resume and experiment_conflict(OUT_DIR, args.overwrite):
+    any_state = any(
+        (OUT_DIR / entry["id"] / "state.json").exists()
+        for entry in entries
+    )
+    if not (args.resume and any_state) and experiment_conflict(
+        OUT_DIR, args.overwrite
+    ):
         print(
             f"Error: experiment directory already exists: {OUT_DIR}\n"
             "Refusing to delete its versions, logs and error samples. "
             "Re-run with --overwrite to replace it, --resume to continue "
-            "it, or choose a new --experiment-name.",
+            "a run that has state.json, or choose a new --experiment-name.",
             file=sys.stderr,
         )
         return 1
@@ -202,8 +210,8 @@ async def async_main():
             state_path = OUT_DIR / entry["id"] / "state.json"
             if state_path.exists():
                 logger.warning(
-                    f"Resume state found at {state_path}, but --resume was "
-                    "not given; this operator will start from scratch."
+                    f"Resume state found at {state_path}, but --no-resume "
+                    "was given; this operator will start from scratch."
                 )
 
     # configure loggers

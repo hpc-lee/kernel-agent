@@ -1710,7 +1710,8 @@ playbook 与外层模板）。
 因此 `current_code_sha` / `current_e2e` 始终指向这个提交版本及其 e2e；seed 仍是
 `initial_e2e` 的基线。最终 “Best result” 取所有已提交版本中 e2e 最小者。
 
-`scripts/run_optimization.py --resume`：保留实验目录，逐个算子读取 `state.json`；
+`scripts/run_optimization.py` 默认 resume（`--no-resume` 关闭）：保留实验目录，
+逐个算子读取 `state.json`；
 `initialize(resume=True)` 跳过种子编译/测量/修复，直接恢复 e2e、`version_count`、
 从日志重建学习统计，并从 `V{version_count-1}/init.cu` 重新编译提交版本（只编译，
 不重新测量——这是恢复后唯一重复的 GPU 开销）。`run()` 从 `next_step` 开始，
@@ -1720,5 +1721,6 @@ playbook 与外层模板）。
 拒绝续跑（抛 `ResumeError`，不猜、不回退到更早版本）：`schema` 不符；`operator_dir` /
 `gpu_sm` / `driver_sha` / `ncu_driver_sha` / `seed_sha` / `num_iterations` /
 `commit_gate` 任一与当前运行不符；`V{version_count-1}/init.cu` 缺失，或其 sha 与
-`current_code_sha` 不符。没有 `--resume` 但目录里存在 `state.json` 时只打印一行提示；
-带 `--resume` 但状态文件不存在时打印“没有可续跑的状态”并按全新任务处理。
+`current_code_sha` 不符。默认 resume；显式传 `--no-resume` 且目录里存在
+`state.json` 时只打印一行提示，仍从头开始；默认 resume 但状态文件不存在时打印
+“没有可续跑的状态”并按全新任务处理。
