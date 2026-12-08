@@ -25,6 +25,7 @@ from .resume import (
     ResumeError,
     RunState,
     load_state,
+    replay_history,
     save_state,
     verify_identity,
 )
@@ -278,6 +279,36 @@ class KernelAgent:
             return self.init_code_path
         return self.folder / f"V{self.version_count - 1}" / "init.cu"
 
+    def _working_code_path(self) -> Path:
+        """The latest validated kernel, committed or not."""
+        latest = self.folder / "latest_valid.cu"
+        return latest if latest.exists() else self._current_code_path()
+
+    def _best_committed(self) -> tuple[int, float]:
+        """The fastest committed version, not necessarily the last commit."""
+        path = self.folder / "versions.jsonl"
+        try:
+            rows = [
+                json.loads(line)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except (OSError, ValueError):
+            rows = []
+        best = None
+        for row in rows:
+            e2e = row.get("e2e_ms")
+            if e2e is None:
+                continue
+            if best is None or float(e2e) < best[1]:
+                best = (int(row.get("version", 0)), float(e2e))
+        if best is None:
+            return (
+                self.version_count - 1,
+                self.current_e2e or self.initial_e2e,
+            )
+        return best
+
     def _snapshot(self, next_step: int) -> RunState:
         current_e2e = (
             self.current_e2e
@@ -295,19 +326,9 @@ class KernelAgent:
             commit_gate=float(self.commit_gate),
             next_step=next_step,
             version_count=self.version_count,
-            current_code_sha=_sha256_file(self._current_code_path()),
+            current_code_sha=_sha256_file(self._working_code_path()),
             current_e2e=float(current_e2e),
             initial_e2e=float(self.initial_e2e),
-            technique_attempts=dict(self.technique_attempts),
-            technique_commits=dict(self.technique_commits),
-            technique_fails=dict(self.technique_fails),
-            bottleneck_attempts=dict(self.bottleneck_attempts),
-            bottleneck_commits=dict(self.bottleneck_commits),
-            tried_on_version=tuple(sorted(self.tried_on_version)),
-            lessons=tuple(self.lessons),
-            last_technique=self.last_technique or "",
-            last_bottleneck=self.last_bottleneck or "",
-            direction_failures=self.direction_failures,
             vacuous=bool(self.vacuous),
         )
 
@@ -338,21 +359,27 @@ class KernelAgent:
             raise ResumeError(
                 f"invalid resume step {state.next_step} in state.json"
             )
-        if state.version_count <= 0:
-            code_path = self.init_code_path
-        else:
-            code_path = (
+        latest = self.folder / "latest_valid.cu"
+        candidates = [latest]
+        if state.version_count > 0:
+            candidates.append(
                 self.folder / f"V{state.version_count - 1}" / "init.cu"
             )
-        if not code_path.exists():
+        else:
+            candidates.append(self.init_code_path)
+        code_path = None
+        for candidate in candidates:
+            if not candidate.exists():
+                continue
+            if _sha256_file(candidate) == state.current_code_sha:
+                code_path = candidate
+                break
+        if code_path is None:
             raise ResumeError(
-                f"committed version {state.version_count - 1} is missing: "
-                f"{code_path}"
-            )
-        if _sha256_file(code_path) != state.current_code_sha:
-            raise ResumeError(
-                f"committed version {state.version_count - 1} changed on "
-                "disk (sha mismatch)"
+                "the saved working code is missing or changed on disk "
+                f"(expected sha {state.current_code_sha}, tried "
+                + ", ".join(str(path) for path in candidates)
+                + ")"
             )
 
         self.init_code = code_path.read_text(encoding="utf-8")
@@ -360,16 +387,19 @@ class KernelAgent:
         self.current_e2e = state.current_e2e
         self.version_count = state.version_count
         self.step_count = state.next_step - 1
-        self.technique_attempts = dict(state.technique_attempts)
-        self.technique_commits = dict(state.technique_commits)
-        self.technique_fails = dict(state.technique_fails)
-        self.bottleneck_attempts = dict(state.bottleneck_attempts)
-        self.bottleneck_commits = dict(state.bottleneck_commits)
-        self.tried_on_version = set(state.tried_on_version)
-        self.lessons = list(state.lessons)
-        self.last_technique = state.last_technique or None
-        self.last_bottleneck = state.last_bottleneck or None
-        self.direction_failures = state.direction_failures
+        # The learning history is not duplicated in state.json: replay it from
+        # the step log so the prompt sees the same soft statistics.
+        history = replay_history(self.folder)
+        self.technique_attempts = dict(history["technique_attempts"])
+        self.technique_commits = dict(history["technique_commits"])
+        self.technique_fails = dict(history["technique_fails"])
+        self.bottleneck_attempts = dict(history["bottleneck_attempts"])
+        self.bottleneck_commits = dict(history["bottleneck_commits"])
+        self.tried_on_version = set(history["tried_on_version"])
+        self.lessons = list(history["lessons"])
+        self.last_technique = history["last_technique"]
+        self.last_bottleneck = history["last_bottleneck"]
+        self.direction_failures = history["direction_failures"]
         self.vacuous = state.vacuous
 
         # A fresh process has no binary; compile the committed source. This is
@@ -385,8 +415,9 @@ class KernelAgent:
         self._resumed = True
         self.agent_logger.info(
             f"resumed at step {state.next_step} from state saved after step "
-            f"{state.next_step - 1} (V{state.version_count - 1}, "
-            f"e2e={state.current_e2e:.6f} ms)"
+            f"{state.next_step - 1} (working code {code_path.name} from "
+            f"{code_path.parent.name}, committed "
+            f"V{state.version_count - 1}, e2e={state.current_e2e:.6f} ms)"
         )
 
     # ------------------------------------------------------------------
@@ -473,6 +504,7 @@ class KernelAgent:
             message="initialization succeeded (seed)",
         )
         self.current_e2e = validation.e2e_ms
+        artifacts.write_latest_valid(self.folder, validation.code)
         self.agent_logger.info(
             f"Initial e2e: {validation.e2e_ms:.6f} ms"
         )
@@ -949,6 +981,9 @@ class KernelAgent:
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
+            # The validated code is the working code from here on, whether or
+            # not it clears the commit gate; persist it for resume.
+            artifacts.write_latest_valid(self.folder, validation.code)
             speedup = current_e2e / validation.e2e_ms
             seed_speedup = self.initial_e2e / validation.e2e_ms
             candidate_e2e = validation.e2e_ms
@@ -1073,8 +1108,8 @@ class KernelAgent:
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({candidate_e2e:.6f} vs {current_e2e:.6f} ms e2e, "
-                    f"{speedup:.3f}x < {self.commit_gate:g}x); "
-                    "keeping current code."
+                    f"{speedup:.3f}x < {self.commit_gate:g}x); continuing "
+                    "from this candidate."
                 )
                 artifacts.log_step(
                     self.folder,
@@ -1092,12 +1127,18 @@ class KernelAgent:
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
+                # Not committed, but still the latest correct kernel: the
+                # next step and any resume continue from it.
+                current_code = validation.code
+                current_e2e = candidate_e2e
+                self.current_e2e = candidate_e2e
             self._save_state(self.step_count + 1)
 
-        best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
+        best_version, best_e2e = self._best_committed()
+        best_file = self.folder / f"V{best_version}" / "init.cu"
         self.agent_logger.info(
             f"Optimization finished. Best result: {best_file} "
-            f"({self.initial_e2e:.6f} -> {current_e2e:.6f} ms e2e)"
+            f"({self.initial_e2e:.6f} -> {best_e2e:.6f} ms e2e)"
             + (
                 " - UNVERIFIED: this operator's verification is vacuous"
                 if self.vacuous

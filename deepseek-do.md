@@ -1689,21 +1689,38 @@ playbook 与外层模板）。
 | --- | --- |
 | 身份校验 | `schema`（固定 1）、`operator_dir`、`gpu_sm`、`driver_sha`、`ncu_driver_sha`、`seed_sha`、`num_iterations`、`commit_gate` |
 | 进度 | `next_step`（1-based，恢复后从这里开始）、`version_count`、`current_code_sha`、`current_e2e`、`initial_e2e` |
-| 学习状态 | `technique_attempts` / `technique_commits` / `technique_fails`、`bottleneck_attempts` / `bottleneck_commits`、`tried_on_version`、`lessons`、`last_technique` / `last_bottleneck`、`direction_failures`、`vacuous` |
+| 运行属性 | `vacuous`（driver 的数值验证是否形同虚设） |
+
+学习统计（`technique_attempts/commits/fails`、`bottleneck_attempts/commits`、
+`tried_on_version`、`lessons`、`last_*`）**不再写进 state.json**：它们已经逐步记录在
+`optimization_log.jsonl` 里，resume 时由 `resume.replay_history()` 按 step 分组重建
+（成功行算实现次数，`committed V*` 算提交并清空 lessons/版本内 tried，失败行算失败与
+教训；LLM/服务故障不计入 technique_fails）。`direction_failures` 恢复为 0。
 
 写入时机：`initialize()` 成功后（`next_step=1`）；每个 `run()` 步骤体末尾（提交/不提交/
 `continue` 各路径），写 `next_step=step_count+1`。中断在第 N 步中间时，检查点仍是
 “第 N 步开始前”的状态，恢复后重做第 N 步。
 
+### 用于续跑的代码：`latest_valid.cu`
+
+每一步只要产出了验证通过（编译+数值）的候选，就把该步的最终代码写入
+`folder/latest_valid.cu`，**无论是否达到提交门槛**；`current_code_sha` 和
+`current_e2e` 都指向这份工作代码。下一步、以及 resume，都从这份代码继续；
+`V*/init.cu` 与 `versions.jsonl` 仍只记录达到门槛的提交版本。
+若某一步 10 次尝试全部失败，`latest_valid.cu` 保持上一步的正确代码不变，所以
+resume 拿到的永远是“最后一个正确的实现”。seed 仍是 `initial_e2e` 的基线，
+提交门槛/统计口径不变；最终 “Best result” 取所有已提交版本中 e2e 最小者。
+
 `scripts/run_optimization.py --resume`：保留实验目录，逐个算子读取 `state.json`；
 `initialize(resume=True)` 跳过种子编译/测量/修复，直接恢复 e2e、`version_count`、
-学习状态，并从 `V{version_count-1}/init.cu` 重新编译当前最优二进制（只编译，
-不重新测量——这是恢复后唯一重复的 GPU 开销）。`run()` 从 `next_step` 开始，
-`step_count = next_step - 1`。日志首行为
-`resumed at step N from state saved after step N-1 (Vk, e2e=...)`。
+从日志重建学习统计，并从 `latest_valid.cu`（旧状态则回退到 `V{version_count-1}/init.cu`）重新
+编译工作代码（只编译，不重新测量——这是恢复后唯一重复的 GPU 开销）。`run()` 从
+`next_step` 开始，`step_count = next_step - 1`。日志首行为
+`resumed at step N ... (working code latest_valid.cu ...)`。
 
 拒绝续跑（抛 `ResumeError`，不猜、不回退到更早版本）：`schema` 不符；`operator_dir` /
 `gpu_sm` / `driver_sha` / `ncu_driver_sha` / `seed_sha` / `num_iterations` /
-`commit_gate` 任一与当前运行不符；`V{version_count-1}/` 缺失或 `init.cu` 的 sha 与
-`current_code_sha` 不符。没有 `--resume` 但目录里存在 `state.json` 时只打印一行提示；
-带 `--resume` 但状态文件不存在时打印“没有可续跑的状态”并按全新任务处理。
+`commit_gate` 任一与当前运行不符；`latest_valid.cu`（或旧状态的回退 `Vk/init.cu`）
+缺失，或其 sha 与 `current_code_sha` 不符。没有 `--resume` 但目录里存在 `state.json`
+时只打印一行提示；带 `--resume` 但状态文件不存在时打印“没有可续跑的状态”并按全新
+任务处理。

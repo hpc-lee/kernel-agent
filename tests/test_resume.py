@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -104,14 +105,20 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         state = load_state(self.folder)
         self.assertEqual(state.next_step, 3)
         self.assertEqual(state.version_count, self.agent.version_count)
-        self.assertEqual(
-            state.technique_attempts, self.agent.technique_attempts
-        )
-        self.assertEqual(state.technique_fails, self.agent.technique_fails)
-        self.assertEqual(list(state.lessons), self.agent.lessons)
+        # Learning history stays in optimization_log.jsonl, not in state.json.
+        self.assertFalse(hasattr(state, "technique_attempts"))
+        self.assertFalse(hasattr(state, "lessons"))
         self.assertEqual(state.current_e2e, self.agent.current_e2e)
+        self.assertEqual(state.current_e2e, 0.99)
         self.assertEqual(
             state.initial_e2e, self.agent.initial_e2e
+        )
+        # Step 2 was correct but not committed; its code is the resume code.
+        latest = self.folder / "latest_valid.cu"
+        self.assertEqual(latest.read_text(), "c2")
+        self.assertEqual(
+            state.current_code_sha,
+            hashlib.sha256(latest.read_bytes()).hexdigest(),
         )
 
     async def test_resume_continues_from_saved_step(self):
@@ -145,8 +152,25 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             await resumed.initialize(resume=True)
         repair.assert_not_awaited()
         compile_mock.assert_awaited_once()
+        # Resume uses the step-2 code (validated, not committed).
+        self.assertEqual(resumed.init_code, "c2")
+        self.assertEqual(
+            compile_mock.await_args.args[1], self.folder / "latest_valid.cu"
+        )
         self.assertEqual(resumed.step_count, 2)
         self.assertEqual(resumed.version_count, 1)
+        # The soft statistics are replayed from optimization_log.jsonl.
+        self.assertEqual(
+            resumed.technique_attempts,
+            {"algorithmic_changes": 1, "stream_compaction": 1},
+        )
+        self.assertEqual(resumed.technique_fails, {})
+        self.assertEqual(
+            resumed.tried_on_version,
+            {"algorithmic_changes", "stream_compaction"},
+        )
+        self.assertEqual(len(resumed.lessons), 2)
+        self.assertEqual(resumed.last_technique, "stream_compaction")
         self.assertTrue(
             any(
                 "resumed at step 3" in message
@@ -199,13 +223,14 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         for child in version_dir.iterdir():
             child.unlink()
         version_dir.rmdir()
+        (self.folder / "latest_valid.cu").unlink()
 
         resumed = self._make_agent()
         resumed.num_iterations = 2
         with patch("src.agents.agent.compile_cu", new=AsyncMock()):
             with self.assertRaises(ResumeError) as caught:
                 await resumed.initialize(resume=True)
-        self.assertIn("is missing", str(caught.exception))
+        self.assertIn("saved working code", str(caught.exception))
 
     async def test_state_write_failure_does_not_abort_run(self):
         self.agent.num_iterations = 2

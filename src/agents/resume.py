@@ -22,6 +22,7 @@ __all__ = [
     "save_state",
     "load_state",
     "verify_identity",
+    "replay_history",
 ]
 
 SCHEMA = 1
@@ -34,7 +35,7 @@ class ResumeError(RuntimeError):
 
 @dataclass(frozen=True)
 class RunState:
-    """Everything needed to continue an interrupted optimization loop."""
+    """What state.json needs; the learning history is replayed from logs."""
 
     schema: int
     operator_dir: str
@@ -49,16 +50,6 @@ class RunState:
     current_code_sha: str
     current_e2e: float
     initial_e2e: float
-    technique_attempts: dict[str, int]
-    technique_commits: dict[str, int]
-    technique_fails: dict[str, int]
-    bottleneck_attempts: dict[str, int]
-    bottleneck_commits: dict[str, int]
-    tried_on_version: tuple[str, ...]
-    lessons: tuple[str, ...]
-    last_technique: str
-    last_bottleneck: str
-    direction_failures: int
     vacuous: bool
 
 
@@ -97,15 +88,119 @@ def load_state(folder: Path) -> RunState:
             f"resume state {path} is missing fields: {', '.join(missing)}"
         )
     data = {name: payload[name] for name in known}
-    for name in ("tried_on_version", "lessons"):
-        value = data[name]
-        if not isinstance(value, list):
-            raise ResumeError(f"resume state field {name} must be a list")
-        data[name] = tuple(str(item) for item in value)
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:
         raise ResumeError(f"resume state {path} is invalid: {exc}") from exc
+
+
+def _replay_lesson(step: int, technique: str, message: str) -> str:
+    text = message.strip()
+    prefix = f"step {step}:"
+    if text.startswith(prefix):
+        text = text[len(prefix):].strip()
+    return f"step {step} {technique}: {text}"[:400]
+
+
+def _is_service_or_llm(message: str) -> bool:
+    lowered = message.lower()
+    return any(
+        marker in lowered
+        for marker in ("network / service", "service", "llm", "budget")
+    )
+
+
+def replay_history(folder: Path) -> dict:
+    """Rebuild the prompt-facing statistics from optimization_log.jsonl.
+
+    Only the decision checkpoint lives in state.json; the per-step history is
+    already in the log. Rows are grouped by step because one step can emit
+    both an error row and a terminal row.
+    """
+    path = Path(folder) / "optimization_log.jsonl"
+    rows = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                rows.append(json.loads(line))
+    except (OSError, ValueError):
+        rows = []
+
+    steps: dict[int, list[dict]] = {}
+    for row in rows:
+        step = row.get("step")
+        if isinstance(step, int) and step >= 1:
+            steps.setdefault(step, []).append(row)
+
+    stats = {
+        "technique_attempts": {},
+        "technique_commits": {},
+        "technique_fails": {},
+        "bottleneck_attempts": {},
+        "bottleneck_commits": {},
+        "tried_on_version": set(),
+        "lessons": [],
+        "last_technique": None,
+        "last_bottleneck": None,
+        "direction_failures": 0,
+    }
+    last_commit_step = 0
+    successes: list[tuple[int, str]] = []
+    for step in sorted(steps):
+        group = steps[step]
+        success = any(row.get("success") for row in group)
+        technique = next(
+            (row.get("technique") for row in group if row.get("technique")),
+            "",
+        )
+        bottleneck = next(
+            (row.get("bottleneck") for row in group if row.get("bottleneck")),
+            "",
+        )
+        message = str(group[-1].get("message") or "")
+        if technique:
+            stats["last_technique"] = technique
+        if bottleneck:
+            stats["last_bottleneck"] = bottleneck
+            stats["bottleneck_attempts"][bottleneck] = (
+                stats["bottleneck_attempts"].get(bottleneck, 0) + 1
+            )
+        if success:
+            if technique:
+                stats["technique_attempts"][technique] = (
+                    stats["technique_attempts"].get(technique, 0) + 1
+                )
+            if "committed V" in message:
+                if technique:
+                    stats["technique_commits"][technique] = (
+                        stats["technique_commits"].get(technique, 0) + 1
+                    )
+                if bottleneck:
+                    stats["bottleneck_commits"][bottleneck] = (
+                        stats["bottleneck_commits"].get(bottleneck, 0) + 1
+                    )
+                last_commit_step = step
+                stats["lessons"] = []
+            elif technique:
+                stats["lessons"].append(
+                    _replay_lesson(step, technique, message)
+                )
+            successes.append((step, technique))
+        else:
+            if technique and not _is_service_or_llm(message):
+                stats["technique_fails"][technique] = (
+                    stats["technique_fails"].get(technique, 0) + 1
+                )
+            if technique:
+                stats["lessons"].append(
+                    _replay_lesson(step, technique, message)
+                )
+    stats["tried_on_version"] = {
+        technique
+        for step, technique in successes
+        if step > last_commit_step and technique
+    }
+    return stats
 
 
 def verify_identity(

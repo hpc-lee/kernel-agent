@@ -1257,7 +1257,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(bad, [t.name for t in techniques])
 
     async def test_measurement_is_reused_while_code_is_unchanged(self):
-        await self._initialize()
+        await self._initialize(code="c")
         self.agent.num_iterations = 3
         measure = AsyncMock(return_value=measurement())
         choose = AsyncMock(
@@ -1267,7 +1267,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                 TechniqueChoice("fused_operations", "single", "", "g"),
             ]
         )
-        validations = [validation(f"c{i}", 0.99) for i in range(3)]
+        # Same code every step: the profile is reused. (A different validated
+        # code would become the working code and force a new profile.)
+        validations = [validation("c", 0.99) for _ in range(3)]
         patches = self._loop_patches(choose, validations, measure=measure)
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             await self.agent.run()
