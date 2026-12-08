@@ -13,7 +13,6 @@ import tempfile
 import uuid
 import uvicorn
 import sysconfig
-from torch.utils import cmake_prefix_path
 
 from .server_logging import get_log_config
 from .utils.process_management import safe_kill_process
@@ -28,6 +27,10 @@ ENV_VARS = os.environ.copy()
 
 
 def get_cmake_prefix_path() -> str:
+    # Imported lazily so the agent and its unit tests do not require torch;
+    # only a running compile server builds against it.
+    from torch.utils import cmake_prefix_path
+
     return f'"{cmake_prefix_path};{sysconfig.get_path("include")}"'
 
 

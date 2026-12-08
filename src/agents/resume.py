@@ -148,7 +148,29 @@ def replay_history(folder: Path) -> dict:
     successes: list[tuple[int, str]] = []
     for step in sorted(steps):
         group = steps[step]
-        success = any(row.get("success") for row in group)
+        outcome = next(
+            (
+                row.get("outcome")
+                for row in reversed(group)
+                if row.get("outcome")
+            ),
+            "",
+        )
+        failure_kind = next(
+            (
+                row.get("failure_kind")
+                for row in reversed(group)
+                if row.get("failure_kind")
+            ),
+            "",
+        )
+        if outcome:
+            success = outcome in ("committed", "no_commit")
+            committed = outcome == "committed"
+        else:
+            # Older log rows have no structured outcome; fall back to prose.
+            success = any(row.get("success") for row in group)
+            committed = "committed V" in str(group[-1].get("message") or "")
         technique = next(
             (row.get("technique") for row in group if row.get("technique")),
             "",
@@ -170,7 +192,7 @@ def replay_history(folder: Path) -> dict:
                 stats["technique_attempts"][technique] = (
                     stats["technique_attempts"].get(technique, 0) + 1
                 )
-            if "committed V" in message:
+            if committed:
                 if technique:
                     stats["technique_commits"][technique] = (
                         stats["technique_commits"].get(technique, 0) + 1
@@ -187,7 +209,20 @@ def replay_history(folder: Path) -> dict:
                 )
             successes.append((step, technique))
         else:
-            if technique and not _is_service_or_llm(message):
+            counts_as_failure = (
+                failure_kind
+                not in (
+                    "llm",
+                    "network",
+                    "service",
+                    "initialization",
+                    "probe",
+                    "no_strategy",
+                )
+                if failure_kind
+                else not _is_service_or_llm(message)
+            )
+            if technique and counts_as_failure:
                 stats["technique_fails"][technique] = (
                     stats["technique_fails"].get(technique, 0) + 1
                 )

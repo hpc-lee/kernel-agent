@@ -447,6 +447,8 @@ class KernelAgent:
                 bottleneck=None,
                 technique=None,
                 success=False,
+                outcome="failed",
+                failure_kind="initialization",
                 message=f"step 0: initialization failed: {report}",
             )
             raise RuntimeError(
@@ -489,6 +491,7 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=True,
+            outcome="committed",
             message="initialization succeeded (seed)",
         )
         self.current_e2e = validation.e2e_ms
@@ -530,6 +533,8 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=False,
+            outcome="failed",
+            failure_kind="probe",
             message=message,
         )
 
@@ -737,6 +742,8 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
+                        outcome="failed",
+                        failure_kind="llm",
                         message=f"step {self.step_count}: {stop_text}",
                     )
                     self._save_state(self.step_count + 1)
@@ -768,6 +775,8 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
+                        outcome="failed",
+                        failure_kind="network",
                         message=f"step {self.step_count}: {error_type}",
                     )
                     self._save_state(self.step_count + 1)
@@ -793,6 +802,8 @@ class KernelAgent:
                     bottleneck=None,
                     technique=None,
                     success=False,
+                    outcome="failed",
+                    failure_kind="direction",
                     message=f"step {self.step_count}: {report}",
                 )
                 if self.direction_failures >= selection.DIRECTION_FAILURE_LIMIT:
@@ -837,6 +848,8 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=None,
                     success=False,
+                    outcome="failed",
+                    failure_kind="no_strategy",
                     message=(
                         f"step {self.step_count}: no selectable strategy "
                         f"under {diagnosis.bottleneck}{fallback_note}"
@@ -940,6 +953,8 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=False,
+                    outcome="failed",
+                    failure_kind=classify_failure(exc).value,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
                         f"{fallback_note}"
@@ -1052,6 +1067,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
+                    outcome="committed",
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -1101,6 +1117,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
+                    outcome="no_commit",
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "

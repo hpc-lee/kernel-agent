@@ -51,6 +51,8 @@ def log_step(
     message: str,
     retry=None,
     retry_max=None,
+    outcome: str = "",
+    failure_kind: str = "",
 ) -> None:
     """Append one optimization_log row (process fields only).
 
@@ -68,6 +70,8 @@ def log_step(
             "bottleneck": bottleneck,
             "technique": technique,
             "success": success,
+            "outcome": outcome,
+            "failure_kind": failure_kind,
             "message": message,
         },
     )

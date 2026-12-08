@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from src.agents.agent import KernelAgent
 from src.agents.knowledge import KnowledgeBase
-from src.agents.resume import ResumeError, load_state
+from src.agents.resume import ResumeError, load_state, replay_history
 from src.agents.selection import TechniqueChoice
 from tests.test_agent_loop import (
     DummyLogger,
@@ -120,6 +120,51 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             state.current_code_sha,
             hashlib.sha256(v0.read_bytes()).hexdigest(),
         )
+
+    def test_replay_prefers_structured_outcome(self):
+        rows = [
+            {
+                "step": 1,
+                "bottleneck": "b",
+                "technique": "t1",
+                "success": True,
+                "outcome": "committed",
+                "failure_kind": "",
+                "message": "done",
+            },
+            {
+                "step": 2,
+                "bottleneck": "b",
+                "technique": "t2",
+                "success": True,
+                "outcome": "no_commit",
+                "failure_kind": "",
+                # Prose that would fool a message-only replay.
+                "message": "step 2: passed, committed V99",
+            },
+            {
+                "step": 3,
+                "bottleneck": "b",
+                "technique": "t3",
+                "success": False,
+                "outcome": "failed",
+                "failure_kind": "network",
+                "message": "step 3: committed V1",
+            },
+        ]
+        path = self.folder / "optimization_log.jsonl"
+        path.write_text(
+            "\n".join(json.dumps(row) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+        stats = replay_history(self.folder)
+        self.assertEqual(
+            stats["technique_attempts"], {"t1": 1, "t2": 1}
+        )
+        self.assertEqual(stats["technique_commits"], {"t1": 1})
+        self.assertEqual(stats["technique_fails"], {})
+        self.assertEqual(stats["tried_on_version"], {"t2"})
+        self.assertEqual(stats["last_technique"], "t3")
 
     async def test_failed_step_keeps_the_committed_baseline(self):
         """A failed step changes no code; the checkpoint stays on V*."""

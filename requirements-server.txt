@@ -1,0 +1,4 @@
+-r requirements.txt
+# The compile server builds candidates against torch; install a build that
+# matches the target CUDA toolkit (e.g. the cu118 wheel on the A40 setup).
+torch>=2.0
