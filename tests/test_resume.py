@@ -121,6 +121,34 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             hashlib.sha256(latest.read_bytes()).hexdigest(),
         )
 
+    async def test_failed_step_keeps_the_previous_valid_code(self):
+        """Step N's ten failed attempts must not replace the resume code."""
+        self.agent.num_iterations = 2
+        await self._initialize(self.agent)
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        validations = [
+            validation("c1", 0.99),          # step 1: correct, no commit
+            RuntimeError("all attempts failed"),  # step 2: never correct
+        ]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+
+        state = load_state(self.folder)
+        self.assertEqual(state.next_step, 3)
+        latest = self.folder / "latest_valid.cu"
+        self.assertEqual(latest.read_text(), "c1")
+        self.assertEqual(
+            state.current_code_sha,
+            hashlib.sha256(latest.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(state.current_e2e, 0.99)
+
     async def test_resume_continues_from_saved_step(self):
         self.agent.num_iterations = 5
         await self._initialize(self.agent)
