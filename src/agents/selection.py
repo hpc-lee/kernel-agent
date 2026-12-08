@@ -47,7 +47,7 @@ from .prompts import (
 )
 from .profiling import KernelProfiler
 from .protocol import find_kernel_names
-from .saturation import check_saturation
+from .profile_digest import digest_profile
 
 __all__ = [
     "LAUNCHER_ROUTE_SHARE",
@@ -716,9 +716,9 @@ async def diagnose(
         )
     else:
         operator_hint = operator_type_hint(driver_code)
-        lane_text = ""
+        digest = ""
         if operator_hint:
-            lane_text = check_saturation(
+            digest = digest_profile(
                 measurement.ncu_summary or "",
                 _driver_dtype(driver_code),
                 operator_hint,
@@ -733,7 +733,7 @@ async def diagnose(
             ncu_kernels=measurement.ncu_kernels,
             history=history,
             exclude=exclude,
-            saturation=lane_text,
+            profiler_digest=digest,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)

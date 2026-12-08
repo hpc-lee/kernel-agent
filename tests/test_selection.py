@@ -458,8 +458,8 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
         )
         prompt = chat.prompts[0]
-        self.assertIn("SATURATION CHECK:", prompt)
-        self.assertIn("tf32_lane_available", prompt)
+        self.assertIn("PROFILER DIGEST:", prompt)
+        self.assertIn("TF32", prompt)
         self.assertIn("lane change", prompt)
 
     async def test_kernel_diagnosis_selects_target_kernel(self):

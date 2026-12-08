@@ -583,7 +583,7 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("launcher / host-side call path", launcher_prompt.text)
         self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
 
-    def test_bottleneck_saturation_section_is_conditional(self):
+    def test_bottleneck_profiler_digest_section_is_conditional(self):
         base = dict(
             code=CODE,
             driver_code=DRIVER,
@@ -592,12 +592,12 @@ class PromptBoundaryTests(unittest.TestCase):
             evidence=EVIDENCE,
         )
         without = build_bottleneck_prompt(self.kb, **base)
-        self.assertNotIn("SATURATION CHECK", self.names(without))
-        with_saturation = build_bottleneck_prompt(
-            self.kb, **base, saturation="lane check text"
+        self.assertNotIn("PROFILER DIGEST", self.names(without))
+        with_digest = build_bottleneck_prompt(
+            self.kb, **base, profiler_digest="lane check text"
         )
-        self.assertIn("SATURATION CHECK", self.names(with_saturation))
-        self.assertIn("lane check text", with_saturation.text)
+        self.assertIn("PROFILER DIGEST", self.names(with_digest))
+        self.assertIn("lane check text", with_digest.text)
 
     def test_reformat_preserves_previous_attempt_and_context(self):
         prompt = build_reformat_prompt(

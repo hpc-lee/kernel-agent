@@ -512,13 +512,13 @@ def build_bottleneck_prompt(
     ncu_kernels: tuple[str, ...] = (),
     history: str = "",
     exclude=None,
-    saturation: str = "",
+    profiler_digest: str = "",
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
 
     ``exclude`` maps category name -> reason; those categories are left out
-    of the menu and listed with the reason instead.  ``saturation`` is the
-    deterministic lane/saturation check; an empty string drops the section.
+    of the menu and listed with the reason instead.  ``profiler_digest`` is
+    the deterministic profile digest; an empty string drops the section.
     """
     exclude = dict(exclude or {})
     excluded_text = "\n".join(
@@ -555,7 +555,7 @@ def build_bottleneck_prompt(
         _section(
             "STEP 2 — IF THE CODE IS CLEAN, DIAGNOSE WITH NCU",
             "If the source is clean, use the NCU metrics below. Identify the "
-            "dominant stall or saturation signal that explains the measured "
+            "dominant stall or throughput signal that explains the measured "
             "kernel time. Do not choose an NCU-required category if its "
             "requested metrics were not collected.",
         ),
@@ -588,7 +588,7 @@ def build_bottleneck_prompt(
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("NCU SIGNAL KEY", _NCU_SIGNAL_KEY),
-        _section("SATURATION CHECK", saturation),
+        _section("PROFILER DIGEST", profiler_digest),
         _section("TARGET SELECTION", target_text),
         _section("STRONG SIGNATURES", render_strong_signatures(kb)),
         _section(
