@@ -273,17 +273,30 @@ def check_saturation(
     blockers: list[str] = []
     missing: list[str] = []
     lane_text = ""
-    legal_candidates: list[float] = []
 
-    if tensor_op:
-        if tensor is None:
-            missing.append("Tensor core utilization")
-            legal_pipeline = "tensor core pipe"
-            legal_pct = None
-        elif dtype in _TENSOR_DTYPES:
-            legal_pipeline = f"tensor core pipe ({dtype})"
-            legal_pct = tensor
-            legal_candidates = [tensor]
+    if tensor_op and tensor is None:
+        missing.append("Tensor core utilization")
+
+    # One candidate set for every operator: the tensor pipe only where it is
+    # the legal lane (fp16/bf16 tensor math), plus the scalar pipes and the
+    # two bandwidth readings.  The largest reading identifies the binding
+    # pipeline; the ceiling is chosen from that pipeline below.
+    candidates: list[tuple[float, str]] = []
+    if tensor_op and dtype in _TENSOR_DTYPES and tensor is not None:
+        candidates.append((tensor, f"tensor core pipe ({dtype})"))
+    fma = _get(metrics, "FMA (FP32) pipe utilization")
+    if fma is not None:
+        candidates.append((fma, "FMA (FP32) pipe"))
+    if compute is not None:
+        candidates.append((compute, "Compute (SM) throughput"))
+    if memory is not None:
+        candidates.append((memory, "Memory bandwidth (SOL)"))
+    if dram is not None:
+        candidates.append((dram, "DRAM bandwidth"))
+    legal_pct = max(value for value, _ in candidates) if candidates else None
+
+    if tensor_op and tensor is not None:
+        if dtype in _TENSOR_DTYPES:
             lane_text = (
                 f"tensor core pipe is the legal pipeline for {dtype} "
                 f"{operator_type} (utilization {_fmt(tensor)}%)"
@@ -291,12 +304,8 @@ def check_saturation(
         else:
             # fp32: the FMA pipe is the baseline, but an idle tensor pipe is
             # a lane change (TF32 tensor cores), not a hardware ceiling.
-            legal_pipeline = "FMA (FP32) / tensor core pipe"
-            candidates = [value for value in (tensor, _get(
-                metrics, "FMA (FP32) pipe utilization"
-            ), compute) if value is not None]
-            legal_pct = max(candidates) if candidates else None
-            legal_candidates = candidates
+            # This blocker survives even when bandwidth turns out to be the
+            # binding resource: moving math to TF32 is still available work.
             if tensor < LANE_IDLE_PCT:
                 blockers.append(
                     "tf32_lane_available: tensor pipe at "
@@ -314,41 +323,62 @@ def check_saturation(
                     f"tensor pipe active at {_fmt(tensor)}% on an fp32 "
                     f"{operator_type}; the tensor-core lane is already in use"
                 )
-    else:
-        candidates = [
-            value
-            for value in (
-                _get(metrics, "FMA (FP32) pipe utilization"),
-                compute,
-                memory,
-                dram,
-            )
-            if value is not None
-        ]
-        legal_pct = max(candidates) if candidates else None
-        legal_candidates = candidates
-        if memory is not None or dram is not None:
-            legal_pipeline = "max(FMA/FP32, memory bandwidth)"
-        else:
-            legal_pipeline = "FMA (FP32) pipe"
+    elif not tensor_op:
         lane_text = (
             f"operator {operator_type or 'unknown'} is not tensor-core math; "
             "the lane check does not apply"
         )
-        if legal_pct is None:
-            missing.append("Compute (SM) throughput / Memory throughput (SOL)")
 
-    # Whichever pipeline binds contributes its own calibrated ceiling.  DRAM
-    # is binding only when its reading is present, equals the legal-pipeline
-    # utilization, and is at least every other candidate.
-    dram_bound = (
-        dram is not None
+    if legal_pct is None:
+        missing.append("Compute (SM) throughput / Memory throughput (SOL)")
+
+    # Whichever pipeline binds contributes its own calibrated ceiling.  The
+    # bandwidth family (Memory SOL or DRAM) binds when its reading is the
+    # overall maximum; within that family the DRAM reading is the one with a
+    # calibrated ceiling, and it is compared to that ceiling directly (Memory
+    # SOL can stay higher because it also counts L1/L2 traffic).  A
+    # compute-side reading above DRAM means the kernel is not DRAM-bound.
+    compute_side = []
+    if tensor_op and dtype in _TENSOR_DTYPES and tensor is not None:
+        compute_side.append(tensor)
+    if fma is not None:
+        compute_side.append(fma)
+    if compute is not None:
+        compute_side.append(compute)
+    bandwidth_values = [
+        value for value in (memory, dram) if value is not None
+    ]
+    bandwidth_max = max(bandwidth_values) if bandwidth_values else None
+    bandwidth_is_max = (
+        bandwidth_max is not None
         and legal_pct is not None
-        and abs(dram - legal_pct) < 1e-9
-        and all(dram >= value for value in legal_candidates)
+        and abs(bandwidth_max - legal_pct) < 1e-9
     )
-    ceiling_pct = DRAM_CEILING_PCT if dram_bound else CEILING_PCT
-    ceiling_name = "DRAM" if dram_bound else "compute"
+    dram_bound = (
+        bandwidth_is_max
+        and dram is not None
+        and all(dram >= value for value in compute_side)
+    )
+    if dram_bound:
+        legal_pct = dram
+        legal_pipeline = "DRAM bandwidth"
+        ceiling_pct = DRAM_CEILING_PCT
+        ceiling_name = "DRAM"
+    else:
+        ceiling_pct = CEILING_PCT
+        ceiling_name = "compute"
+        if legal_pct is not None:
+            legal_pipeline = next(
+                name for value, name in candidates if value == legal_pct
+            )
+        else:
+            legal_pipeline = "unknown"
+
+    if tensor_op and dtype in _TENSOR_DTYPES and dram_bound and lane_text:
+        lane_text += (
+            f"; DRAM bandwidth is the binding resource ({_fmt(dram)}%), "
+            "not the tensor pipe"
+        )
 
     # Removable blockers.  Each blocker signal is also required: without it,
     # the profile cannot prove the blocker is absent.

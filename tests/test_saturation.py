@@ -235,6 +235,106 @@ class SaturationTests(unittest.TestCase):
         self.assertEqual(verdict.ceiling_name, "DRAM")
         self.assertIn("78% DRAM ceiling", verdict.render())
 
+    def test_fp16_gemm_dram_bound_with_idle_tensor_settles(self):
+        # Tensor ops now consider the bandwidth readings too: an idle tensor
+        # pipe must not hide that DRAM is the binding resource.  Memory SOL
+        # (92%) stays above DRAM; the calibrated 78% ceiling applies to the
+        # DRAM reading itself.
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=0.0,
+                compute=20.0,
+                memory=92.0,
+                dram=80.0,
+                occupancy=75.0,
+                waves=2.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp16",
+            "gemm",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertEqual(verdict.legal_pct, 80.0)
+        self.assertFalse(
+            any(
+                blocker.startswith("tf32_lane_available")
+                for blocker in verdict.blockers
+            )
+        )
+        self.assertIn("DRAM bandwidth is the binding resource", verdict.render())
+        self.assertIn("not the tensor pipe", verdict.render())
+        self.assertIn("80.0% (ceiling threshold 78% DRAM)", verdict.render())
+
+    def test_fp16_gemm_dram_at_77_does_not_settle(self):
+        # Same profile as above, DRAM one point lower: 77% < the 78% ceiling.
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=0.0,
+                compute=20.0,
+                memory=92.0,
+                dram=77.0,
+                occupancy=75.0,
+                waves=2.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp16",
+            "gemm",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertEqual(verdict.legal_pct, 77.0)
+
+    def test_fp32_gemm_tensor_lane_blocker_beats_saturation(self):
+        # The tf32 lane change remains available even when the compute pipe
+        # reads 90%, so this must not settle.
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=0.0,
+                compute=90.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "gemm",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertTrue(
+            any(
+                blocker.startswith("tf32_lane_available")
+                for blocker in verdict.blockers
+            ),
+            verdict.blockers,
+        )
+
+    def test_fp16_gemm_compute_bound_at_86_settles(self):
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=86.0,
+                compute=20.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp16",
+            "gemm",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertEqual(verdict.ceiling_name, "compute")
+
     def test_non_tensor_operator_uses_the_memory_or_compute_ceiling(self):
         verdict = check_saturation(
             ncu_summary(
