@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from src.agents.knowledge import KnowledgeBase, _parse_sections  # noqa: E402
+from src.agents.knowledge import KnowledgeBase  # noqa: E402
 
 OUTPUT = ROOT / "docs/evidence/code_examples_verified.jsonl"
 LOG = ROOT / "docs/evidence/code_examples_compile.log"
