@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from src.agents.adapters import _looks_like_code_diagnostic
 from src.agents.errors import (
     CompileError,
     ExecutionError,
@@ -73,6 +74,20 @@ class FailureClassificationTests(unittest.TestCase):
 
 
 class ErrorReportTests(unittest.TestCase):
+    def test_ptxas_diagnostic_is_a_code_failure(self):
+        message = (
+            "ptxas /tmp/tmpxft_x_cuda_model.ptx, line 1859; error   : "
+            "Arguments mismatch for instruction 'cvt'\n"
+            "ptxas /tmp/tmpxft_x_cuda_model.ptx, line 2295; error   : "
+            "Arguments mismatch for instruction 'mma'\n"
+            "ptxas fatal   : Ptx assembly aborted due to errors"
+        )
+        self.assertTrue(_looks_like_code_diagnostic(message))
+        self.assertFalse(_looks_like_code_diagnostic("lint timeout"))
+        self.assertFalse(
+            _looks_like_code_diagnostic("service unavailable")
+        )
+
     def test_numerics_preferred(self):
         text = "noise\nFAIL x 1\nfailed: 2/10\nBENCH_LINE {}\n"
         report = extract_error_report(text)

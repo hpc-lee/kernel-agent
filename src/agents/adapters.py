@@ -80,11 +80,21 @@ def _error_message(text: str) -> str:
 _DIAGNOSTIC_LOCATION = re.compile(
     r"\.(?:cu|cuh|cpp|cc|cxx|h|hpp)(?:\(\d+\)|:\d+)"
 )
+# ptxas reports against the generated .ptx file as ", line N; error :", not
+# ".cu(N): error:"; without this the diagnostic is mistaken for a service
+# failure and the candidate is abandoned instead of repaired.
+_PTXAS_DIAGNOSTIC = re.compile(
+    r"(?:ptxas[^\n]*(?:error|fatal)|,\s*line\s+\d+;\s*error\b)",
+    re.I,
+)
 
 
 def _looks_like_code_diagnostic(message: str) -> bool:
-    return bool(_DIAGNOSTIC_LOCATION.search(message or "")) or (
-        "undefined reference" in (message or "").lower()
+    text = message or ""
+    return (
+        bool(_DIAGNOSTIC_LOCATION.search(text))
+        or "undefined reference" in text.lower()
+        or bool(_PTXAS_DIAGNOSTIC.search(text))
     )
 
 
