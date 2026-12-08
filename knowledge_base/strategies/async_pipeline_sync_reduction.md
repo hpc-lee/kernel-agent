@@ -59,63 +59,68 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 #define TN 16
 #define TK 16
 
+// __pipeline_memcpy_async accepts only 4, 8 or 16 bytes per call. A tile copy must be
+// split into 16-byte (float4) chunks plus a 4-byte tail — passing the whole tile size
+// (e.g. sizeof(float) * TM * TK = 1024) is illegal and fails at launch.
+__device__ inline void copy_async_tile(float* dst, const float* src, int n) {
+    int i = 0;
+    for (; i + 4 <= n; i += 4) __pipeline_memcpy_async(dst + i, src + i, 16);
+    for (; i < n; ++i)         __pipeline_memcpy_async(dst + i, src + i, 4);
+}
+
 __global__ void pipelined_gemm(float* C, const float* A, const float* B,
                                int M, int N, int K) {
     extern __shared__ float smem[];
 
-    // Multi-stage pipeline (several tiles of shared memory hold the stages)
-    // NOTE: the __pipeline_memcpy_async / __pipeline_commit / __pipeline_wait_prior
-    // primitives need no explicit initialization - state is per-thread and starts
-    // empty. (There is no "__pipeline_memcpy_async_init" API; if you want the
-    // object-oriented interface, use cuda::make_pipeline with a
-    // cuda::pipeline_shared_state instead.)
+    // Multi-stage pipeline: several tiles of shared memory hold the stages.
+    // The __pipeline_* primitives need no explicit initialization - state is
+    // per-thread and starts empty. (There is no __pipeline_memcpy_async_init API;
+    // the object-oriented interface is cuda::make_pipeline with a
+    // cuda::pipeline_shared_state.)
 
     // Prefetch the first STAGES tiles
     #pragma unroll
     for (int s = 0; s < STAGES; s++) {
-        size_t sA_off = (s * 2) * TM * TK;
-        size_t sB_off = (s * 2 + 1) * TK * TN;
-        __pipeline_memcpy_async(smem + sA_off, A + s * TK * M,
-                                sizeof(float) * TM * TK);
-        __pipeline_memcpy_async(smem + sB_off, B + s * TK * N,
-                                sizeof(float) * TK * TN);
+        copy_async_tile(smem + (s * 2) * TM * TK,     A + s * TK * M, TM * TK);
+        copy_async_tile(smem + (s * 2 + 1) * TK * TN, B + s * TK * N, TK * TN);
         __pipeline_commit();
     }
 
-    // Main loop: overlap loads with compute
     float acc = 0.0f;
     for (int k = 0; k < K / TK; k++) {
-        // Issue the asynchronous load of the next tile
+        // Issue the asynchronous load of the tile STAGES ahead
         if (k + STAGES < K / TK) {
             int next = (k + STAGES) % STAGES;
-            size_t sA_off = (next * 2) * TM * TK;
-            size_t sB_off = (next * 2 + 1) * TK * TN;
-            __pipeline_memcpy_async(smem + sA_off, A + (k + STAGES) * TK * M,
-                                    sizeof(float) * TM * TK);
-            __pipeline_memcpy_async(smem + sB_off, B + (k + STAGES) * TK * N,
-                                    sizeof(float) * TK * TN);
+            copy_async_tile(smem + (next * 2) * TM * TK,     A + (k + STAGES) * TK * M, TM * TK);
+            copy_async_tile(smem + (next * 2 + 1) * TK * TN, B + (k + STAGES) * TK * N, TK * TN);
             __pipeline_commit();
         }
 
         // Wait until this thread's copies for the current tile are complete
-        // (blocks only when the data is not ready yet, instead of a full-block spin)
         __pipeline_wait_prior(STAGES - 1);
 
-        // Copies issued by the other threads must also be complete before the
-        // block reads the tile: one __syncthreads() per tile instead of two
+        // Copies issued by other threads must also be complete before the block reads
+        // the tile: one __syncthreads() per tile instead of two
         __syncthreads();
 
-        // Compute the current tile (data is ready)
         int cur = k % STAGES;
         float* sA = smem + (cur * 2) * TM * TK;
         float* sB = smem + (cur * 2 + 1) * TK * TN;
         for (int i = 0; i < TK; i++) {
             acc += sA[threadIdx.y * TK + i] * sB[i * TN + threadIdx.x];
         }
-        // The stage is recycled implicitly once STAGES-1 newer groups are in flight;
-        // with cuda::pipeline the equivalent is consumer_release()
+
+        // The stage is recycled once STAGES-1 newer groups are in flight; every reader
+        // must be done before the next copy_async_tile overwrites it.
+        __syncthreads();
     }
+
+    // Write back: the block tile is TM x TN, one element per thread
+    C[(blockIdx.y * TM + threadIdx.y) * N + blockIdx.x * TN + threadIdx.x] = acc;
 }
+
+// Host launch (illustrative): block = (TM, TN), grid = (N/TN, M/TM),
+// dynamic smem = STAGES * (TM*TK + TK*TN) * sizeof(float) = 8 KB for these values.
 
 // Low-level mbarrier usage example (sm_80+)
 #include <cuda_awbarrier_primitives.h>
@@ -169,3 +174,6 @@ __device__ void mbarrier_example(__mbarrier_t* bar) {
 - **Arrive before the barrier is initialized** — threads reach arrive/test_wait before thread 0 runs __mbarrier_init, so the wait observes a garbage phase or spins forever. Fix/check: follow __mbarrier_init with a block-wide barrier before any arrival.
 - **Multi-stage smem not opted in** — STAGES tile buffers exceed the default per-block shared-memory limit and the launch fails with cudaErrorInvalidValue (1). Fix/check: set cudaFuncAttributeMaxDynamicSharedMemorySize and pass the exact STAGES*tile byte count at launch.
 - **Hardware mbarrier below sm_80** — a binary built only for newer SMs has no compatible code path on older devices (launch reports no kernel image), and the software-emulated memcpy_async path must be selected. Fix/check: build per-architecture and gate hardware mbarrier use on __CUDA_ARCH__ >= 800.
+- `__pipeline_memcpy_async` only accepts 4, 8 or 16 bytes per call. Passing a whole tile
+  size (e.g. `sizeof(float) * TM * TK`) fails at launch with `unspecified launch failure`
+  (error 719) and no compile-time diagnostic — split the copy into 16-byte chunks.
