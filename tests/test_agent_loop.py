@@ -434,6 +434,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 5
         ), patch(
+            "src.agents.agent.config.EARLY_STOP_SETTLED_MIN_STEPS", 1
+        ), patch(
             "src.agents.agent.selection.saturation_settled",
             return_value=True,
         ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
@@ -441,6 +443,34 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         stop.assert_awaited_once()
         # The waived call still receives the model's operator type.
         self.assertEqual(stop.await_args.kwargs["operator_type"], "gemm")
+        self.assertIn("unexplored_routes", stop.await_args.kwargs)
+
+    async def test_settled_profile_still_respects_the_settled_floor(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        stop = AsyncMock(
+            return_value=EarlyStopDecision(
+                stop=False, confidence="high", resource="compute", reason="x"
+            )
+        )
+        patches = self._loop_patches(
+            choose, [validation("c1", 0.5)], stop=stop
+        )
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 5
+        ), patch(
+            "src.agents.agent.config.EARLY_STOP_SETTLED_MIN_STEPS", 2
+        ), patch(
+            "src.agents.agent.selection.saturation_settled",
+            return_value=True,
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        stop.assert_not_awaited()
 
     async def test_medium_confidence_stop_is_deferred_once_per_version(self):
         await self._initialize()
@@ -1305,12 +1335,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ), patches[5]:
             await self.agent.run()
 
-        # bad is offered on steps 1,3,5,7 (fails 1..4); from step 9 it is a
-        # fresh entry at the implement-failure limit and is dropped.
+        # bad is offered and chosen on steps 1-4 (fails 1..4): a failed
+        # implementation does not consume the version slot.  From step 5 it
+        # is a fresh entry at the implement-failure limit and is dropped.
         self.assertEqual(
-            offered[:8], [True, False, True, False, True, False, True, False]
+            offered[:5], [True, True, True, True, False]
         )
-        self.assertFalse(any(offered[8:]), offered)
+        self.assertFalse(any(offered[5:]), offered)
         self.assertNotIn(bad, self.agent.technique_attempts)
         self.assertEqual(
             self.agent.technique_fails[bad],
@@ -1337,6 +1368,60 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("- step 2: numerics mismatch on the second", all_notes)
         self.assertIn("- step 4: TIMEOUT after 3 s", all_notes)
         self.assertNotIn("just a slow candidate", all_notes)
+
+    async def test_unexplored_routes_lists_then_empties(self):
+        await self._initialize()
+        self.agent.last_bottleneck = "high_level_inefficiency"
+        text = self.agent._unexplored_routes()
+        self.assertTrue(
+            text.startswith("never implemented under this bottleneck: "),
+            text,
+        )
+        self.assertRegex(text, r"\(\d+ of \d+\)$")
+
+        names = {
+            technique.name
+            for technique in self.kb.techniques_for(
+                "high_level_inefficiency", self.agent.gpu_sm
+            )
+        } | {
+            combination.name
+            for combination in self.kb.combinations_for(
+                "high_level_inefficiency", self.agent.gpu_sm
+            )
+        }
+        # Implemented entries are not "unexplored".
+        for name in names:
+            self.agent.technique_attempts[name] = 1
+        self.assertEqual(self.agent._unexplored_routes(), "")
+
+        # Entries already tried on this code version are not unexplored either.
+        self.agent.technique_attempts.clear()
+        self.agent.tried_on_version.update(names)
+        self.assertEqual(self.agent._unexplored_routes(), "")
+
+    async def test_compile_failure_does_not_write_tried_on_version(self):
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.evaluator = FakeEvaluator(fail_times=99, same_error=True)
+        self.agent.chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [])
+        with patches[0], patches[1], patches[2], patches[3], patch(
+            "src.agents.selection.lint_cu", new=AsyncMock()
+        ), patches[5]:
+            await self.agent.run()
+        self.assertEqual(self.agent.tried_on_version, set())
+        self.assertEqual(self.agent.technique_attempts, {})
+        self.assertEqual(
+            self.agent.technique_fails, {"algorithmic_changes": 1}
+        )
 
     async def test_valid_candidate_after_a_failure_resets_the_streak(self):
         """One failure then a valid candidate must not count toward the limit."""
@@ -1439,7 +1524,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(excluded[0], set())
         self.assertNotIn("algorithmic_changes", excluded[1])
 
-    async def test_candidate_that_fails_validation_stays_tried(self):
+    async def test_failed_validation_does_not_consume_the_version_slot(self):
         await self._initialize()
         self.agent.num_iterations = 2
         choose = AsyncMock(
@@ -1457,7 +1542,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         excluded = [
             set(call.kwargs["exclude"]) for call in choose.await_args_list
         ]
-        self.assertIn("algorithmic_changes", excluded[1])
+        # A failed implementation stays selectable on the same code version.
+        self.assertNotIn("algorithmic_changes", excluded[1])
+        self.assertEqual(self.agent.tried_on_version, {"stream_compaction"})
 
     async def test_stops_when_every_category_is_closed(self):
         """A saturated kernel ends the run instead of idling to the last step."""

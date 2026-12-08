@@ -72,25 +72,52 @@ class SaturationBridgeTests(unittest.TestCase):
         self.assertEqual(operator_type_hint(""), "")
 
     def test_driver_dtype_buckets(self):
-        self.assertEqual(_driver_dtype("at::kFloat16"), "fp16")
-        self.assertEqual(_driver_dtype("at::kHalf"), "fp16")
-        self.assertEqual(_driver_dtype("at::kBFloat16"), "bf16")
-        self.assertEqual(_driver_dtype("at::kFloat64"), "fp32")
-        self.assertEqual(_driver_dtype("at::kFloat"), "fp32")
+        self.assertEqual(
+            _driver_dtype("torch::TensorOptions().dtype(torch::kFloat32)"),
+            "fp32",
+        )
+        self.assertEqual(
+            _driver_dtype("torch::TensorOptions().dtype(torch::kFloat16)"),
+            "fp16",
+        )
+        self.assertEqual(
+            _driver_dtype("torch::TensorOptions().dtype(torch::kHalf)"),
+            "fp16",
+        )
+        self.assertEqual(
+            _driver_dtype("torch::TensorOptions().dtype(torch::kBFloat16)"),
+            "bf16",
+        )
         self.assertEqual(_driver_dtype(""), "fp32")
+        # A bare token is not the declaration; the harness mentions all dtypes.
+        self.assertEqual(_driver_dtype("at::kFloat16"), "fp32")
+
+    def test_driver_dtype_ignores_the_harness_poison_checks(self):
+        driver = """
+void kb_poison(torch::Tensor& t) {
+  if (t.scalar_type() == torch::kFloat16 ||
+      t.scalar_type() == torch::kFloat32 ||
+      t.scalar_type() == torch::kFloat64) {}
+}
+auto input = torch::randn(
+    {n}, torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA));
+"""
+        self.assertEqual(_driver_dtype(driver), "fp32")
 
     def test_saturation_settled_requires_no_blockers(self):
+        fp16_driver = "torch::TensorOptions().dtype(torch::kHalf)"
+        fp32_driver = "torch::TensorOptions().dtype(torch::kFloat32)"
         self.assertTrue(
             saturation_settled(
-                SATURATED_FP16_SUMMARY, "at::kHalf", "gemm"
+                SATURATED_FP16_SUMMARY, fp16_driver, "gemm"
             )
         )
         self.assertFalse(
-            saturation_settled(FP32_LANE_SUMMARY, "at::kFloat", "gemm")
+            saturation_settled(FP32_LANE_SUMMARY, fp32_driver, "gemm")
         )
-        self.assertFalse(saturation_settled("", "at::kHalf", "gemm"))
+        self.assertFalse(saturation_settled("", fp16_driver, "gemm"))
         # Never raises, even on garbage.
-        self.assertFalse(saturation_settled("garbage", "at::kHalf", "gemm"))
+        self.assertFalse(saturation_settled("garbage", fp16_driver, "gemm"))
 
 
 class FakeChat:
@@ -439,7 +466,10 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
                 measurement(), ncu_summary=FP32_LANE_SUMMARY
             ),
             code="code",
-            driver_code="void f(){ at::matmul(a, b); at::kFloat x; }",
+            driver_code=(
+                "void f(){ at::matmul(a, b); "
+                "torch::TensorOptions().dtype(torch::kFloat32); }"
+            ),
             gpu_info="gpu",
             folder=self.folder,
             step=1,
@@ -1213,7 +1243,9 @@ class EarlyStopTests(unittest.IsolatedAsyncioTestCase):
                 measurement(), ncu_summary=SATURATED_FP16_SUMMARY
             ),
             code="code",
-            driver_code="void f(){ at::kHalf x; }",
+            driver_code=(
+                "void f(){ torch::TensorOptions().dtype(torch::kHalf); }"
+            ),
             gpu_info="gpu",
             initial_e2e=2.0,
             current_e2e=1.0,

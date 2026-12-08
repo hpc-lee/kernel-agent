@@ -1,8 +1,10 @@
 import unittest
 
+from src.agents import saturation as saturation_module
 from src.agents.saturation import (
     CEILING_PCT,
     DRAM_CEILING_PCT,
+    _number,
     check_saturation,
 )
 
@@ -31,9 +33,9 @@ def ncu_summary(
         ("Waves per SM", waves, ""),
         ("Tensor core utilization", tensor, "%"),
         ("FMA (FP32) pipe utilization", fma, "%"),
-        ("Global load coalescing (sectors/request)", coalescing, ""),
+        ("Global load coalescing (sectors/request)", coalescing, "sector"),
         ("Shared memory bank conflicts", bank, ""),
-        ("Local memory load sectors (register spills)", spill, ""),
+        ("Local memory load sectors (register spills)", spill, "sector"),
     ):
         if value is not None:
             lines.append(f"  {label}: {value} {unit}".rstrip())
@@ -111,11 +113,13 @@ class SaturationTests(unittest.TestCase):
         for token in (
             "low_occupancy",
             "tail_effect",
-            "uncoalesced_global_loads",
             "shared_memory_bank_conflicts",
             "register_spills",
         ):
             self.assertIn(token, joined)
+        # Coalescing is intentionally not judged here (optimum depends on
+        # access width; NCU ADVICE reports it directly).
+        self.assertNotIn("uncoalesced", joined)
 
     def test_unparseable_metrics_do_not_raise_and_are_not_settled(self):
         for summary in (
@@ -334,6 +338,92 @@ class SaturationTests(unittest.TestCase):
         )
         self.assertTrue(verdict.saturated)
         self.assertEqual(verdict.ceiling_name, "compute")
+
+    def test_number_accepts_unit_suffixes(self):
+        self.assertEqual(_number("4 sector"), 4.0)
+        self.assertEqual(_number("0 sector"), 0.0)
+        self.assertEqual(_number("5,139,098 cycle"), 5139098.0)
+        self.assertEqual(_number("45.2 %"), 45.2)
+        self.assertEqual(_number("N/A"), None)
+        self.assertEqual(_number(""), None)
+
+    def test_coalescing_is_not_judged_and_constants_are_gone(self):
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=90.0,
+                fma=10.0,
+                compute=50.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=16.0,  # perfect float4 according to the replay
+                bank=0,
+                spill=0,
+            ),
+            "fp16",
+            "gemm",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertNotIn("uncoalesced", " ".join(verdict.blockers))
+        self.assertFalse(
+            hasattr(saturation_module, "IDEAL_SECTORS_PER_REQUEST")
+        )
+        self.assertFalse(hasattr(saturation_module, "COALESCING_TOLERANCE"))
+        self.assertFalse(hasattr(saturation_module, "_get_prefix"))
+
+    def test_fp16_idle_tensor_pipe_is_a_blocker(self):
+        # tensor == 0 is checked for fp16 too; the legal tensor path is unused.
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=0.0,
+                compute=90.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp16",
+            "gemm",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertTrue(
+            any(
+                blocker.startswith("tensor_pipe_idle")
+                for blocker in verdict.blockers
+            ),
+            verdict.blockers,
+        )
+
+    def test_fp32_idle_lane_does_not_veto_when_dram_binds(self):
+        # DRAM binds; the idle TF32 lane is explained, not treated as a veto.
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=0.0,
+                compute=20.0,
+                memory=92.0,
+                dram=80.0,
+                occupancy=75.0,
+                waves=2.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "gemm",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertFalse(
+            any(
+                blocker.startswith("tf32_lane_available")
+                for blocker in verdict.blockers
+            )
+        )
+        self.assertIn("DRAM bandwidth is the binding resource", verdict.render())
 
     def test_non_tensor_operator_uses_the_memory_or_compute_ceiling(self):
         verdict = check_saturation(

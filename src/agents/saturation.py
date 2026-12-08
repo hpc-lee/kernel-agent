@@ -22,12 +22,16 @@ Thresholds (documented once, here):
 - ``LOW_OCCUPANCY_PCT = 25.0``: below one quarter of the warp slots, latency
   hiding is usually improvable (smaller tiles, fewer registers, more blocks),
   so it is a removable blocker rather than a ceiling.
-- ``LANE_IDLE_PCT = 10.0``: tensor-core utilization below 10 % counts as an
-  idle tensor pipe.
-- Coalescing ideal is 4 sectors per request for 32-bit accesses; a 5 %
-  tolerance avoids flagging exact-ideal values with print rounding.
+- An idle tensor pipe is ``tensor == 0.0`` exactly.  It is checked for fp32
+  (an available TF32 lane change) and for fp16/bf16 (the legal tensor path).
+  When DRAM binds, an idle tensor pipe does not veto saturation; the verdict
+  instead explains that bandwidth is the limiter.
 - ``waves_per_SM < 1`` means the grid cannot fill one wave, a tail/underfill
   blocker.
+
+Coalescing is not judged here: the sectors-per-request optimum depends on the
+access width (float/float2/float4), and NCU ADVICE reports uncoalesced accesses
+directly.  This module no longer infers it from the sectors/request ratio.
 
 A missing blocker signal is treated conservatively: the profile cannot prove
 there are no removable blockers, so the verdict is "not saturated" with an
@@ -44,9 +48,6 @@ __all__ = ["SaturationVerdict", "check_saturation"]
 CEILING_PCT = 85.0
 DRAM_CEILING_PCT = 78.0
 LOW_OCCUPANCY_PCT = 25.0
-LANE_IDLE_PCT = 10.0
-IDEAL_SECTORS_PER_REQUEST = 4.0
-COALESCING_TOLERANCE = 1.05
 
 _TENSOR_DTYPES = ("fp16", "bf16")
 _TENSOR_OPERATORS = ("gemm", "conv")
@@ -124,8 +125,14 @@ def _number(value: str) -> float | None:
     text = (value or "").strip().replace(",", "")
     if text.endswith("%"):
         text = text[:-1].strip()
+    # Metric values carry a unit suffix ("4 sector", "5139098 cycle").
+    # Take the leading number only; a bare float() would reject the row and
+    # the missing metric would then be reported as a blocker.
+    match = re.match(r"-?[\d.]+(?:[eE][-+]?\d+)?", text)
+    if not match:
+        return None
     try:
-        return float(text)
+        return float(match.group(0))
     except ValueError:
         return None
 
@@ -148,14 +155,6 @@ def _get(metrics: dict, *labels: str) -> float | None:
         key = _metric_key(label)
         if key in metrics:
             return metrics[key]
-    return None
-
-
-def _get_prefix(metrics: dict, prefix: str) -> float | None:
-    key_prefix = _metric_key(prefix)
-    for key, value in metrics.items():
-        if key.startswith(key_prefix):
-            return value
     return None
 
 
@@ -207,7 +206,6 @@ def check_saturation(
     dram = _get(metrics, "DRAM throughput")
     occupancy = _get(metrics, "Achieved Occupancy")
     waves = _get(metrics, "Waves per SM")
-    coalescing = _get_prefix(metrics, "Global load coalescing")
     bank = _get(metrics, "Shared memory bank conflicts")
     spills = _spill_values(metrics)
     top_stall = ""
@@ -295,40 +293,6 @@ def check_saturation(
         candidates.append((dram, "DRAM bandwidth"))
     legal_pct = max(value for value, _ in candidates) if candidates else None
 
-    if tensor_op and tensor is not None:
-        if dtype in _TENSOR_DTYPES:
-            lane_text = (
-                f"tensor core pipe is the legal pipeline for {dtype} "
-                f"{operator_type} (utilization {_fmt(tensor)}%)"
-            )
-        else:
-            # fp32: the FMA pipe is the baseline, but an idle tensor pipe is
-            # a lane change (TF32 tensor cores), not a hardware ceiling.
-            # This blocker survives even when bandwidth turns out to be the
-            # binding resource: moving math to TF32 is still available work.
-            if tensor < LANE_IDLE_PCT:
-                blockers.append(
-                    "tf32_lane_available: tensor pipe at "
-                    f"{_fmt(tensor)}% (< {LANE_IDLE_PCT:g}%); an fp32 "
-                    f"{operator_type} can move math to TF32 tensor cores - "
-                    "this is a lane change, not a hardware ceiling"
-                )
-                lane_text = (
-                    f"tensor pipe idle at {_fmt(tensor)}%; on an fp32 "
-                    f"{operator_type} this is a lane change (TF32 tensor "
-                    "cores), not a ceiling"
-                )
-            else:
-                lane_text = (
-                    f"tensor pipe active at {_fmt(tensor)}% on an fp32 "
-                    f"{operator_type}; the tensor-core lane is already in use"
-                )
-    elif not tensor_op:
-        lane_text = (
-            f"operator {operator_type or 'unknown'} is not tensor-core math; "
-            "the lane check does not apply"
-        )
-
     if legal_pct is None:
         missing.append("Compute (SM) throughput / Memory throughput (SOL)")
 
@@ -374,10 +338,51 @@ def check_saturation(
         else:
             legal_pipeline = "unknown"
 
-    if tensor_op and dtype in _TENSOR_DTYPES and dram_bound and lane_text:
-        lane_text += (
-            f"; DRAM bandwidth is the binding resource ({_fmt(dram)}%), "
-            "not the tensor pipe"
+    # Lane check: an idle tensor pipe (exactly 0.0%) is a blocker for fp32
+    # (an available TF32 lane change) and for fp16/bf16 (the legal tensor path
+    # is unused).  When DRAM binds, the idle lane does not veto saturation;
+    # the verdict explains that bandwidth is the limiter instead.
+    if tensor_op and tensor is not None:
+        if dtype in _TENSOR_DTYPES:
+            lane_text = (
+                f"tensor core pipe is the legal pipeline for {dtype} "
+                f"{operator_type} (utilization {_fmt(tensor)}%)"
+            )
+            if tensor == 0.0 and not dram_bound:
+                blockers.append(
+                    "tensor_pipe_idle: tensor pipe at 0.0%; the "
+                    f"{dtype} {operator_type} is not using the tensor-core "
+                    "path"
+                )
+        else:
+            # fp32: the FMA pipe is the baseline; a completely idle tensor
+            # pipe is an available TF32 lane change.
+            if tensor == 0.0:
+                lane_text = (
+                    f"tensor pipe idle at {_fmt(tensor)}%; on an fp32 "
+                    f"{operator_type} this is a lane change (TF32 tensor "
+                    "cores), not a ceiling"
+                )
+                if not dram_bound:
+                    blockers.append(
+                        "tf32_lane_available: tensor pipe at 0.0%; an fp32 "
+                        f"{operator_type} can move math to TF32 tensor cores "
+                        "- this is a lane change, not a hardware ceiling"
+                    )
+            else:
+                lane_text = (
+                    f"tensor pipe active at {_fmt(tensor)}% on an fp32 "
+                    f"{operator_type}; the tensor-core lane is already in use"
+                )
+        if dram_bound and lane_text:
+            lane_text += (
+                f"; DRAM bandwidth is the binding resource ({_fmt(dram)}%), "
+                "not the tensor pipe"
+            )
+    elif not tensor_op:
+        lane_text = (
+            f"operator {operator_type or 'unknown'} is not tensor-core math; "
+            "the lane check does not apply"
         )
 
     # Removable blockers.  Each blocker signal is also required: without it,
@@ -395,15 +400,6 @@ def check_saturation(
         blockers.append(
             f"tail_effect: {waves:g} waves/SM < 1.0 (the grid cannot fill "
             "one wave)"
-        )
-    if coalescing is None:
-        missing.append("Global load coalescing (sectors/request)")
-    elif coalescing > (
-        IDEAL_SECTORS_PER_REQUEST * COALESCING_TOLERANCE
-    ):
-        blockers.append(
-            f"uncoalesced_global_loads: {coalescing:g} sectors/request > "
-            f"{IDEAL_SECTORS_PER_REQUEST * COALESCING_TOLERANCE:g} ideal"
         )
     if bank is None:
         missing.append("Shared memory bank conflicts")

@@ -432,6 +432,38 @@ class KernelAgent:
         ]
         return "\n".join(f"- {note}" for note in notes)
 
+    def _unexplored_routes(self) -> str:
+        """Never-implemented menu entries under the current bottleneck."""
+        bottleneck = self.last_bottleneck
+        if not bottleneck:
+            return ""
+        history = self._technique_history()
+        names: list[str] = []
+        for technique in self.knowledge.techniques_for(
+            bottleneck, self.gpu_sm
+        ):
+            names.append(technique.name)
+        for combination in self.knowledge.combinations_for(
+            bottleneck, self.gpu_sm
+        ):
+            names.append(combination.name)
+        names = list(dict.fromkeys(names))
+        if not names:
+            return ""
+        fresh = [
+            name
+            for name in names
+            if history.get(name, (0, 0, 0))[0] == 0
+            and name not in self.tried_on_version
+        ]
+        if not fresh:
+            return ""
+        return (
+            "never implemented under this bottleneck: "
+            + ", ".join(fresh)
+            + f" ({len(fresh)} of {len(names)})"
+        )
+
     def _diagnosis_history(self) -> str:
         """What this kernel already diagnosed, and what it produced."""
         lines = []
@@ -524,6 +556,7 @@ class KernelAgent:
                 ),
                 verification_warning=self._verification_warning(),
                 deadline=deadline,
+                unexplored_routes=self._unexplored_routes(),
                 operator_type=operator_type,
                 logger=self.agent_logger,
             )
@@ -835,11 +868,6 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                 )
-                # A produced candidate consumes this version's single slot for
-                # the technique, but the attempt history counts only correct
-                # kernels: a compile or numerics failure leaves the entry
-                # fresh so the menu's implement-failure rule can demote it.
-                self.tried_on_version.add(choice.name)
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
                     evaluator=self.evaluator,
@@ -858,11 +886,6 @@ class KernelAgent:
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
                     deadline=llm_clock(),
-                )
-                # A correct kernel is the only thing that counts as a try for
-                # tier ordering and the implement-failure rule.
-                self.technique_attempts[choice.name] = (
-                    self.technique_attempts.get(choice.name, 0) + 1
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -928,6 +951,14 @@ class KernelAgent:
                 continue
 
             candidate_binary = Path(validation.binary_path)
+            # A validated candidate consumes this version's slot for the
+            # technique and counts as an implemented try.  Both records are
+            # written only after validation, so a compile or numerics failure
+            # leaves the entry selectable on this code version.
+            self.tried_on_version.add(choice.name)
+            self.technique_attempts[choice.name] = (
+                self.technique_attempts.get(choice.name, 0) + 1
+            )
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
@@ -1090,8 +1121,8 @@ class KernelAgent:
             )
             ask = committed or drought >= threshold
             # The step floor exists to avoid asking before there is evidence.
-            # A profile that has already settled the ceiling question is that
-            # evidence, so it waives the floor for this step.
+            # A settled profile is that evidence, so it uses the lower
+            # settled floor instead of the normal minimum.
             settled = False
             if ask:
                 settled = selection.saturation_settled(
@@ -1099,9 +1130,12 @@ class KernelAgent:
                     self.test_code,
                     diagnosis.operator_type or "",
                 )
-            if (
-                self.step_count >= config.EARLY_STOP_MIN_STEPS or settled
-            ) and ask:
+            floor = (
+                config.EARLY_STOP_SETTLED_MIN_STEPS
+                if settled
+                else config.EARLY_STOP_MIN_STEPS
+            )
+            if self.step_count >= floor and ask:
                 if not committed:
                     # The code and its profile are unchanged, so asking again
                     # next step would repeat the same question. Re-ask only

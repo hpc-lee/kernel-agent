@@ -153,21 +153,23 @@ def operator_type_hint(driver_code: str) -> str:
 
 
 def _driver_dtype(driver_code: str) -> str:
-    """Precision bucket from the driver's dtype tokens.
+    """Precision bucket from the declared dtype.
 
-    The saturation rule needs it because only the dtype's legal pipe can be
-    the ceiling: tensor cores on an fp32 task are a lane change, not a limit.
+    The harness template mentions every dtype it can validate (``kb_poison``
+    branches on kFloat16 / kFloat32 / kFloat64), so scanning for the first
+    token that appears always finds kFloat16. The tensor's actual type is the
+    one in the TensorOptions chain.
     """
-    for token, label in (
-        ("kFloat16", "fp16"),
-        ("kHalf", "fp16"),
-        ("kBFloat16", "bf16"),
-        ("kFloat64", "fp32"),
-        ("kFloat", "fp32"),
-    ):
-        if token in (driver_code or ""):
-            return label
-    return "fp32"
+    match = re.search(
+        r"TensorOptions\(\)\s*\.dtype\(torch::(\w+)\)", driver_code or ""
+    )
+    if not match:
+        return "fp32"
+    return {
+        "kFloat16": "fp16",
+        "kHalf": "fp16",
+        "kBFloat16": "bf16",
+    }.get(match.group(1), "fp32")
 
 
 def saturation_settled(
