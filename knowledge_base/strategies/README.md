@@ -21,7 +21,10 @@ Total: 99 strategy documents, matching the 99 techniques in the 24-bottleneck se
 # <technique>
 
 ## Overview
-- Target architecture: <arch or "all">
+- Target architecture: all
+  <!-- or an explicit SM whitelist, e.g. "sm_90a" or "sm_100a, sm_103a, sm_110a";
+       allowed values: all | sm_80, sm_86, sm_89, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a.
+       No "+" floors, no parentheses, no prose: the line is both the documentation and the filter. -->
 - Bottleneck type: <memory bandwidth / latency / occupancy / ...>
 
 ## Principle
