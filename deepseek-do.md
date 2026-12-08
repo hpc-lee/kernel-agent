@@ -1678,3 +1678,32 @@ playbook 与外层模板）。
 顺序等于知识库顺序；`test_prompt_lists_usage_stats_and_allows_reselection` 断言统计与
 “tried on this code version” 标记出现且无 “Do NOT select it again”；
 `test_run_never_stops_before_num_iterations` 断言全部条目已提交时仍跑满 `num_iterations`。
+
+## 断点续跑（resume）
+
+`folder/state.json` 是单个算子的最新有效检查点，由 `src/agents/resume.py` 的
+`RunState` / `save_state` / `load_state` 管理。写入用 `state.json.tmp` + `os.replace()`
+原子替换；写失败只 warning，不中断优化。
+
+| 字段组 | 字段 |
+| --- | --- |
+| 身份校验 | `schema`（固定 1）、`operator_dir`、`gpu_sm`、`driver_sha`、`ncu_driver_sha`、`seed_sha`、`num_iterations`、`commit_gate` |
+| 进度 | `next_step`（1-based，恢复后从这里开始）、`version_count`、`current_code_sha`、`current_e2e`、`initial_e2e` |
+| 学习状态 | `technique_attempts` / `technique_commits` / `technique_fails`、`bottleneck_attempts` / `bottleneck_commits`、`tried_on_version`、`lessons`、`last_technique` / `last_bottleneck`、`direction_failures`、`vacuous` |
+
+写入时机：`initialize()` 成功后（`next_step=1`）；每个 `run()` 步骤体末尾（提交/不提交/
+`continue` 各路径），写 `next_step=step_count+1`。中断在第 N 步中间时，检查点仍是
+“第 N 步开始前”的状态，恢复后重做第 N 步。
+
+`scripts/run_optimization.py --resume`：保留实验目录，逐个算子读取 `state.json`；
+`initialize(resume=True)` 跳过种子编译/测量/修复，直接恢复 e2e、`version_count`、
+学习状态，并从 `V{version_count-1}/init.cu` 重新编译当前最优二进制（只编译，
+不重新测量——这是恢复后唯一重复的 GPU 开销）。`run()` 从 `next_step` 开始，
+`step_count = next_step - 1`。日志首行为
+`resumed at step N from state saved after step N-1 (Vk, e2e=...)`。
+
+拒绝续跑（抛 `ResumeError`，不猜、不回退到更早版本）：`schema` 不符；`operator_dir` /
+`gpu_sm` / `driver_sha` / `ncu_driver_sha` / `seed_sha` / `num_iterations` /
+`commit_gate` 任一与当前运行不符；`V{version_count-1}/` 缺失或 `init.cu` 的 sha 与
+`current_code_sha` 不符。没有 `--resume` 但目录里存在 `state.json` 时只打印一行提示；
+带 `--resume` 但状态文件不存在时打印“没有可续跑的状态”并按全新任务处理。

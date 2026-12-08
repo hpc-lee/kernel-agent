@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..config import config
 from . import artifacts, selection
-from .adapters import load_gpu_info
+from .adapters import compile_cu, load_gpu_info
 from .errors import NetworkError
 from .execution import (
     KernelEvaluator,
@@ -21,6 +21,13 @@ from .execution import (
 from .knowledge import KnowledgeBase
 from .llm import ChatModel, OpenAIChatModel
 from .profiling import KernelProfiler
+from .resume import (
+    ResumeError,
+    RunState,
+    load_state,
+    save_state,
+    verify_identity,
+)
 
 __all__ = ["KernelAgent", "COMMIT_SPEEDUP_THRESHOLD"]
 
@@ -87,6 +94,9 @@ class KernelAgent:
         self.gpu_form_factor = gpu_form_factor
 
         self.test_code_path = Path(test_code_path)
+        # The operator directory name is part of the resume identity; keep it
+        # before _freeze_harness() points test_code_path at harness/.
+        self.operator_dir = self.test_code_path.parent.name
         candidate = self.test_code_path.parent / "ncu_driver.cpp"
         self.ncu_driver_path = candidate if candidate.exists() else None
         self._freeze_harness()
@@ -110,6 +120,7 @@ class KernelAgent:
 
         self.num_iterations = config.NUM_ITERATIONS
         self.initial_e2e = None
+        self.current_e2e = None
         self.version_count = 0
         self.step_count = 0
         self.last_technique = None
@@ -262,8 +273,129 @@ class KernelAgent:
         )
 
     # ------------------------------------------------------------------
-    async def initialize(self):
+    def _current_code_path(self) -> Path:
+        if self.version_count <= 0:
+            return self.init_code_path
+        return self.folder / f"V{self.version_count - 1}" / "init.cu"
+
+    def _snapshot(self, next_step: int) -> RunState:
+        current_e2e = (
+            self.current_e2e
+            if self.current_e2e is not None
+            else self.initial_e2e
+        )
+        return RunState(
+            schema=1,
+            operator_dir=self.operator_dir,
+            gpu_sm=self.gpu_sm,
+            driver_sha=self.driver_sha,
+            ncu_driver_sha=self.ncu_driver_sha,
+            seed_sha=_sha256_file(self.init_code_path),
+            num_iterations=self.num_iterations,
+            commit_gate=float(self.commit_gate),
+            next_step=next_step,
+            version_count=self.version_count,
+            current_code_sha=_sha256_file(self._current_code_path()),
+            current_e2e=float(current_e2e),
+            initial_e2e=float(self.initial_e2e),
+            technique_attempts=dict(self.technique_attempts),
+            technique_commits=dict(self.technique_commits),
+            technique_fails=dict(self.technique_fails),
+            bottleneck_attempts=dict(self.bottleneck_attempts),
+            bottleneck_commits=dict(self.bottleneck_commits),
+            tried_on_version=tuple(sorted(self.tried_on_version)),
+            lessons=tuple(self.lessons),
+            last_technique=self.last_technique or "",
+            last_bottleneck=self.last_bottleneck or "",
+            direction_failures=self.direction_failures,
+            vacuous=bool(self.vacuous),
+        )
+
+    def _save_state(self, next_step: int) -> None:
+        """Write the checkpoint; a disk problem must not kill the run."""
+        if self.initial_e2e is None:
+            return
+        try:
+            save_state(self.folder, self._snapshot(next_step))
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Could not write resume state: {exc}"
+            )
+
+    async def _restore(self) -> None:
+        state = load_state(self.folder)
+        verify_identity(
+            state,
+            operator_dir=self.operator_dir,
+            gpu_sm=self.gpu_sm,
+            driver_sha=self.driver_sha,
+            ncu_driver_sha=self.ncu_driver_sha,
+            seed_sha=_sha256_file(self.init_code_path),
+            num_iterations=self.num_iterations,
+            commit_gate=self.commit_gate,
+        )
+        if state.next_step < 1:
+            raise ResumeError(
+                f"invalid resume step {state.next_step} in state.json"
+            )
+        if state.version_count <= 0:
+            code_path = self.init_code_path
+        else:
+            code_path = (
+                self.folder / f"V{state.version_count - 1}" / "init.cu"
+            )
+        if not code_path.exists():
+            raise ResumeError(
+                f"committed version {state.version_count - 1} is missing: "
+                f"{code_path}"
+            )
+        if _sha256_file(code_path) != state.current_code_sha:
+            raise ResumeError(
+                f"committed version {state.version_count - 1} changed on "
+                "disk (sha mismatch)"
+            )
+
+        self.init_code = code_path.read_text(encoding="utf-8")
+        self.initial_e2e = state.initial_e2e
+        self.current_e2e = state.current_e2e
+        self.version_count = state.version_count
+        self.step_count = state.next_step - 1
+        self.technique_attempts = dict(state.technique_attempts)
+        self.technique_commits = dict(state.technique_commits)
+        self.technique_fails = dict(state.technique_fails)
+        self.bottleneck_attempts = dict(state.bottleneck_attempts)
+        self.bottleneck_commits = dict(state.bottleneck_commits)
+        self.tried_on_version = set(state.tried_on_version)
+        self.lessons = list(state.lessons)
+        self.last_technique = state.last_technique or None
+        self.last_bottleneck = state.last_bottleneck or None
+        self.direction_failures = state.direction_failures
+        self.vacuous = state.vacuous
+
+        # A fresh process has no binary; compile the committed source. This is
+        # a build, not a seed measurement: the saved e2e values are reused.
+        binary = await compile_cu(
+            self.test_code_path,
+            code_path,
+            self.gpu_sm,
+            timeout=600,
+            job_name=f"resume V{state.version_count - 1}",
+        )
+        self.current_binary = Path(binary)
+        self._resumed = True
+        self.agent_logger.info(
+            f"resumed at step {state.next_step} from state saved after step "
+            f"{state.next_step - 1} (V{state.version_count - 1}, "
+            f"e2e={state.current_e2e:.6f} ms)"
+        )
+
+    # ------------------------------------------------------------------
+    async def initialize(self, resume: bool = False):
         """Validate the seed, repair if needed, write it back, commit V0."""
+        if resume:
+            await self._restore()
+            self._save_state(self.step_count + 1)
+            return
         original = self.init_code
         # The seed may need several repair rounds. Allow twice the per-step
         # LLM budget; without this, initialize() had no LLM bound at all.
@@ -340,9 +472,11 @@ class KernelAgent:
             success=True,
             message="initialization succeeded (seed)",
         )
+        self.current_e2e = validation.e2e_ms
         self.agent_logger.info(
             f"Initial e2e: {validation.e2e_ms:.6f} ms"
         )
+        self._save_state(1)
 
     async def _probe_vacuous_verification(self) -> None:
         """Flag operators whose driver accepts a kernel that writes nothing."""
@@ -443,11 +577,15 @@ class KernelAgent:
         if self.initial_e2e is None:
             raise RuntimeError("initialize() must be called before run()")
         current_code = self.init_code
-        current_e2e = self.initial_e2e
+        current_e2e = (
+            self.current_e2e
+            if self.current_e2e is not None
+            else self.initial_e2e
+        )
         # A measured profile is valid until the code (or the route) changes.
         measurement_cache: dict[str, selection.Measurement] = {}
 
-        for iteration in range(self.num_iterations):
+        for iteration in range(self.step_count, self.num_iterations):
             self.step_count = iteration + 1
             self._refresh_commit_gate()
             self._warn_if_harness_changed()
@@ -582,6 +720,7 @@ class KernelAgent:
                         success=False,
                         message=f"step {self.step_count}: {stop_text}",
                     )
+                    self._save_state(self.step_count + 1)
                     continue
                 if isinstance(exc, NetworkError):
                     # A service outage is not a direction failure: reset the
@@ -612,6 +751,7 @@ class KernelAgent:
                         success=False,
                         message=f"step {self.step_count}: {error_type}",
                     )
+                    self._save_state(self.step_count + 1)
                     continue
                 self.direction_failures += 1
                 artifacts.log_error(
@@ -641,6 +781,7 @@ class KernelAgent:
                         "direction selection failed "
                         f"{self.direction_failures} times in a row: {report}"
                     ) from exc
+                self._save_state(self.step_count + 1)
                 continue
 
             self.direction_failures = 0
@@ -682,6 +823,7 @@ class KernelAgent:
                         f"under {diagnosis.bottleneck}{fallback_note}"
                     ),
                 )
+                self._save_state(self.step_count + 1)
                 continue
 
             self.last_technique = choice.name
@@ -792,6 +934,7 @@ class KernelAgent:
                     ),
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
+                self._save_state(self.step_count + 1)
                 continue
 
             candidate_binary = Path(validation.binary_path)
@@ -870,6 +1013,7 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
+                self.current_e2e = candidate_e2e
                 # The committed binary becomes the incumbent for the next
                 # confirmation; the previous one is no longer needed.
                 previous_binary = getattr(self, "current_binary", None)
@@ -948,6 +1092,7 @@ class KernelAgent:
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
+            self._save_state(self.step_count + 1)
 
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
         self.agent_logger.info(

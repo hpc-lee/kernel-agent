@@ -72,7 +72,9 @@ def build_entries_from_operator_paths(operator_paths):
     return entries
 
 
-async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
+async def process_problem(
+    entry, folder, semaphore, init_semaphore, knowledge, resume=False
+):
     """Run one operator; return True only when initialize and run complete."""
     problem_id = entry["id"]
     job_logger = logger.bind(problem_id=problem_id)
@@ -81,9 +83,14 @@ async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
 
     async with semaphore:
         try:
+            use_resume = bool(resume and (folder / "state.json").exists())
             # Only INIT_CONCURRENCY operators may clear/build/initialize at once.
             async with init_semaphore:
-                if folder.exists():
+                if use_resume:
+                    job_logger.info(
+                        f"Resuming from {folder / 'state.json'}"
+                    )
+                elif folder.exists():
                     # Fresh start: drop all previous artifacts of this operator.
                     shutil.rmtree(folder)
                     job_logger.info(f"Cleared previous artifacts: {folder}")
@@ -115,9 +122,9 @@ async def process_problem(entry, folder, semaphore, init_semaphore, knowledge):
                     mode="w",
                 )
 
-                # Start fresh: compile + validate the seed, repair if needed,
-                # commit V0.
-                await agent.initialize()
+                # Fresh: compile + validate the seed, repair if needed,
+                # commit V0. Resume: restore state.json without re-measuring.
+                await agent.initialize(resume=use_resume)
 
             phase = "optimization"
             job_logger.info(
@@ -156,6 +163,12 @@ async def async_main():
         help="Replace an existing experiment directory (default: refuse)",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue each operator from folder/state.json instead of "
+        "starting over (implies the experiment directory is kept)",
+    )
+    parser.add_argument(
         "operator_paths",
         nargs="+",
         help="Operator directories to optimize; each must contain init.cu, "
@@ -172,15 +185,24 @@ async def async_main():
     model_name = config.OUTPUT_MODEL_NAME
     OUT_DIR = ROOT_DIR / "output" / model_name / args.experiment_name
 
-    if experiment_conflict(OUT_DIR, args.overwrite):
+    if not args.resume and experiment_conflict(OUT_DIR, args.overwrite):
         print(
             f"Error: experiment directory already exists: {OUT_DIR}\n"
             "Refusing to delete its versions, logs and error samples. "
-            "Re-run with --overwrite to replace it, or choose a new "
-            "--experiment-name.",
+            "Re-run with --overwrite to replace it, --resume to continue "
+            "it, or choose a new --experiment-name.",
             file=sys.stderr,
         )
         return 1
+
+    if not args.resume:
+        for entry in entries:
+            state_path = OUT_DIR / entry["id"] / "state.json"
+            if state_path.exists():
+                logger.warning(
+                    f"Resume state found at {state_path}, but --resume was "
+                    "not given; this operator will start from scratch."
+                )
 
     # configure loggers
     log_file = OUT_DIR / "run.log"
@@ -239,7 +261,14 @@ async def async_main():
 
         # Create a task for this problem
         task = asyncio.create_task(
-            process_problem(entry, folder, semaphore, init_semaphore, knowledge)
+            process_problem(
+                entry,
+                folder,
+                semaphore,
+                init_semaphore,
+                knowledge,
+                resume=args.resume,
+            )
         )
         logger.debug(f"Created task for {problem_id}")
         tasks.append(task)
