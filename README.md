@@ -164,9 +164,6 @@ loader fails loudly on malformed documents. See
 `docs/arch-verification.md` for the official architecture requirements and
 `docs/knowledge-base-arch-matrix.md` for per-GPU availability.
 
-See also `docs/open_issues.md` for the verification/timing investigations
-(empty-kernel probes, scaled inputs, the 1.05x commit gate).
-
 ## License
 
 See `LICENSE`.
