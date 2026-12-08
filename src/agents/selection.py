@@ -31,7 +31,6 @@ from .llm import (
     ChatModel,
     NoResponseError,
     ParseError,
-    parse_block,
     parse_code_fence,
     parse_field,
     parse_operator_type,
@@ -40,7 +39,6 @@ from .prompts import (
     commit_rule_text,
     extract_host_launch_function,
     build_bottleneck_prompt,
-    build_early_stop_prompt,
     build_generation_prompt,
     build_launcher_prompt,
     build_reformat_prompt,
@@ -59,7 +57,6 @@ __all__ = [
     "TOP_K_COVERAGE_THRESHOLD",
     "Measurement",
     "Diagnosis",
-    "EarlyStopDecision",
     "TechniqueChoice",
     "Validation",
     "match_name",
@@ -69,7 +66,6 @@ __all__ = [
     "choose_technique",
     "generate",
     "repair_until_valid",
-    "should_stop_early",
     "commit_rule_text",
     "bare_launcher",
     "menu_entries",
@@ -79,7 +75,6 @@ __all__ = [
     "TIER_COMMITTED",
     "TECHNIQUE_IMPLEMENT_FAILURE_LIMIT",
     "operator_type_hint",
-    "saturation_settled",
     "repair_stop_text",
     "stopped_on_llm_fault",
 ]
@@ -172,24 +167,6 @@ def _driver_dtype(driver_code: str) -> str:
     }.get(match.group(1), "fp32")
 
 
-def saturation_settled(
-    ncu_summary: str, driver_code: str, operator_type: str = ""
-) -> bool:
-    """True when the profile alone settles the ceiling question.
-
-    A kernel already at a hard ceiling with no removable blocker needs no
-    further exploration to establish it; one whose utilization measures waste
-    does. The step floor is waived only in the first case.
-    """
-    try:
-        verdict = check_saturation(
-            ncu_summary, _driver_dtype(driver_code), operator_type
-        )
-    except Exception:
-        return False
-    return verdict.saturated and not verdict.blockers
-
-
 def _with_verification_warning(evidence: str, warning: str) -> str:
     if not warning:
         return evidence or ""
@@ -223,27 +200,6 @@ def _log_unparsed(
         raw_error=(text or "")[:500],
         report="the reply did not contain a usable selection field",
     )
-
-
-@dataclass
-class EarlyStopDecision:
-    """The early-stop verdict plus the evidence behind it.
-
-    ``stop`` is the action the caller may take; ``model_stop`` is what the
-    model said. They differ when a low-confidence STOP is overridden or when
-    the agent defers a medium-confidence stop for a grace period.
-    """
-
-    stop: bool
-    confidence: str = "unknown"
-    resource: str = "unknown"
-    reason: str = ""
-    model_stop: bool = False
-    skipped: str = ""
-    deferred: bool = False
-
-    def __bool__(self) -> bool:
-        return self.stop
 
 
 @dataclass
@@ -1151,118 +1107,6 @@ async def generate(
         return parse_code_fence(text)
     except ParseError as exc:
         raise FeedbackError(str(exc)) from exc
-
-
-async def should_stop_early(
-    *,
-    chat: ChatModel,
-    measurement: Measurement,
-    code: str,
-    driver_code: str,
-    gpu_info: str,
-    initial_e2e: float,
-    current_e2e: float,
-    version_count: int,
-    step: int,
-    logger,
-    steps_since_commit: int = 0,
-    commit_gate: float | None = None,
-    recent_results: str = "",
-    verification_warning: str = "",
-    deadline: float | None = None,
-    unexplored_routes: str = "",
-    operator_type: str = "",
-) -> EarlyStopDecision:
-    """Ask the model whether the current kernel is at its practical ceiling."""
-    if measurement.route != Route.KERNEL:
-        logger.info("Early-stop check skipped: non-kernel route.")
-        return EarlyStopDecision(
-            stop=False,
-            confidence="skipped",
-            skipped="non-kernel route",
-        )
-    if not (measurement.ncu_summary or "").strip():
-        logger.warning("Early-stop check skipped: empty NCU profile.")
-        return EarlyStopDecision(
-            stop=False,
-            confidence="skipped",
-            skipped="empty NCU profile",
-        )
-
-    verdict = check_saturation(
-        measurement.ncu_summary or "",
-        _driver_dtype(driver_code),
-        operator_type,
-    )
-    prompt = build_early_stop_prompt(
-        code=code,
-        driver_code=driver_code,
-        gpu_info=gpu_info,
-        evidence=_with_verification_warning(
-            measurement.evidence, verification_warning
-        ),
-        ncu_summary=measurement.ncu_summary,
-        initial_e2e=initial_e2e,
-        current_e2e=current_e2e,
-        version_count=version_count,
-        step=step,
-        ncu_kernels=measurement.ncu_kernels,
-        steps_since_commit=steps_since_commit,
-        commit_gate=commit_gate,
-        recent_results=recent_results,
-        unexplored_routes=unexplored_routes,
-        saturation=verdict.render(),
-    )
-    try:
-        text = await chat.complete(
-            prompt.text, step=step, purpose="early_stop", deadline=deadline
-        )
-    except Exception as exc:
-        logger.warning(
-            f"Early-stop request failed: {exc}; continuing optimization."
-        )
-        return EarlyStopDecision(
-            stop=False,
-            confidence="error",
-            skipped=f"request failed: {exc}",
-        )
-
-    stop_value = (parse_field(text, "STOP") or "").strip().lower()
-    stop = stop_value in ("true", "yes", "1")
-    confidence = (parse_field(text, "CONFIDENCE") or "unknown").strip().lower()
-    resource = parse_field(text, "LIMITING_RESOURCE") or "unknown"
-    reason = parse_block(text, "REASON") or ""
-
-    if stop and confidence == "low":
-        logger.warning(
-            "Early-stop model returned STOP=true with low confidence; "
-            "continuing optimization."
-        )
-        return EarlyStopDecision(
-            stop=False,
-            confidence=confidence,
-            resource=resource,
-            reason=reason,
-            model_stop=True,
-            skipped="low confidence",
-        )
-    if stop:
-        logger.info(
-            f"Early stop at step {step} "
-            f"(confidence={confidence}, resource={resource}): {reason}"
-        )
-    else:
-        logger.info(
-            f"Early stop declined at step {step} "
-            f"(confidence={confidence}, resource={resource}): {reason}"
-        )
-    return EarlyStopDecision(
-        stop=stop,
-        confidence=confidence,
-        resource=resource,
-        reason=reason,
-        model_stop=stop,
-    )
 
 
 async def repair_until_valid(

@@ -120,20 +120,12 @@ class KernelAgent:
         self.bottleneck_attempts: dict[str, int] = {}
         self.bottleneck_commits: dict[str, int] = {}
         self.last_bottleneck = None
-        self.last_commit_step = 0
         self.direction_failures = 0
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
         self.diagnosed_on_version: dict[str, int] = {}
         self.lessons: list[str] = []
-        # Drought length at which the early-stop question is next asked;
-        # None means "the configured EARLY_STOP_DROUGHT" (no ask declined yet
-        # on this version).
-        self.next_drought_ask = None
-        # One medium-confidence stop per version is deferred by the grace
-        # period; high-confidence stops still take effect immediately.
-        self._medium_grace_used_on_version = False
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
         # Fixed for every GPU: 1.05x by default (config/env override for
@@ -432,38 +424,6 @@ class KernelAgent:
         ]
         return "\n".join(f"- {note}" for note in notes)
 
-    def _unexplored_routes(self) -> str:
-        """Never-implemented menu entries under the current bottleneck."""
-        bottleneck = self.last_bottleneck
-        if not bottleneck:
-            return ""
-        history = self._technique_history()
-        names: list[str] = []
-        for technique in self.knowledge.techniques_for(
-            bottleneck, self.gpu_sm
-        ):
-            names.append(technique.name)
-        for combination in self.knowledge.combinations_for(
-            bottleneck, self.gpu_sm
-        ):
-            names.append(combination.name)
-        names = list(dict.fromkeys(names))
-        if not names:
-            return ""
-        fresh = [
-            name
-            for name in names
-            if history.get(name, (0, 0, 0))[0] == 0
-            and name not in self.tried_on_version
-        ]
-        if not fresh:
-            return ""
-        return (
-            "never implemented under this bottleneck: "
-            + ", ".join(fresh)
-            + f" ({len(fresh)} of {len(names)})"
-        )
-
     def _diagnosis_history(self) -> str:
         """What this kernel already diagnosed, and what it produced."""
         lines = []
@@ -510,69 +470,6 @@ class KernelAgent:
                     "this code version with no commit"
                 )
         return excluded
-
-    async def _check_early_stop(
-        self,
-        current_code: str,
-        current_e2e: float,
-        measurement=None,
-        deadline: float | None = None,
-        operator_type: str = "",
-    ) -> selection.EarlyStopDecision:
-        """Ask whether the current kernel is at its practical ceiling.
-
-        The caller passes the measurement: after a commit it comes from the
-        shared cache (so the next step reuses it); after a step with no commit
-        the step's own measurement already describes the current code.
-        """
-        try:
-            if measurement is None:
-                measurement = await selection.measure_and_route(
-                    current_code=current_code,
-                    current_e2e=current_e2e,
-                    folder=self.folder,
-                    driver_path=self.test_code_path,
-                    ncu_driver_path=self.ncu_driver_path,
-                    gpu_sm=self.gpu_sm,
-                    profiler=self.profiler,
-                    logger=self.agent_logger,
-                )
-            result = await selection.should_stop_early(
-                chat=self.chat,
-                measurement=measurement,
-                code=current_code,
-                driver_code=self.test_code,
-                gpu_info=self.gpu_info,
-                initial_e2e=self.initial_e2e,
-                current_e2e=current_e2e,
-                version_count=self.version_count,
-                step=self.step_count,
-                steps_since_commit=self.step_count - self.last_commit_step,
-                # The ceiling judgement needs the gate and what the recent
-                # uncommitted candidates measured, not only the drought length.
-                commit_gate=self.commit_gate,
-                recent_results="\n".join(
-                    f"- {lesson}" for lesson in self.lessons[-6:]
-                ),
-                verification_warning=self._verification_warning(),
-                deadline=deadline,
-                unexplored_routes=self._unexplored_routes(),
-                operator_type=operator_type,
-                logger=self.agent_logger,
-            )
-        except Exception as exc:
-            self.agent_logger.warning(
-                f"Early-stop check failed: {exc}; continuing optimization."
-            )
-            return selection.EarlyStopDecision(
-                stop=False, confidence="error", skipped=str(exc)
-            )
-        if isinstance(result, selection.EarlyStopDecision):
-            return result
-        # Tests and older callers may hand back a plain bool.
-        return selection.EarlyStopDecision(
-            stop=bool(result), confidence="unknown"
-        )
 
     # ------------------------------------------------------------------
     async def run(self) -> None:
@@ -962,7 +859,6 @@ class KernelAgent:
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
-            committed = False
             speedup = current_e2e / validation.e2e_ms
             seed_speedup = self.initial_e2e / validation.e2e_ms
             candidate_e2e = validation.e2e_ms
@@ -991,7 +887,6 @@ class KernelAgent:
                             f"; confirmed over {confirm_runs}"
                         )
             if speedup > self.commit_gate:
-                committed = True
                 current_code = validation.code
                 current_e2e = candidate_e2e
                 self.technique_commits[choice.name] = (
@@ -1000,7 +895,6 @@ class KernelAgent:
                 self.bottleneck_commits[diagnosis.bottleneck] = (
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
-                self.last_commit_step = self.step_count
                 # A new version is a new kernel: the experiments run on the
                 # old code, and the lessons drawn from them, no longer apply.
                 self.tried_on_version.clear()
@@ -1108,82 +1002,6 @@ class KernelAgent:
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
-
-            drought = self.step_count - self.last_commit_step
-            if committed:
-                # A new version is a new question.
-                self.next_drought_ask = None
-                self._medium_grace_used_on_version = False
-            threshold = (
-                self.next_drought_ask
-                if self.next_drought_ask is not None
-                else config.EARLY_STOP_DROUGHT
-            )
-            ask = committed or drought >= threshold
-            # The step floor exists to avoid asking before there is evidence.
-            # A settled profile is that evidence, so it uses the lower
-            # settled floor instead of the normal minimum.
-            settled = False
-            if ask:
-                settled = selection.saturation_settled(
-                    measurement.ncu_summary or "",
-                    self.test_code,
-                    diagnosis.operator_type or "",
-                )
-            floor = (
-                config.EARLY_STOP_SETTLED_MIN_STEPS
-                if settled
-                else config.EARLY_STOP_MIN_STEPS
-            )
-            if self.step_count >= floor and ask:
-                if not committed:
-                    # The code and its profile are unchanged, so asking again
-                    # next step would repeat the same question. Re-ask only
-                    # once the drought has doubled (4, 8, 16, ...).
-                    self.next_drought_ask = drought * 2
-                # After a commit the profile belongs to the new version; take
-                # it here and put it in the cache the next step reads. With no
-                # commit the step's own measurement already describes the
-                # current code.
-                probe = await measure() if committed else measurement
-                decision = await self._check_early_stop(
-                    current_code,
-                    current_e2e,
-                    measurement=probe,
-                    deadline=llm_clock(),
-                    operator_type=diagnosis.operator_type or "",
-                )
-                deferred = False
-                grace = config.EARLY_STOP_MEDIUM_GRACE_STEPS
-                if (
-                    decision.stop
-                    and decision.confidence == "medium"
-                    and grace > 0
-                    and not self._medium_grace_used_on_version
-                ):
-                    # A medium-confidence "stop" is deferred once per version:
-                    # this is the bounded version of "observe two more steps"
-                    # and costs at most `grace` extra steps.
-                    self._medium_grace_used_on_version = True
-                    self.next_drought_ask = drought + grace
-                    deferred = True
-                    self.agent_logger.info(
-                        f"Early stop at step {self.step_count} has medium "
-                        f"confidence; deferring for {grace} more step(s)."
-                    )
-                artifacts.log_early_stop(
-                    self.folder,
-                    step=self.step_count,
-                    stop=decision.stop and not deferred,
-                    model_stop=decision.model_stop,
-                    confidence=decision.confidence,
-                    resource=decision.resource,
-                    reason=decision.reason,
-                    skipped=decision.skipped,
-                    deferred=deferred,
-                )
-                if decision.stop and not deferred:
-                    break
 
         best_file = self.folder / f"V{self.version_count - 1}" / "init.cu"
         self.agent_logger.info(

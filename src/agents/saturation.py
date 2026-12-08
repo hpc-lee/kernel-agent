@@ -1,10 +1,12 @@
 """Deterministic saturation check for a single NCU profile.
 
-The early-stop question is whether the kernel is already at a hardware
-ceiling.  The answer depends on which pipe is *legal* for the operator's
-dtype: an fp32 GEMM that leaves the tensor pipe idle can still change lanes
-(TF32 tensor cores), so that is not a ceiling; an fp16 GEMM whose tensor pipe
-is saturated is.  This module reads the summary text produced by
+This is the diagnosis lane check: it asks whether the profile shows the
+kernel already using its legal hardware pipeline, so the diagnosis prompt
+can distinguish a real ceiling from an available lane change.  The answer
+depends on which pipe is *legal* for the operator's dtype: an fp32 GEMM that
+leaves the tensor pipe idle can still change lanes (TF32 tensor cores), so
+that is not a ceiling; an fp16 GEMM whose tensor pipe is saturated is.  This
+module reads the summary text produced by
 ``profiling.KernelProfiler._build_ncu_summary`` (labels such as
 "Compute (SM) throughput: 62.0 %"), decides the legal pipe from
 ``dtype``/``operator_type``, and lists the removable blockers that remain.

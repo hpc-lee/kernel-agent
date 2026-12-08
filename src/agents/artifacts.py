@@ -23,7 +23,6 @@ __all__ = [
     "log_step",
     "log_check",
     "log_error",
-    "log_early_stop",
     "log_version",
     "commit_version",
     "write_current",
@@ -156,40 +155,6 @@ def log_error(
         )
     except Exception as exc:
         logger.warning(f"failed to write error event under {folder}: {exc}")
-
-
-def log_early_stop(
-    folder: Path,
-    *,
-    step: int,
-    stop: bool,
-    confidence: str,
-    resource: str,
-    reason: str,
-    skipped: str = "",
-    model_stop: bool = False,
-    deferred: bool = False,
-) -> None:
-    """Record every early-stop decision, including skipped checks.
-
-    The decision used to live only in run.log, which made it impossible to
-    audit after the fact whether a stop was premature.
-    """
-    append_jsonl(
-        Path(folder) / "optimization_log.jsonl",
-        {
-            "time": now_str(),
-            "step": step,
-            "event": "early_stop",
-            "stop": stop,
-            "model_stop": model_stop,
-            "confidence": confidence,
-            "resource": resource,
-            "reason": reason,
-            "skipped": skipped,
-            "deferred": deferred,
-        },
-    )
 
 
 def log_version(

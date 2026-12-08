@@ -8,7 +8,6 @@ from src.agents.prompts import (
     POLICIES,
     _short_strategy_excerpt,
     build_bottleneck_prompt,
-    build_early_stop_prompt,
     build_generation_prompt,
     build_launcher_prompt,
     build_reformat_prompt,
@@ -584,74 +583,6 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("launcher / host-side call path", launcher_prompt.text)
         self.assertIn("Do NOT optimize kernel internals", launcher_prompt.text)
 
-    def test_early_stop_uses_practical_ceiling(self):
-        prompt = build_early_stop_prompt(
-            code=CODE,
-            driver_code=DRIVER_RICH,
-            gpu_info=GPU,
-            evidence=EVIDENCE,
-            ncu_summary="Kernel: k\nDRAM throughput: 84 %",
-            initial_e2e=2.0,
-            current_e2e=1.0,
-            version_count=3,
-            step=6,
-            ncu_kernels=("k",),
-        )
-        names = self.names(prompt)
-        self.assertIn("CURRENT PERFORMANCE", names)
-        self.assertIn("NCU PROFILE", names)
-        self.assertIn("STOP CRITERIA", names)
-        self.assertIn("practical ceiling", prompt.text)
-        self.assertIn("STOP: <true|false>", prompt.text)
-        self.assertIn("CONFIDENCE", prompt.text)
-        self.assertIn("ALGORITHMIC_HEADROOM", prompt.text)
-        self.assertIn("kFloat16", prompt.text)
-        self.assertIn("Use exactly these keys", prompt.text)
-
-    def test_early_stop_states_the_gate_and_recent_measurements(self):
-        """The ceiling question must see the commit gate and the failed attempts.
-
-        Under the 1.05x gate a run of correct-but-under-gate candidates only
-        reached the prompt as "steps since the last commit", so the model was
-        asked to judge saturation without the measurements that bear on it.
-        """
-        prompt = build_early_stop_prompt(
-            code=CODE,
-            driver_code=DRIVER_RICH,
-            gpu_info=GPU,
-            evidence=EVIDENCE,
-            ncu_summary="Kernel: k",
-            initial_e2e=2.0,
-            current_e2e=1.0,
-            version_count=3,
-            step=9,
-            steps_since_commit=4,
-            commit_gate=1.05,
-            recent_results=(
-                "step 8 algorithmic_changes: correct, measured 1.03x faster, "
-                "below the 1.05x commit gate so not committed"
-            ),
-        )
-        self.assertIn("Commit gate", prompt.text)
-        self.assertIn("more than 1.05x faster", prompt.text)
-        self.assertIn("RECENT EXPERIMENTS ON THIS VERSION", self.names(prompt))
-        self.assertIn("measured 1.03x faster", prompt.text)
-
-    def test_early_stop_without_recent_results_has_no_empty_section(self):
-        prompt = build_early_stop_prompt(
-            code=CODE,
-            driver_code=DRIVER_RICH,
-            gpu_info=GPU,
-            evidence=EVIDENCE,
-            ncu_summary="Kernel: k",
-            initial_e2e=2.0,
-            current_e2e=1.0,
-            version_count=3,
-            step=6,
-        )
-        self.assertNotIn("RECENT EXPERIMENTS ON THIS VERSION", self.names(prompt))
-        self.assertIn("Commit gate", prompt.text)
-
     def test_bottleneck_saturation_section_is_conditional(self):
         base = dict(
             code=CODE,
@@ -667,31 +598,6 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertIn("SATURATION CHECK", self.names(with_saturation))
         self.assertIn("lane check text", with_saturation.text)
-
-    def test_early_stop_saturation_and_routes_are_conditional(self):
-        base = dict(
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            evidence=EVIDENCE,
-            ncu_summary="Kernel: k",
-            initial_e2e=2.0,
-            current_e2e=1.0,
-            version_count=3,
-            step=6,
-        )
-        without = build_early_stop_prompt(**base)
-        self.assertNotIn("SATURATION CHECK", self.names(without))
-        self.assertNotIn("UNEXPLORED ROUTES", self.names(without))
-        with_verdict = build_early_stop_prompt(
-            **base,
-            saturation="saturation text",
-            unexplored_routes="- memory_bandwidth_saturated",
-        )
-        self.assertIn("SATURATION CHECK", self.names(with_verdict))
-        self.assertIn("UNEXPLORED ROUTES", self.names(with_verdict))
-        self.assertIn("saturation text", with_verdict.text)
-        self.assertIn("memory_bandwidth_saturated", with_verdict.text)
 
     def test_reformat_preserves_previous_attempt_and_context(self):
         prompt = build_reformat_prompt(

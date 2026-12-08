@@ -47,18 +47,6 @@ class SystemConfig:
     # count). When it expires the step ends as an LLM fault (not a technique
     # failure) and the loop continues. Zero or negative disables the budget.
     STEP_LLM_BUDGET_S = float(os.getenv("STEP_LLM_BUDGET_S", "1800"))
-    # Only consider early stopping after this many optimization steps and
-    # only immediately after a new version has been committed.
-    EARLY_STOP_MIN_STEPS = max(1, int(os.getenv("EARLY_STOP_MIN_STEPS", "25")))
-    # A settled profile (saturation check passed with no removable blocker)
-    # may ask the ceiling question much earlier than the normal floor.
-    EARLY_STOP_SETTLED_MIN_STEPS = max(
-        1, int(os.getenv("EARLY_STOP_SETTLED_MIN_STEPS", "3"))
-    )
-    # Also ask the sufficiency question after this many steps without a
-    # commit: a saturated kernel otherwise grinds through the remaining
-    # steps at ~1.00x (the drought x DRAM prior in the knowledge base).
-    EARLY_STOP_DROUGHT = max(1, int(os.getenv("EARLY_STOP_DROUGHT", "10")))
     # A candidate is committed only when it is at least this much faster on
     # the driver's single-shape end-to-end time.
     COMMIT_SPEEDUP_THRESHOLD = float(
@@ -80,12 +68,7 @@ class SystemConfig:
     NETWORK_RETRY_BASE_DELAY_S = max(
         0.0, float(os.getenv("NETWORK_RETRY_BASE_DELAY_S", "1.0"))
     )
-    # A medium-confidence early-stop verdict is deferred once per version by
-    # this many steps, so the model sees the outcome of one more experiment
-    # before ending the run. Zero disables the grace period.
-    EARLY_STOP_MEDIUM_GRACE_STEPS = max(
-        0, int(os.getenv("EARLY_STOP_MEDIUM_GRACE_STEPS", "2"))
-    )
+
     @staticmethod
     def CUSTOM_LOGGER_FORMAT(record):
         attempt_id = record["extra"].get("attempt_id")

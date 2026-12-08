@@ -33,7 +33,6 @@ __all__ = [
     "render_combination_menu",
     "render_strong_signatures",
     "extract_harness_contract",
-    "build_early_stop_prompt",
     "extract_host_launch_function",
 ]
 
@@ -643,16 +642,6 @@ _REPAIR_GPU_SECTIONS = (
     "SM Architecture Details",
     "Hardware Notes",
 )
-_EARLY_STOP_GPU_SECTIONS = (
-    "Overview",
-    "Key Specifications",
-    "Performance",
-    "Architecture Limits",
-    "SM Architecture Details",
-    "Hardware Notes",
-)
-
-
 def _select_markdown_sections(text: str, names) -> str:
     """Keep only the requested ``##`` sections, preserving document order."""
     if not text:
@@ -1252,119 +1241,6 @@ def build_generation_prompt(
         ),
     ]
     return _make_prompt("generation", sections)
-
-
-def build_early_stop_prompt(
-    *,
-    code: str,
-    driver_code: str,
-    gpu_info: str,
-    evidence: str,
-    ncu_summary: str,
-    initial_e2e: float,
-    current_e2e: float,
-    version_count: int,
-    step: int,
-    ncu_kernels: tuple[str, ...] = (),
-    steps_since_commit: int = 0,
-    commit_gate: float | None = None,
-    recent_results: str = "",
-    saturation: str = "",
-    unexplored_routes: str = "",
-) -> Prompt:
-    """Decide whether the current kernel is at its practical ceiling.
-
-    ``saturation`` is the deterministic lane/saturation verdict and
-    ``unexplored_routes`` lists menu routes with remaining entries; either
-    empty string drops its section entirely.
-    """
-    if commit_gate is None:
-        from ..config import config
-
-        commit_gate = float(
-            getattr(config, "COMMIT_SPEEDUP_THRESHOLD", 1.05)
-        )
-    speedup = initial_e2e / current_e2e if current_e2e > 0 else 0.0
-    targets = ", ".join(ncu_kernels) if ncu_kernels else "unknown"
-    gpu_text = _select_markdown_sections(
-        gpu_info, _EARLY_STOP_GPU_SECTIONS
-    )
-    sections = [
-        _section(
-            "ROLE",
-            "You are deciding whether to stop optimizing the current kernel. "
-            "Do not propose new optimizations. Decide whether the current code "
-            "is already at its practical hardware ceiling and further "
-            "iterations are unlikely to produce meaningful speedup.",
-        ),
-        _section(
-            "CURRENT PERFORMANCE",
-            f"- V0 e2e: {initial_e2e:.6f} ms\n"
-            f"- Current e2e: {current_e2e:.6f} ms\n"
-            f"- Speedup vs V0: {speedup:.3f}x\n"
-            f"- Committed versions: {version_count}\n"
-            f"- Optimization step: {step}\n"
-            f"- Steps since the last commit: {steps_since_commit}\n"
-            f"- Commit gate: a candidate is committed only when it is more "
-            f"than {commit_gate:g}x faster than the current version\n"
-            f"- Profiled kernels: {targets}",
-        ),
-        _section(
-            "RECENT EXPERIMENTS ON THIS VERSION",
-            (
-                "Candidates from the latest steps that were correct but did "
-                "not clear the commit gate, so the code was not replaced (a "
-                "small measured gain can be a slow direction or timing "
-                "noise):\n" + recent_results
-            )
-            if recent_results
-            else "",
-        ),
-        _section("MEASURED EVIDENCE", evidence),
-        _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
-        _section("SATURATION CHECK", saturation),
-        _section("UNEXPLORED ROUTES", unexplored_routes),
-        _section("CURRENT KERNEL", _kernel_text(code)),
-        _section(
-            "HARNESS CONTRACT",
-            _harness_contract_text(driver_code),
-        ),
-        _section(
-            "TARGET GPU",
-            f"```\n{gpu_text}\n```" if gpu_text else "",
-        ),
-        _section(
-            "STOP CRITERIA",
-            "1. Identify the dominant limiting resource from the NCU profile: "
-            "compute/SM, tensor/FMA pipe, DRAM, memory-SOL, shared memory, "
-            "L2, latency/stalls, occupancy, or synchronization.\n"
-            "2. Judge whether that dominant resource is at its practical "
-            "ceiling for this operator pattern and GPU, using utilization, "
-            "remaining stalls, occupancy, waves, and secondary limits.\n"
-            "3. Check the current code for remaining algorithmic, "
-            "memory-traffic, or fusion headroom.\n"
-            "4. STOP true only when the dominant resource is close to its "
-            "practical ceiling AND no meaningful code-level headroom remains.\n"
-            "5. Do not require a fixed percentage of theoretical peak; "
-            "practical ceilings differ by operator and GPU.\n"
-            "6. If uncertain, STOP false.",
-        ),
-        _section(
-            "RESPONSE FORMAT",
-            "Respond STRICTLY in this format (no other text):\n"
-            "STOP: <true|false>\n"
-            "LIMITING_RESOURCE: <compute|tensor|DRAM|memory-SOL|shared|L2|"
-            "latency|occupancy|sync|none>\n"
-            "UTILIZATION: <metric name and value>\n"
-            "REMAINING_STALLS: <main stall and value, or none>\n"
-            "ALGORITHMIC_HEADROOM: <none|small|medium|large>\n"
-            "REASON: <2-4 sentences>\n"
-            "CONFIDENCE: <high|medium|low>\n"
-            "Use exactly these keys, one per line; no markdown fences or "
-            "extra commentary.",
-        ),
-    ]
-    return _make_prompt("early_stop", sections)
 
 
 def _repair_scope(route: str, target_kernel: str) -> str:
