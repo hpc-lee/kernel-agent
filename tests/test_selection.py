@@ -60,7 +60,7 @@ FP32_LANE_SUMMARY = SATURATED_FP16_SUMMARY.replace(
 )
 
 
-class SaturationBridgeTests(unittest.TestCase):
+class ProfilerDigestBridgeTests(unittest.TestCase):
     def test_operator_type_hint_reads_tensor_reference_calls(self):
         self.assertEqual(operator_type_hint("at::matmul(a, b)"), "gemm")
         self.assertEqual(operator_type_hint("torch::conv2d(x, w)"), "conv")
