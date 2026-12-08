@@ -59,34 +59,20 @@ __global__ void grid_stride_kernel(float* data, int N) {
 }
 
 // === Plan B: main kernel + separate tail handling ===
+// main_kernel: single pass, one element per thread (no grid-stride)
 __global__ void main_kernel(float* data, int N) {
-    // Grid-stride: the regular portion may exceed one full thread wave.
-    for (int idx = blockIdx.x * blockDim.x + threadIdx.x;
-         idx < N; idx += gridDim.x * blockDim.x) {
-        data[idx] = data[idx] * 2.0f + 1.0f;
-    }
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    // process only the regular portion (N is aligned to block_size)
+    if (idx < N) { data[idx] = data[idx] * 2.0f + 1.0f; }
 }
 
 void launch_with_tail(float* data, int N) {
     const int block_size = 256;
-    const int grid_size = 128;  // fixed, or derived from occupancy
-    int total_threads = grid_size * block_size;
-
-    // size of the regular portion (aligned to the total thread count)
-    int main_N = (N / total_threads) * total_threads;
-    int tail_N = N - main_N;
-
-    // the main kernel handles the bulk (grid-stride or single pass)
+    int main_N    = (N / block_size) * block_size;   // aligned to the block size
+    int tail_N    = N - main_N;                      // < block_size after alignment
+    int grid_size = main_N / block_size;
     main_kernel<<<grid_size, block_size>>>(data, main_N);
-
-    // handle the tail separately; cap the block at the device limit so a
-    // large tail still launches (one block cannot exceed 1024 threads)
-    if (tail_N > 0) {
-        int tail_block = ((tail_N + 31) / 32) * 32;
-        if (tail_block > 1024) tail_block = 1024;
-        int tail_grid = (tail_N + tail_block - 1) / tail_block;
-        main_kernel<<<tail_grid, tail_block>>>(data + main_N, tail_N);
-    }
+    if (tail_N > 0) { main_kernel<<<1, block_size>>>(data + main_N, tail_N); }
 }
 
 // === Plan C: block-level dynamic scheduling (atomic counter) ===

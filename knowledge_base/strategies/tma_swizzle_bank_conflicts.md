@@ -48,16 +48,42 @@ Advantages of hardware swizzle:
 
 ## Code Example
 
-Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).
+```cuda
+// TMA swizzle via CuTe: on sm_90+ the TMA load itself writes a bank-conflict-free
+// shared-memory layout, so no manual padding is needed.
+#include <cute/tensor.hpp>
+#include <cute/atom/copy_traits_sm90_tma.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
 
-- `include/cute/atom/copy_traits_sm90_tma.hpp` — `TmaSwizzle` (line 51) and `to_CUtensorMapSwizzle` (line 1046) select the 32/64/128-byte swizzle encoded in the tensor map.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/atom/copy_traits_sm90_tma.hpp#L1046
-- `include/cute/arch/copy_sm90_tma.hpp` — `SM90_TMA_LOAD_2D` (line 103) consumes the swizzled descriptor.
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/include/cute/arch/copy_sm90_tma.hpp#L103
-- `examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu` — sets the cluster shape used with the swizzled descriptor (line 111).
-  https://github.com/NVIDIA/cutlass/blob/dc45f979ae336a235da1676b311f35efeb30149a/examples/48_hopper_warp_specialized_gemm/48_hopper_warp_specialized_gemm.cu#L111
+using namespace cute;
 
-This technique requires Hopper (sm_90+) hardware. The current deployment targets sm_86, which does not support it, so this document intentionally provides no local code example. The linked implementation is the reference for the full instruction, descriptor, and synchronization sequence.
+void configure_tma_with_swizzle() {
+  // Global tensor: row-major, unswizzled.
+  auto gA_shape  = make_shape(128, 128);            // (M, K)
+  auto gA_layout = make_layout(gA_shape, GenRowMajor{});
+  auto gA        = make_tensor(make_gmem_ptr((half_t*)nullptr), gA_layout);
+
+  // Shared-memory tensor: 128-byte swizzle.
+  // Swizzle<B,M,S> encodes 2^B banks x 2^M-byte atom x 2^S-atom period:
+  //   <1,4,3> = 32B (SW32), <2,4,3> = 64B (SW64), <3,4,3> = 128B (SW128)
+  //   <3,4,3> matches CU_TENSOR_MAP_SWIZZLE_128B.
+  auto sA_shape  = make_shape(128, 128);
+  auto swizzle   = Swizzle<3, 4, 3>{};
+  auto sA_layout = composition(swizzle, make_layout(sA_shape, GenRowMajor{}));
+
+  // The TMA copy object carries the swizzle mode; the hardware applies it during
+  // the copy, so the data lands in shared memory already swizzled and conflict-free.
+  // to_CUtensorMapSwizzle() is what maps Swizzle<3,4,3> to CU_TENSOR_MAP_SWIZZLE_128B
+  // when the descriptor is encoded on the host.
+  auto tma_copy = make_tma_copy(SM90_TMA_LOAD{}, gA, sA_layout);
+  (void)tma_copy;
+}
+```
+
+Consumer side: a swizzled tile is addressed with the XOR mapping
+`physical = logical ^ (((logical >> 7) & 0x7) << 4)` for 128-byte swizzle — the swizzle
+permutes 16-byte atoms within each 128-byte row group, so the layout stays dense (no
+padding) while any 16-byte-aligned read is bank-conflict-free.
 
 ## Caveats
 

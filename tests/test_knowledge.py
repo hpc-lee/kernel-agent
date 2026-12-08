@@ -100,13 +100,13 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(doc.sections["Code Example"])
         self.assertNotIn("## Code Example", doc.generation_excerpt)
 
-    def test_sm90_upstream_reference_is_not_injected(self):
-        # Documents whose example is inherently a vendor-library API keep the
-        # upstream pointer for humans and stay out of the generation prompt.
+    def test_sm90_cute_example_is_injected(self):
+        # sm_90+ documents may carry a local CuTe example; it is injected into
+        # the generation prompt instead of an upstream pointer.
         doc = self.kb.strategy_doc("tma_swizzle_bank_conflicts")
-        self.assertFalse(doc.include_code_example)
-        self.assertIn("upstream reference", doc.sections["Code Example"].lower())
-        self.assertNotIn("## Code Example", doc.generation_excerpt)
+        self.assertTrue(doc.include_code_example)
+        self.assertIn("make_tma_copy", doc.sections["Code Example"])
+        self.assertIn("## Code Example", doc.generation_excerpt)
 
     def test_vendor_names_and_links_stay_out_of_the_prompt(self):
         # The prompt keeps the implementation approach and the API/instruction

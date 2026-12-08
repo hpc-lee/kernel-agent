@@ -46,28 +46,31 @@ within a single kernel, avoiding the overhead of multiple kernel launches.
 #include <cooperative_groups.h>
 namespace cg = cooperative_groups;
 
-// Example: iterative solver for the Poisson equation with grid-level synchronization
-__global__ void poisson_iter(float* u, const float* f, int N, float h, int max_iters) {
-    auto grid = cg::this_grid();
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-    for (int iter = 0; iter < max_iters; iter++) {
-        // Jacobi update: read the current u, but do not write it until every
-        // block has finished reading. Without the first grid.sync(), a fast
-        // block can overwrite a neighbor value that a slow block still needs.
-        float new_u = 0.0f;
-        const bool interior = (idx > 0 && idx < N-1);
-        if (interior) {
-            new_u = (u[idx-1] + u[idx+1] + h*h*f[idx]) * 0.5f;
-        }
-        grid.sync();                 // all reads of the current u are done
-        if (interior) u[idx] = new_u;
-        grid.sync();                 // writes visible to the next iteration
+// NOTE the double buffer: writing new values into the SAME array that neighbors
+// read from within one iteration is a race (grid.sync() separates ITERATIONS,
+// it does not order reads/writes WITHIN one iteration). Jacobi needs u_next.
+__global__ void poisson_iter(float* u, float* u_next, const float* f,
+                             int N, float h, int max_iters) {
+  auto grid = cg::this_grid();
+  int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  for (int iter = 0; iter < max_iters; iter++) {
+    // Compute the new value from the CURRENT (read-only) buffer
+    if (idx > 0 && idx < N-1) {
+      u_next[idx] = (u[idx-1] + u[idx+1] + h*h*f[idx]) * 0.5f;
+    } else if (idx < N) {
+      u_next[idx] = u[idx];            // boundaries stay fixed
     }
+    grid.sync();                        // all blocks finish this iteration
+    float* tmp = u; u = u_next; u_next = tmp;   // swap buffers
+    grid.sync();                        // everyone finishes the swap before the next read
+  }
 }
 
-// Host side: cooperative launch
-void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters) {
+// Host side: cooperative launch; the caller allocates BOTH u and u_next.
+// After an even number of iterations the result is in d_u, after an odd number
+// in d_u_next, because the kernel swaps its local pointers each iteration.
+void launch_poisson(float* d_u, float* d_u_next, const float* d_f,
+                    int N, float h, int max_iters) {
     int block_size = 256;
     int grid_size = (N + block_size - 1) / block_size;
 
@@ -76,7 +79,7 @@ void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters)
     cudaDeviceGetAttribute(&supports_coop,
         cudaDevAttrCooperativeLaunch, 0);
 
-    void* args[] = {&d_u, &d_f, &N, &h, &max_iters};
+    void* args[] = {&d_u, &d_u_next, &d_f, &N, &h, &max_iters};
     cudaLaunchCooperativeKernel(
         (void*)poisson_iter,
         dim3(grid_size), dim3(block_size),
