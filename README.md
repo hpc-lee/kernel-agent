@@ -91,11 +91,26 @@ Or call the optimizer directly with any operator directories:
 ```bash
 python scripts/run_optimization.py \
   --experiment-name my-round \
-  /data/lihl/code/kernel-cuda-init/level1-oneshape/001_Square_matrix_multiplication
+  /path/to/kernel-cuda-init/level1-oneshape/001_Square_matrix_multiplication
 ```
 
 Every operator directory must contain `init.cu`, `driver.cpp`, and
 `ncu_driver.cpp`.
+
+### Operator tasks
+
+The initial kernels come from
+[kernel-cuda-init](https://github.com/hpc-lee/kernel-cuda-init). The
+single-shape benchmark set used by the regression runner is
+`level1-oneshape/`:
+
+```bash
+git clone https://github.com/hpc-lee/kernel-cuda-init.git
+KERNEL_INIT_ROOT="$PWD/kernel-cuda-init" scripts/run_kernel_agent.sh
+```
+
+`KERNEL_INIT_ROOT` defaults to `/data/lihl/code/kernel-cuda-init`; set it to
+your checkout if it lives elsewhere.
 
 ### Resume
 

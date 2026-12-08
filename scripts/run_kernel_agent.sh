@@ -42,13 +42,17 @@ export COMPILE_SERVER_URL GPU_SERVER_URL
 
 CONCURRENCY=4
 
+# Initial operator tasks: https://github.com/hpc-lee/kernel-cuda-init
+# Clone it next to this repo or point KERNEL_INIT_ROOT at an existing checkout.
+KERNEL_INIT_ROOT="${KERNEL_INIT_ROOT:-/data/lihl/code/kernel-cuda-init}"
+
 # Fixed regression set: every run uses exactly these four operators.
 # Do not add or remove entries here unless the regression protocol changes.
 OPERATOR_PATHS=(
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/003_Batched_matrix_multiplication"
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/021_Sigmoid"
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/050_conv_standard_2D__square_input__square_kernel"
-    "/data/lihl/code/kernel-cuda-init/level1-oneshape/089_cumsum"
+    "$KERNEL_INIT_ROOT/level1-oneshape/003_Batched_matrix_multiplication"
+    "$KERNEL_INIT_ROOT/level1-oneshape/021_Sigmoid"
+    "$KERNEL_INIT_ROOT/level1-oneshape/050_conv_standard_2D__square_input__square_kernel"
+    "$KERNEL_INIT_ROOT/level1-oneshape/089_cumsum"
 )
 
 echo "Checking shared services and resolving GPU target..."
