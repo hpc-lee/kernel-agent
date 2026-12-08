@@ -894,6 +894,46 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         # stays selectable despite its failures.
         self.assertEqual(choice.name, "algorithmic_changes")
 
+    async def test_failure_notes_are_forwarded_to_the_technique_prompt(self):
+        chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: retry"]
+        )
+        choice = await choose_technique(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+            failure_notes="- step 1: COMPILATION ERROR: boom",
+        )
+        self.assertEqual(choice.name, "algorithmic_changes")
+        self.assertIn("PAST ATTEMPT FAILURES ON THIS OPERATOR:", chat.prompts[0])
+        self.assertIn("COMPILATION ERROR: boom", chat.prompts[0])
+
+        clean_chat = FakeChat(
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: retry"]
+        )
+        await choose_technique(
+            kb=self.kb,
+            chat=clean_chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertNotIn(
+            "PAST ATTEMPT FAILURES ON THIS OPERATOR", clean_chat.prompts[0]
+        )
+
     def test_tier_ordering_and_implement_failure_elimination(self):
         from src.agents import selection
 

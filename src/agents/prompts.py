@@ -183,35 +183,49 @@ def _short_combination_excerpt(doc) -> str:
 
 
 def render_history_line(history, name: str) -> str:
-    """Per-operator outcome record for one menu entry."""
+    """Per-operator outcome record for one menu entry.
+
+    ``attempted`` counts implementations that compiled and passed numerics --
+    the idea was actually tested. ``failed`` counts attempts that never got
+    that far, which says nothing about the idea, so the two are reported
+    separately and never summed into a single "tried" verdict.
+    """
     if not history:
-        return "    this operator: never tried"
+        return " this operator: never implemented"
     attempts, commits, fails = history.get(name, (0, 0, 0))
     if not attempts and not fails:
-        return "    this operator: never tried"
-    return (
-        f"    this operator: attempted {attempts}, committed {commits}, "
-        f"failed {fails}"
-    )
+        return " this operator: never implemented"
+    parts = [f" this operator: implemented {attempts}x", f"committed {commits}x"]
+    if fails:
+        parts.append(
+            f"{fails}x did not compile/pass (no verdict on the idea)"
+        )
+    return ", ".join(parts)
 
 
 def render_history(history, candidates) -> str:
-    """Tried / never-tried split so the selection can follow the 3x rule."""
+    """Implemented / not-yet-implemented split, so ``tried`` means tested."""
     if not history:
         return ""
     tried = []
     fresh = []
     for name in candidates:
         attempts, commits, fails = history.get(name, (0, 0, 0))
-        if attempts or fails:
-            tried.append(f"{name} (attempted {attempts}, committed {commits}, failed {fails})")
+        if attempts:
+            tried.append(
+                f"{name} (implemented {attempts}x, committed {commits}x)"
+            )
         else:
             fresh.append(name)
     lines = []
     if tried:
-        lines.append("Already tried on this operator: " + "; ".join(tried))
+        lines.append(
+            "Already implemented on this operator (measurements exist, so a "
+            "repeat on unchanged code reproduces the same number): "
+            + "; ".join(tried)
+        )
     if fresh:
-        lines.append("Never tried on this operator: " + ", ".join(fresh))
+        lines.append("Never implemented on this operator: " + ", ".join(fresh))
     return "\n".join(lines)
 
 
@@ -918,6 +932,7 @@ def build_technique_prompt(
     techniques=None,
     combinations=None,
     playbook: str = "",
+    failure_notes: str = "",
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck.
 
@@ -1005,6 +1020,17 @@ def build_technique_prompt(
             else "",
         ),
         _section(
+            "PAST ATTEMPT FAILURES ON THIS OPERATOR",
+            (
+                "These attempts did not produce a runnable kernel. That is a "
+                "fact about an implementation, not a verdict on the idea, so "
+                "the entries remain selectable -- but do not repeat the same "
+                "mistake:\n" + failure_notes
+            )
+            if failure_notes
+            else "",
+        ),
+        _section(
             "PICK ONLY FROM MENUS",
             "You MUST select exactly ONE entry listed in AVAILABLE "
             "OPTIMIZATIONS or COMBINED OPTIMIZATIONS. Unlisted strategies are "
@@ -1013,13 +1039,13 @@ def build_technique_prompt(
             "1. Applicability conditions match the current code and NCU "
             "evidence. A technique whose scenarios do not match loses to one "
             "whose scenarios match.\n"
-            "2. PREFER A NEVER-TRIED ENTRY when applicability is equal: "
-            "retrying a strategy on the same code repeats the experiment, and "
-            "this operator's history already records the outcome. Re-try an "
-            "already-tried entry only when it committed on this operator and "
-            "the code has changed materially since.\n"
-            "3. Never pick an entry that already failed twice on this "
-            "operator unless nothing else fits.\n"
+            "2. PREFER A NEVER-IMPLEMENTED ENTRY when applicability is equal. "
+            "An entry listed as implemented already produced a measurement on "
+            "this operator; repeating it on unchanged code reproduces the "
+            "same number.\n"
+            "3. An attempt that failed to compile or failed numerics is NOT a "
+            "reason to avoid an entry. That failure was in an implementation, "
+            "not in the idea, and the entry stays a normal candidate.\n"
             "4. Otherwise prefer a single technique over a combination.\n\n"
             "If no listed entry is ideal, select the closest existing entry. "
             "You may also propose a new strategy in PROPOSED_STRATEGY with "

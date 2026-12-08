@@ -1318,6 +1318,26 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertGreaterEqual(self.agent.version_count, 5)
 
+    async def test_failure_notes_filter_and_limit_lessons(self):
+        await self._initialize()
+        self.agent.lessons = [
+            "step 1: COMPILATION ERROR: first",
+            "step 2: numerics mismatch on the second",
+            "step 3: just a slow candidate",
+            "step 4: TIMEOUT after 3 s",
+        ]
+        # limit=3 keeps only the last three lessons, then filters by keyword.
+        self.assertEqual(
+            self.agent._failure_notes(limit=3),
+            "- step 2: numerics mismatch on the second\n"
+            "- step 4: TIMEOUT after 3 s",
+        )
+        all_notes = self.agent._failure_notes(limit=10)
+        self.assertIn("- step 1: COMPILATION ERROR: first", all_notes)
+        self.assertIn("- step 2: numerics mismatch on the second", all_notes)
+        self.assertIn("- step 4: TIMEOUT after 3 s", all_notes)
+        self.assertNotIn("just a slow candidate", all_notes)
+
     async def test_valid_candidate_after_a_failure_resets_the_streak(self):
         """One failure then a valid candidate must not count toward the limit."""
         from src.agents import selection

@@ -416,6 +416,22 @@ class KernelAgent:
             for name in names
         }
 
+    def _failure_notes(self, limit: int = 8) -> str:
+        """Why recent attempts on this operator produced nothing runnable.
+
+        The selection prompt used to omit these: ``lessons`` only reached the
+        diagnosis prompt, so a technique could be picked again without any
+        sight of the error that stopped it last time.
+        """
+        notes = [
+            lesson
+            for lesson in self.lessons[-limit:]
+            if "COMPILATION ERROR" in lesson
+            or "numerics" in lesson.lower()
+            or "TIMEOUT" in lesson
+        ]
+        return "\n".join(f"- {note}" for note in notes)
+
     def _diagnosis_history(self) -> str:
         """What this kernel already diagnosed, and what it produced."""
         lines = []
@@ -650,6 +666,7 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                     family=self.operator_family,
+                    failure_notes=self._failure_notes(),
                 )
             except Exception as exc:
                 report = extract_error_report(exc)

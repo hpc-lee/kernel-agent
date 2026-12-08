@@ -931,6 +931,7 @@ async def choose_technique(
     verification_warning: str = "",
     deadline: float | None = None,
     family: str = "",
+    failure_notes: str = "",
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination; None means the menu is exhausted.
 
@@ -968,6 +969,7 @@ async def choose_technique(
         techniques=techniques,
         combinations=combinations,
         playbook=playbook.text if playbook else "",
+        failure_notes=failure_notes,
     )
 
     fallback = ""

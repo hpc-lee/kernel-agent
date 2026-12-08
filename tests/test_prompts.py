@@ -15,6 +15,8 @@ from src.agents.prompts import (
     build_repair_prompt,
     build_technique_prompt,
     extract_harness_contract,
+    render_history,
+    render_history_line,
 )
 
 CODE = 'extern "C" void launch_gpu_implementation(float* x, int n) {}\n'
@@ -313,6 +315,99 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertLess(
             len(with_playbook.text) - len(base.text), 3000
         )
+
+    def test_technique_injects_failure_notes(self):
+        base = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+        )
+        with_notes = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+            failure_notes="- step 4: COMPILATION ERROR: bad thing",
+        )
+        self.assertNotIn("PAST ATTEMPT FAILURES ON THIS OPERATOR", self.names(base))
+        names = self.names(with_notes)
+        self.assertIn("PAST ATTEMPT FAILURES ON THIS OPERATOR", names)
+        self.assertIn("not a verdict on the idea", with_notes.text)
+        self.assertIn("COMPILATION ERROR: bad thing", with_notes.text)
+        # The section sits between the menus and the selection rules.
+        self.assertLess(
+            names.index("COMBINED OPTIMIZATIONS"),
+            names.index("PAST ATTEMPT FAILURES ON THIS OPERATOR"),
+        )
+        self.assertLess(
+            names.index("PAST ATTEMPT FAILURES ON THIS OPERATOR"),
+            names.index("PICK ONLY FROM MENUS"),
+        )
+
+    def test_technique_priority_uses_implementation_not_failure_wording(self):
+        prompt = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+        )
+        self.assertIn("PREFER A NEVER-IMPLEMENTED ENTRY", prompt.text)
+        self.assertIn(
+            "failed to compile or failed numerics is NOT a reason", prompt.text
+        )
+        self.assertNotIn("NEVER-TRIED", prompt.text)
+        self.assertNotIn("failed twice", prompt.text)
+        self.assertNotIn("already failed twice", prompt.text)
+
+    def test_render_history_line_reports_implementation_separately(self):
+        self.assertEqual(
+            render_history_line(None, "x"),
+            " this operator: never implemented",
+        )
+        self.assertEqual(
+            render_history_line({}, "x"),
+            " this operator: never implemented",
+        )
+        self.assertEqual(
+            render_history_line({"x": (0, 0, 0)}, "x"),
+            " this operator: never implemented",
+        )
+        self.assertEqual(
+            render_history_line({"x": (2, 0, 0)}, "x"),
+            " this operator: implemented 2x, committed 0x",
+        )
+        self.assertEqual(
+            render_history_line({"x": (2, 0, 1)}, "x"),
+            " this operator: implemented 2x, committed 0x, "
+            "1x did not compile/pass (no verdict on the idea)",
+        )
+
+    def test_render_history_splits_implemented_and_fresh(self):
+        history = {
+            "a": (2, 1, 0),
+            "b": (0, 0, 4),
+            "c": (0, 0, 0),
+        }
+        text = render_history(history, ["a", "b", "c", "d"])
+        self.assertIn(
+            "Already implemented on this operator (measurements exist", text
+        )
+        self.assertIn("a (implemented 2x, committed 1x)", text)
+        self.assertIn("Never implemented on this operator: b, c, d", text)
+        self.assertNotIn("a (implemented", text.split("Never implemented")[1])
 
     def test_technique_excludes_previous_strategy(self):
         prompt = build_technique_prompt(
