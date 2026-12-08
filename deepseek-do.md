@@ -1632,3 +1632,26 @@ playbook 与外层模板）。
 5. 若把材料中的示例直接编译：多数是片段（引用 `mma_compute`、`TILE_M`、
    `TM`/`TN`、`process_batch`、`kernel_a` 等未定义符号），loader 只校验
    fence 结构，不保证可独立编译；这是材料示例的固有形态，未改写。
+
+## 16. 早停机制已整体删除（2026-12-08，`c8e5162`）
+
+用户要求：任务一律跑满 `NUM_ITERATIONS`，不做任何早停判断。本节记录删除范围，
+上文历史条目（含 `EARLY_STOP_DROUGHT`、早停观测点等）保留为当时的记录，不再适用。
+
+删除的符号：
+
+| 文件 | 删除内容 |
+| --- | --- |
+| `src/config/config.py` | `EARLY_STOP_MIN_STEPS`、`EARLY_STOP_SETTLED_MIN_STEPS`、`EARLY_STOP_DROUGHT`、`EARLY_STOP_MEDIUM_GRACE_STEPS` |
+| `src/agents/agent.py` | `_check_early_stop()`、`next_drought_ask`、`_medium_grace_used_on_version`、`last_commit_step`、主循环的 drought/floor/`break` 段、`_unexplored_routes()` |
+| `src/agents/selection.py` | `should_stop_early()`、`EarlyStopDecision`、`saturation_settled()` |
+| `src/agents/prompts.py` | `build_early_stop_prompt()`、`EARLY_STOP_GPU_SECTIONS` |
+| `src/agents/artifacts.py` | `log_early_stop()` |
+
+保留：`check_saturation()` 仍在 `diagnose()` 里做 lane 判定（诊断信息，不控制流程）；
+`NUM_ITERATIONS`（默认 200）是唯一的停止条件。
+
+护栏：`tests/test_agent_loop.py::test_no_early_stop_symbols_remain` 断言 `src/` 下
+`early_stop` / `EARLY_STOP` / `should_stop_early` / `EarlyStopDecision` / `drought` /
+`saturation_settled` 全部 0 命中；`test_runs_all_iterations_even_when_profile_is_saturated`
+用已饱和的 NCU profile 验证 `num_iterations=3` 时跑满 3 步。
