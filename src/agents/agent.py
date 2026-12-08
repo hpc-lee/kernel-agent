@@ -124,7 +124,6 @@ class KernelAgent:
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
-        self.diagnosed_on_version: dict[str, int] = {}
         self.lessons: list[str] = []
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
@@ -438,39 +437,6 @@ class KernelAgent:
             lines.extend(f"- {lesson}" for lesson in self.lessons[-6:])
         return "\n".join(lines)
 
-    def _excluded_bottlenecks(self, route) -> dict:
-        """Categories that cannot produce a new experiment on this version.
-
-        A category is closed when every entry under it was already tried on
-        the current code, or when it was diagnosed BOTTLENECK_SWITCH_LIMIT
-        times on this code with no commit.
-        """
-        history = self._technique_history()
-        excluded = {}
-        for bottleneck in self.knowledge.bottlenecks_for_route(route):
-            name = bottleneck.name
-            techniques, combinations = selection.menu_entries(
-                self.knowledge,
-                name,
-                self.gpu_sm,
-                exclude=self.tried_on_version,
-                history=history,
-            )
-            if not techniques and not combinations:
-                excluded[name] = (
-                    "every strategy under it was already tried on this code "
-                    "version"
-                )
-            elif (
-                self.diagnosed_on_version.get(name, 0)
-                >= selection.BOTTLENECK_SWITCH_LIMIT
-            ):
-                excluded[name] = (
-                    f"diagnosed {self.diagnosed_on_version[name]} times on "
-                    "this code version with no commit"
-                )
-        return excluded
-
     # ------------------------------------------------------------------
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
@@ -530,15 +496,6 @@ class KernelAgent:
                         "diagnosing the kernel instead."
                     )
                     measurement = await measure(force_kernel=True)
-                excluded = self._excluded_bottlenecks(measurement.route)
-                if len(excluded) >= len(
-                    self.knowledge.bottlenecks_for_route(measurement.route)
-                ):
-                    self.agent_logger.info(
-                        "Every applicable strategy was tried on the current "
-                        "version without a commit; stopping."
-                    )
-                    break
                 diagnosis = await selection.diagnose(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -551,7 +508,6 @@ class KernelAgent:
                     logger=self.agent_logger,
                     model=self.model,
                     history=self._diagnosis_history(),
-                    exclude=excluded,
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                 )
@@ -560,7 +516,6 @@ class KernelAgent:
                         "No launcher bottleneck; collecting kernel NCU detail."
                     )
                     measurement = await measure(force_kernel=True)
-                    excluded = self._excluded_bottlenecks(measurement.route)
                     diagnosis = await selection.diagnose(
                         kb=self.knowledge,
                         chat=self.chat,
@@ -573,7 +528,6 @@ class KernelAgent:
                         logger=self.agent_logger,
                         model=self.model,
                         history=self._diagnosis_history(),
-                        exclude=excluded,
                         verification_warning=self._verification_warning(),
                         deadline=llm_clock(),
                     )
@@ -592,7 +546,7 @@ class KernelAgent:
                     previous_technique=self.last_technique or "",
                     gpu_sm=self.gpu_sm,
                     history=self._technique_history(),
-                    exclude=frozenset(self.tried_on_version),
+                    tried_on_version=frozenset(self.tried_on_version),
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                     family=self.operator_family,
@@ -712,14 +666,10 @@ class KernelAgent:
                 else ""
             )
             if choice is None:
-                # Nothing new under this category; it is excluded from the
-                # next diagnosis (see _excluded_bottlenecks).
-                self.diagnosed_on_version[diagnosis.bottleneck] = (
-                    selection.BOTTLENECK_SWITCH_LIMIT
-                )
+                # The architecture-filtered menu is empty for this category.
                 self.agent_logger.info(
-                    f"No untried strategy under {diagnosis.bottleneck}; "
-                    "re-diagnosing with that category closed."
+                    f"No selectable strategy under {diagnosis.bottleneck}; "
+                    "re-diagnosing."
                 )
                 artifacts.log_step(
                     self.folder,
@@ -728,17 +678,14 @@ class KernelAgent:
                     technique=None,
                     success=False,
                     message=(
-                        f"step {self.step_count}: no untried strategy under "
-                        f"{diagnosis.bottleneck}{fallback_note}"
+                        f"step {self.step_count}: no selectable strategy "
+                        f"under {diagnosis.bottleneck}{fallback_note}"
                     ),
                 )
                 continue
 
             self.last_technique = choice.name
             self.last_bottleneck = diagnosis.bottleneck
-            self.diagnosed_on_version[diagnosis.bottleneck] = (
-                self.diagnosed_on_version.get(diagnosis.bottleneck, 0) + 1
-            )
             self.bottleneck_attempts[diagnosis.bottleneck] = (
                 self.bottleneck_attempts.get(diagnosis.bottleneck, 0) + 1
             )
@@ -898,7 +845,6 @@ class KernelAgent:
                 # A new version is a new kernel: the experiments run on the
                 # old code, and the lessons drawn from them, no longer apply.
                 self.tried_on_version.clear()
-                self.diagnosed_on_version.clear()
                 self.lessons.clear()
                 # technique_fails is deliberately NOT cleared here. It counts
                 # implement failures for an entry that has never produced a

@@ -1655,3 +1655,26 @@ playbook 与外层模板）。
 `early_stop` / `EARLY_STOP` / `should_stop_early` / `EarlyStopDecision` / `drought` /
 `saturation_settled` 全部 0 命中；`test_runs_all_iterations_even_when_profile_is_saturated`
 用已饱和的 NCU profile 验证 `num_iterations=3` 时跑满 3 步。
+
+## 策略选择：软约束
+
+规则代码只做一件事：按「瓶颈 × 当前卡的 SM 白名单」给出候选菜单。
+`menu_entries()` 不再接受 `exclude` / `history`，按知识库顺序返回全部可执行条目；
+`tier()` 与其常量、`TECHNIQUE_IMPLEMENT_FAILURE_LIMIT`、`BOTTLENECK_SWITCH_LIMIT`
+全部删除。每个策略的使用统计（implemented / committed / failed、是否在本代码版本上
+试过）由 `history` 与 `tried_on_version` 传入 prompt 的 `SELECTION POLICY` 与
+`PER-OPERATOR HISTORY` 两节，由模型自己权衡——是软约束，不是硬过滤。
+
+同一策略可以在后续迭代反复被选中；`previous_technique` 只作为提示（允许重选），
+不再从菜单剔除。`num_iterations` 是唯一停止条件。随之删除的流程性硬约束：
+
+| 文件 | 删除内容 |
+| --- | --- |
+| `src/agents/selection.py` | `menu_entries(exclude, history)` 过滤、`tier()`、`TIER_FRESH/TIER_TRIED/TIER_COMMITTED`、`TECHNIQUE_IMPLEMENT_FAILURE_LIMIT`、`BOTTLENECK_SWITCH_LIMIT`、`choose_technique(exclude)`、`diagnose(exclude)` |
+| `src/agents/agent.py` | `_excluded_bottlenecks()`、`diagnosed_on_version`、主循环 “Every applicable strategy was tried … break” 段 |
+| `src/agents/prompts.py` | `NOT SELECTABLE THIS STEP` 两处、`build_bottleneck_prompt/build_launcher_prompt/render_bottleneck_menu` 的 `exclude`、`PREVIOUS STRATEGY` 的 “Do NOT select it again” 硬措辞 |
+
+护栏：`test_menu_entries_returns_every_entry_for_the_gpu` 断言菜单只受架构过滤且
+顺序等于知识库顺序；`test_prompt_lists_usage_stats_and_allows_reselection` 断言统计与
+“tried on this code version” 标记出现且无 “Do NOT select it again”；
+`test_run_never_stops_before_num_iterations` 断言全部条目已提交时仍跑满 `num_iterations`。

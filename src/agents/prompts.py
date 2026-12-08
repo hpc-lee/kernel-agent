@@ -120,13 +120,9 @@ def _render_bottleneck_lines(bottlenecks) -> list[str]:
     return lines
 
 
-def render_bottleneck_menu(
-    kb: KnowledgeBase, route: Route | str, exclude=()
-) -> str:
+def render_bottleneck_menu(kb: KnowledgeBase, route: Route | str) -> str:
     route = Route(route)
-    bottlenecks = [
-        b for b in kb.bottlenecks_for_route(route) if b.name not in exclude
-    ]
+    bottlenecks = list(kb.bottlenecks_for_route(route))
     if route == Route.LAUNCHER:
         lines = ["LAUNCHER-SIDE CATEGORIES (host-side call path):"]
         lines.extend(_render_bottleneck_lines(bottlenecks))
@@ -181,59 +177,84 @@ def _short_combination_excerpt(doc) -> str:
     return "\n".join(parts).strip()
 
 
-def render_history_line(history, name: str) -> str:
+def _version_status(name: str, tried_on_version) -> str:
+    if name in set(tried_on_version or ()):
+        return "tried on this code version"
+    return "not tried on this code version"
+
+
+def render_history_line(history, name: str, tried_on_version=()) -> str:
     """Per-operator outcome record for one menu entry.
 
     ``attempted`` counts implementations that compiled and passed numerics --
     the idea was actually tested. ``failed`` counts attempts that never got
     that far, which says nothing about the idea, so the two are reported
-    separately and never summed into a single "tried" verdict.
+    separately and never summed into a single "tried" verdict. The version
+    marker says whether the entry is already tried on the CURRENT code.
     """
-    if not history:
-        return " this operator: never implemented"
-    attempts, commits, fails = history.get(name, (0, 0, 0))
+    attempts, commits, fails = (history or {}).get(name, (0, 0, 0))
     if not attempts and not fails:
-        return " this operator: never implemented"
-    parts = [f" this operator: implemented {attempts}x", f"committed {commits}x"]
-    if fails:
-        parts.append(
-            f"{fails}x did not compile/pass (no verdict on the idea)"
-        )
-    return ", ".join(parts)
+        base = " this operator: never implemented"
+    else:
+        parts = [
+            f" this operator: implemented {attempts}x",
+            f"committed {commits}x",
+        ]
+        if fails:
+            parts.append(
+                f"{fails}x did not compile/pass (no verdict on the idea)"
+            )
+        base = ", ".join(parts)
+    return f"{base}; {_version_status(name, tried_on_version)}"
 
 
-def render_history(history, candidates) -> str:
-    """Implemented / not-yet-implemented split, so ``tried`` means tested."""
-    if not history:
+def render_history(history, candidates, tried_on_version=()) -> str:
+    """Implemented / not-yet-implemented split with per-entry usage stats."""
+    if not history and not tried_on_version:
         return ""
     tried = []
     fresh = []
     for name in candidates:
-        attempts, commits, fails = history.get(name, (0, 0, 0))
+        attempts, commits, fails = (history or {}).get(name, (0, 0, 0))
+        status = _version_status(name, tried_on_version)
         if attempts:
-            tried.append(
-                f"{name} (implemented {attempts}x, committed {commits}x)"
+            text = (
+                f"{name} (implemented {attempts}x, committed {commits}x"
             )
+            if fails:
+                text += f", {fails}x did not compile/pass"
+            tried.append(text + f"; {status})")
         else:
-            fresh.append(name)
+            text = f"{name} ({status}"
+            if fails:
+                text += f", {fails}x did not compile/pass"
+            fresh.append(text + ")")
     lines = []
     if tried:
         lines.append(
-            "Already implemented on this operator (measurements exist, so a "
-            "repeat on unchanged code reproduces the same number): "
+            "Already implemented on this operator (information, not a "
+            "prohibition; re-selection means a different implementation): "
             + "; ".join(tried)
         )
     if fresh:
-        lines.append("Never implemented on this operator: " + ", ".join(fresh))
+        lines.append(
+            "Never implemented on this operator: " + "; ".join(fresh)
+        )
     return "\n".join(lines)
 
 
-def render_strategy_menu(kb: KnowledgeBase, techniques, history=None) -> str:
+def render_strategy_menu(
+    kb: KnowledgeBase, techniques, history=None, tried_on_version=()
+) -> str:
     """Render the given technique entries (already screened by the caller)."""
     lines = []
     for technique in techniques:
         lines.append(f"  - {technique.name}: {technique.description}")
-        lines.append(render_history_line(history, technique.name))
+        lines.append(
+            render_history_line(
+                history, technique.name, tried_on_version
+            )
+        )
         doc = kb.strategy_doc(technique.name)
         short = _short_strategy_excerpt(doc)
         if short:
@@ -242,7 +263,9 @@ def render_strategy_menu(kb: KnowledgeBase, techniques, history=None) -> str:
     return "\n".join(lines)
 
 
-def render_combination_menu(combinations, history=None) -> str:
+def render_combination_menu(
+    combinations, history=None, tried_on_version=()
+) -> str:
     """Render the given combination recipes (already screened by the caller)."""
     lines = []
     for combination in combinations:
@@ -250,7 +273,11 @@ def render_combination_menu(combinations, history=None) -> str:
             f"  - {combination.name}: "
             f"{' -> '.join(combination.members)}"
         )
-        lines.append(render_history_line(history, combination.name))
+        lines.append(
+            render_history_line(
+                history, combination.name, tried_on_version
+            )
+        )
         short = _short_combination_excerpt(combination)
         if short:
             lines.append("    Applicability:")
@@ -504,19 +531,13 @@ def build_bottleneck_prompt(
     evidence: str = "",
     ncu_kernels: tuple[str, ...] = (),
     history: str = "",
-    exclude=None,
     profiler_digest: str = "",
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
 
-    ``exclude`` maps category name -> reason; those categories are left out
-    of the menu and listed with the reason instead.  ``profiler_digest`` is
-    the deterministic profile digest; an empty string drops the section.
+    ``profiler_digest`` is the deterministic profile digest; an empty string
+    drops the section.
     """
-    exclude = dict(exclude or {})
-    excluded_text = "\n".join(
-        f"- {name}: {reason}" for name, reason in sorted(exclude.items())
-    )
     if len(ncu_kernels) > 1:
         target_text = (
             "The NCU profiles above are separate and belong to different "
@@ -599,18 +620,8 @@ def build_bottleneck_prompt(
             f"```\n{gpu_info}\n```" if gpu_info else "",
         ),
         _section(
-            "NOT SELECTABLE THIS STEP",
-            (
-                "These categories are removed from the menu for the current "
-                "code version; pick the best-supported remaining category:\n"
-                + excluded_text
-            )
-            if excluded_text
-            else "",
-        ),
-        _section(
             "AVAILABLE BOTTLENECK CATEGORIES",
-            render_bottleneck_menu(kb, Route.KERNEL, exclude=exclude),
+            render_bottleneck_menu(kb, Route.KERNEL),
         ),
         _section(
             "RESPONSE FORMAT",
@@ -766,20 +777,13 @@ def build_launcher_prompt(
     gpu_info: str,
     evidence: str = "",
     history: str = "",
-    exclude=None,
 ) -> Prompt:
     """Launcher-route diagnosis: measured split + host launch path."""
-    exclude = dict(exclude or {})
     launcher = {
-        b.name: b
-        for b in kb.bottlenecks_for_route(Route.LAUNCHER)
-        if b.name not in exclude
+        b.name: b for b in kb.bottlenecks_for_route(Route.LAUNCHER)
     }
     category_a = launcher.get("transfer_bandwidth_limited")
     category_b = launcher.get("api_overhead_dominant")
-    excluded_text = "\n".join(
-        f"- {name}: {reason}" for name, reason in sorted(exclude.items())
-    )
     available = sorted(launcher)
     choices = "|".join(available + ["no_launcher_bottleneck"])
 
@@ -824,8 +828,6 @@ def build_launcher_prompt(
             else (
                 "- transfer_bandwidth_limited: host/device transfer is the "
                 "dominant non-kernel cost."
-                if "transfer_bandwidth_limited" not in exclude
-                else ""
             ),
         ),
         _section(
@@ -835,19 +837,7 @@ def build_launcher_prompt(
             else (
                 "- api_overhead_dominant: launch/API/setup overhead is the "
                 "dominant non-kernel cost."
-                if "api_overhead_dominant" not in exclude
-                else ""
             ),
-        ),
-        _section(
-            "NOT SELECTABLE THIS STEP",
-            (
-                "These categories are removed from the menu for the current "
-                "code version; pick the best-supported remaining category:\n"
-                + excluded_text
-            )
-            if excluded_text
-            else "",
         ),
         _section(
             "NO LAUNCHER BOTTLENECK",
@@ -911,6 +901,7 @@ def build_technique_prompt(
     target_kernel: str = "",
     previous_technique: str = "",
     history=None,
+    tried_on_version=(),
     techniques=None,
     combinations=None,
     playbook: str = "",
@@ -919,22 +910,21 @@ def build_technique_prompt(
     """Strategy selection within one diagnosed bottleneck.
 
     ``techniques`` / ``combinations`` are the selectable entries; the caller
-    screens them (architecture, already tried on this code, repeated
-    failures). Left as None, every entry mounted under the bottleneck is shown.
+    screens them only by architecture. ``history`` and ``tried_on_version``
+    are rendered as usage statistics, never as filters. Left as None, every
+    entry mounted under the bottleneck is shown.
     """
     info = kb.bottleneck(bottleneck)
     if techniques is None:
-        techniques = [
-            t for t in kb.techniques_for(bottleneck)
-            if t.name != previous_technique
-        ]
+        techniques = list(kb.techniques_for(bottleneck))
     if combinations is None:
-        combinations = [
-            c for c in kb.combinations_for(bottleneck)
-            if c.name != previous_technique
-        ]
-    strategy_text = render_strategy_menu(kb, techniques, history=history)
-    combination_text = render_combination_menu(combinations, history=history)
+        combinations = list(kb.combinations_for(bottleneck))
+    strategy_text = render_strategy_menu(
+        kb, techniques, history=history, tried_on_version=tried_on_version
+    )
+    combination_text = render_combination_menu(
+        combinations, history=history, tried_on_version=tried_on_version
+    )
     menu_names = [t.name for t in techniques] + [c.name for c in combinations]
     sections = [
         _section(
@@ -974,15 +964,35 @@ def build_technique_prompt(
         _section(
             "PREVIOUS STRATEGY",
             (
-                f"The previous step selected `{previous_technique}`. Do NOT "
-                "select it again; choose a different listed entry."
+                f"The previous step selected `{previous_technique}`. That is "
+                "information, not a prohibition: prefer a different entry if "
+                "one looks at least as promising, but re-selecting "
+                f"`{previous_technique}` is allowed when the evidence says "
+                "its implementation (not its idea) was the problem."
                 if previous_technique
                 else ""
             ),
         ),
         _section(
             "PER-OPERATOR HISTORY",
-            render_history(history, menu_names),
+            render_history(history, menu_names, tried_on_version),
+        ),
+        _section(
+            "SELECTION POLICY",
+            "- The menu below is already filtered to what this GPU can "
+            "execute. Nothing else is filtered: every listed entry is "
+            "selectable, including ones already tried.\n"
+            "- Prefer an entry this operator has not implemented yet. The "
+            "per-entry record below says how many times each was implemented "
+            "and committed.\n"
+            "- An entry that was already implemented on the CURRENT code "
+            "version is still selectable. Re-selecting it means writing a "
+            "DIFFERENT implementation, so treat it as a fresh experiment -- "
+            "especially when the previous attempt failed for implementation "
+            "reasons rather than because the idea cannot help.\n"
+            "- When every entry has been tried, pick the one whose previous "
+            "failure reason is cheapest to fix, not the first one in the "
+            "list.",
         ),
         _section(
             "AVAILABLE OPTIMIZATIONS",

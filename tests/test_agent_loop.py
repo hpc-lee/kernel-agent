@@ -924,14 +924,14 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_tried_entries_are_excluded_until_a_commit(self):
-        """The same code version must never re-run an already tried entry."""
+    async def test_tried_entries_are_reported_not_excluded(self):
+        """Usage on the current version is prompt information, not a filter."""
         await self._initialize()
         self.agent.num_iterations = 3
         choose = AsyncMock(
             side_effect=[
                 TechniqueChoice("algorithmic_changes", "single", "", "g"),
-                TechniqueChoice("stream_compaction", "single", "", "g"),
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
                 TechniqueChoice("fused_operations", "single", "", "g"),
             ]
         )
@@ -943,11 +943,16 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         patches = self._loop_patches(choose, validations)
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             await self.agent.run()
-        excluded = [set(call.kwargs["exclude"]) for call in choose.await_args_list]
-        self.assertEqual(excluded[0], set())
-        self.assertEqual(excluded[1], {"algorithmic_changes"})
+        for call in choose.await_args_list:
+            self.assertNotIn("exclude", call.kwargs)
+        tried = [
+            set(call.kwargs["tried_on_version"])
+            for call in choose.await_args_list
+        ]
+        self.assertEqual(tried[0], set())
+        self.assertEqual(tried[1], {"algorithmic_changes"})
         # the commit at step 2 started a new version: the slate is clean
-        self.assertEqual(excluded[2], set())
+        self.assertEqual(tried[2], set())
         self.assertEqual(self.agent.version_count, 2)
         self.assertEqual(self.agent.tried_on_version, {"fused_operations"})
         entries = [
@@ -1158,60 +1163,25 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.lessons, [])
         self.assertEqual(self.agent.technique_fails, {"stream_compaction": 1})
 
-    async def test_fresh_technique_dropped_after_four_implement_failures(self):
-        """A fresh entry that never produces a kernel is demoted out of the menu.
-
-        Correctness history is what protects an entry: attempts/commits keep it
-        selectable, while only an implementation that has never produced a
-        valid candidate reaches TECHNIQUE_IMPLEMENT_FAILURE_LIMIT.
-        """
-        from src.agents import selection
-
-        bad = "algorithmic_changes"
+    async def test_run_never_stops_before_num_iterations(self):
+        """One bottleneck with one strategy: tried entries stay selectable."""
         await self._initialize()
-        self.agent.num_iterations = 9
-        offered = []
-        e2e = [1.0]
-
-        async def choose(**kwargs):
-            techniques, _ = selection.menu_entries(
-                self.kb,
-                "high_level_inefficiency",
-                "sm_86",
-                exclude=set(kwargs["exclude"]),
-                history=kwargs["history"],
-            )
-            names = [t.name for t in techniques]
-            offered.append(bad in names)
-            pick = bad if bad in names else names[0]
-            return TechniqueChoice(pick, "single", "", "g")
-
-        async def repair(**kwargs):
-            if kwargs["technique"] == bad:
-                raise RuntimeError("FAIL N=2048 offset=0 maxdiff=3.1")
-            e2e[0] *= 0.5  # every other technique commits a new version
-            return validation(f"code-{self.agent.step_count}", e2e[0])
-
-        patches = self._loop_patches(AsyncMock(side_effect=choose), [])
-        with patches[0], patches[1], patches[2], patches[3], patch(
-            "src.agents.selection.repair_until_valid",
-            new=AsyncMock(side_effect=repair),
-        ):
+        self.agent.num_iterations = 3
+        technique = "algorithmic_changes"
+        self.agent.technique_commits[technique] = 2
+        self.agent.technique_attempts[technique] = 2
+        choose = AsyncMock(
+            return_value=TechniqueChoice(technique, "single", "", "g")
+        )
+        validations = [
+            validation(f"c{i}", 0.99) for i in range(3)
+        ]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
             await self.agent.run()
-
-        # bad is offered and chosen on steps 1-4 (fails 1..4): a failed
-        # implementation does not consume the version slot.  From step 5 it
-        # is a fresh entry at the implement-failure limit and is dropped.
-        self.assertEqual(
-            offered[:5], [True, True, True, True, False]
-        )
-        self.assertFalse(any(offered[5:]), offered)
-        self.assertNotIn(bad, self.agent.technique_attempts)
-        self.assertEqual(
-            self.agent.technique_fails[bad],
-            selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT,
-        )
-        self.assertGreaterEqual(self.agent.version_count, 5)
+        self.assertEqual(self.agent.step_count, 3)
+        self.assertEqual(choose.await_count, 3)
+        self.assertEqual(self.agent.version_count, 1)
 
     async def test_failure_notes_filter_and_limit_lessons(self):
         await self._initialize()
@@ -1283,7 +1253,6 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             self.kb,
             "high_level_inefficiency",
             "sm_86",
-            history=self.agent._technique_history(),
         )
         self.assertIn(bad, [t.name for t in techniques])
 
@@ -1324,11 +1293,12 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.selection.generate", new=generate
         ), patches[4]:
             await self.agent.run()
-        excluded = [
-            set(call.kwargs["exclude"]) for call in choose.await_args_list
+        tried = [
+            set(call.kwargs["tried_on_version"])
+            for call in choose.await_args_list
         ]
-        self.assertEqual(excluded[0], set())
-        self.assertNotIn("algorithmic_changes", excluded[1])
+        self.assertEqual(tried[0], set())
+        self.assertNotIn("algorithmic_changes", tried[1])
 
     async def test_failed_validation_does_not_consume_the_version_slot(self):
         await self._initialize()
@@ -1345,54 +1315,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             await self.agent.run()
-        excluded = [
-            set(call.kwargs["exclude"]) for call in choose.await_args_list
+        tried = [
+            set(call.kwargs["tried_on_version"])
+            for call in choose.await_args_list
         ]
         # A failed implementation stays selectable on the same code version.
-        self.assertNotIn("algorithmic_changes", excluded[1])
+        self.assertNotIn("algorithmic_changes", tried[1])
         self.assertEqual(self.agent.tried_on_version, {"stream_compaction"})
-
-    async def test_stops_when_every_category_is_closed(self):
-        """A saturated kernel ends the run instead of idling to the last step."""
-        await self._initialize()
-        self.agent.num_iterations = 30
-        kernel = self.kb.bottlenecks_for_route(Route.KERNEL)
-        self.agent.diagnosed_on_version = {
-            b.name: 3 for b in kernel
-        }
-        choose = AsyncMock()
-        patches = self._loop_patches(choose, [])
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
-            await self.agent.run()
-        choose.assert_not_awaited()
-        self.assertEqual(self.agent.step_count, 1)
-
-    async def test_category_closes_after_three_diagnoses_without_commit(self):
-        await self._initialize()
-        self.agent.num_iterations = 4
-        diagnose_mock = AsyncMock(return_value=diagnosis())
-        choose = AsyncMock(
-            side_effect=[
-                TechniqueChoice(name, "single", "", "g")
-                for name in (
-                    "algorithmic_changes",
-                    "stream_compaction",
-                    "fused_operations",
-                    "redundant_access_elimination",
-                )
-            ]
-        )
-        validations = [validation(f"c{i}", 0.99) for i in range(4)]
-        patches = self._loop_patches(choose, validations)
-        with patches[0], patch(
-            "src.agents.selection.diagnose", new=diagnose_mock
-        ), patches[2], patches[3], patches[4]:
-            await self.agent.run()
-        excluded = [
-            dict(call.kwargs["exclude"]) for call in diagnose_mock.await_args_list
-        ]
-        self.assertNotIn("high_level_inefficiency", excluded[2])
-        self.assertIn("high_level_inefficiency", excluded[3])
 
     async def test_no_technique_stops(self):
         await self._initialize()
@@ -1415,10 +1344,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.agent.run()
         self.assertEqual(self.agent.version_count, 1)
-        # the empty category is closed for this version; the loop went on
-        self.assertEqual(
-            self.agent.diagnosed_on_version["high_level_inefficiency"], 3
-        )
+        # An empty menu skips the step and the loop continues.
         self.assertEqual(self.agent.step_count, 2)
 
 

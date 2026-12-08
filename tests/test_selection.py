@@ -594,39 +594,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             (self.folder / "proposals" / "bottlenecks.jsonl").exists()
         )
 
-    async def test_excluded_category_is_not_offered_or_returned(self):
-        chat = FakeChat(
-            [
-                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
-                "OPERATOR_TYPE: scan\n"
-                "REASON: DRAM bound"
-            ]
-        )
-        prompts = []
-        original = chat.complete
-
-        async def spy(prompt, **kwargs):
-            prompts.append(prompt)
-            return await original(prompt, **kwargs)
-
-        chat.complete = spy
-        result = await diagnose(
-            kb=self.kb,
-            chat=chat,
-            measurement=measurement(),
-            code="code",
-            driver_code="driver",
-            gpu_info="gpu",
-            folder=self.folder,
-            step=4,
-            logger=DummyLogger(),
-            exclude={"memory_bandwidth_saturated": "tried 3 times, no commit"},
-        )
-        self.assertNotEqual(result.bottleneck, "memory_bandwidth_saturated")
-        self.assertIn("NOT SELECTABLE THIS STEP", prompts[0])
-        self.assertIn("tried 3 times, no commit", prompts[0])
-        self.assertNotIn("- memory_bandwidth_saturated: DRAM bandwidth", prompts[0])
-
     async def test_launcher_diagnosis(self):
         chat = FakeChat(
             ["BOTTLENECK: api_overhead_dominant\nOPERATOR: elementwise"]
@@ -741,9 +708,9 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(event["stage"], "technique_llm")
 
-    async def test_previous_technique_excluded(self):
+    async def test_previous_technique_is_still_selectable(self):
         chat = FakeChat(
-            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: repeat"]
+            ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: rework"]
         )
         choice = await choose_technique(
             kb=self.kb,
@@ -758,8 +725,11 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
             previous_technique="algorithmic_changes",
         )
-        self.assertEqual(choice.name, "redundant_computation_elimination")
-        self.assertEqual(choice.kind, "single")
+        self.assertEqual(choice.name, "algorithmic_changes")
+        self.assertIn(
+            "re-selecting `algorithmic_changes` is allowed",
+            chat.prompts[0],
+        )
 
     async def test_combination(self):
         chat = FakeChat(
@@ -804,19 +774,11 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         raw = (self.folder / event["raw_path"]).read_text(encoding="utf-8")
         self.assertEqual(raw, reply)
 
-    async def test_excluded_entry_is_not_offered_or_accepted(self):
-        """An entry tried on this code version is removed, not discouraged."""
+    async def test_tried_entry_is_still_offered_and_accepted(self):
+        """An entry tried on this code version is reported, not removed."""
         chat = FakeChat(
             ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: again"]
         )
-        prompts = []
-        original = chat.complete
-
-        async def spy(prompt, **kwargs):
-            prompts.append(prompt)
-            return await original(prompt, **kwargs)
-
-        chat.complete = spy
         choice = await choose_technique(
             kb=self.kb,
             chat=chat,
@@ -828,33 +790,12 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             folder=self.folder,
             step=3,
             logger=DummyLogger(),
-            exclude={"algorithmic_changes", "stream_compaction"},
+            tried_on_version={"algorithmic_changes", "stream_compaction"},
         )
-        self.assertNotIn(choice.name, {"algorithmic_changes", "stream_compaction"})
-        self.assertNotIn("  - algorithmic_changes:", prompts[0])
-        self.assertNotIn("  - stream_compaction:", prompts[0])
-        self.assertIn("  - fused_operations:", prompts[0])
-
-    async def test_exhausted_menu_returns_none_without_asking(self):
-        chat = FakeChat([])
-        everything = {
-            t.name for t in self.kb.techniques_for("high_level_inefficiency")
-        } | {c.name for c in self.kb.combinations_for("high_level_inefficiency")}
-        choice = await choose_technique(
-            kb=self.kb,
-            chat=chat,
-            diagnosis=diagnosis(),
-            measurement=measurement(),
-            code="code",
-            driver_code="driver",
-            gpu_info="gpu",
-            folder=self.folder,
-            step=9,
-            logger=DummyLogger(),
-            exclude=everything,
-        )
-        self.assertIsNone(choice)
-        self.assertEqual(chat.calls, [])
+        self.assertEqual(choice.name, "algorithmic_changes")
+        self.assertIn("  - algorithmic_changes:", chat.prompts[0])
+        self.assertIn("  - stream_compaction:", chat.prompts[0])
+        self.assertIn("tried on this code version", chat.prompts[0])
 
     async def test_architecture_filter_hides_unusable_entries(self):
         chat = FakeChat(["SELECTED_OPTIMIZATION: wgmma_async\nREASON: hopper"])
@@ -946,69 +887,33 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             "PAST ATTEMPT FAILURES ON THIS OPERATOR", clean_chat.prompts[0]
         )
 
-    def test_tier_ordering_and_implement_failure_elimination(self):
+    def test_menu_entries_returns_every_entry_for_the_gpu(self):
         from src.agents import selection
 
-        history = {
-            "algorithmic_changes": (
-                0,
-                0,
-                selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT,
-            ),
-            "stream_compaction": (1, 0, 5),
-            "fused_operations": (0, 1, 0),
-        }
-        techniques, _ = selection.menu_entries(
-            self.kb,
-            "high_level_inefficiency",
-            "sm_86",
-            history=history,
+        bottleneck = "high_level_inefficiency"
+        techniques, combinations = selection.menu_entries(
+            self.kb, bottleneck, "sm_86"
         )
-        names = [t.name for t in techniques]
-        # A fresh entry at the implement-failure limit is removed; correctness
-        # history (attempts/commits) keeps an entry selectable even with more
-        # failures than that limit.
-        self.assertNotIn("algorithmic_changes", names)
-        self.assertIn("stream_compaction", names)
-        self.assertIn("fused_operations", names)
-        self.assertLess(
-            names.index("stream_compaction"), names.index("fused_operations")
+        expected_techniques = list(
+            dict.fromkeys(
+                t.name
+                for t in self.kb.techniques_for(bottleneck, "sm_86")
+            )
         )
         self.assertEqual(
-            selection.tier("stream_compaction", history),
-            selection.TIER_TRIED,
+            [t.name for t in techniques], expected_techniques
         )
         self.assertEqual(
-            selection.tier("fused_operations", history),
-            selection.TIER_COMMITTED,
+            [c.name for c in combinations],
+            [
+                c.name
+                for c in self.kb.combinations_for(bottleneck, "sm_86")
+            ],
         )
-        self.assertEqual(
-            selection.tier("fresh_entry", history), selection.TIER_FRESH
-        )
-
-    def test_fresh_entry_below_implement_limit_stays_first(self):
-        from src.agents import selection
-
-        history = {
-            "algorithmic_changes": (
-                0,
-                0,
-                selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT - 1,
-            ),
-            "stream_compaction": (1, 0, 0),
-        }
-        techniques, _ = selection.menu_entries(
-            self.kb,
-            "high_level_inefficiency",
-            "sm_86",
-            history=history,
-        )
-        names = [t.name for t in techniques]
-        self.assertIn("algorithmic_changes", names)
-        self.assertLess(
-            names.index("algorithmic_changes"),
-            names.index("stream_compaction"),
-        )
+        # Usage history is no longer an input: a committed entry and one that
+        # failed ten implementations are both still in the list.
+        self.assertIn("algorithmic_changes", expected_techniques)
+        self.assertIn("fused_operations", expected_techniques)
 
     async def test_proposal_is_saved(self):
         chat = FakeChat(

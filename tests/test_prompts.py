@@ -216,23 +216,6 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("driver is fixed", prompt.text)
         self.assertIn("Use exactly these keys", prompt.text)
 
-    def test_launcher_excludes_closed_category(self):
-        prompt = build_launcher_prompt(
-            self.kb,
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            evidence=LAUNCHER_EVIDENCE,
-            exclude={"api_overhead_dominant": "tried on this version"},
-        )
-        self.assertIn("NOT SELECTABLE THIS STEP", self.names(prompt))
-        self.assertIn(
-            "BOTTLENECK: <transfer_bandwidth_limited|no_launcher_bottleneck>",
-            prompt.text,
-        )
-        self.assertIn("api_overhead_dominant: tried on this version", prompt.text)
-        self.assertNotIn("CATEGORY B — API_OVERHEAD_DOMINANT", self.names(prompt))
-
     def test_launcher_omits_kernel_body_and_other_gpu_sections(self):
         code = (
             "__global__ void k() { int kernel_marker = 1; }\n"
@@ -379,24 +362,29 @@ class PromptBoundaryTests(unittest.TestCase):
     def test_render_history_line_reports_implementation_separately(self):
         self.assertEqual(
             render_history_line(None, "x"),
-            " this operator: never implemented",
+            " this operator: never implemented; "
+            "not tried on this code version",
         )
         self.assertEqual(
             render_history_line({}, "x"),
-            " this operator: never implemented",
+            " this operator: never implemented; "
+            "not tried on this code version",
         )
         self.assertEqual(
             render_history_line({"x": (0, 0, 0)}, "x"),
-            " this operator: never implemented",
+            " this operator: never implemented; "
+            "not tried on this code version",
         )
         self.assertEqual(
             render_history_line({"x": (2, 0, 0)}, "x"),
-            " this operator: implemented 2x, committed 0x",
+            " this operator: implemented 2x, committed 0x; "
+            "not tried on this code version",
         )
         self.assertEqual(
-            render_history_line({"x": (2, 0, 1)}, "x"),
+            render_history_line({"x": (2, 0, 1)}, "x", {"x"}),
             " this operator: implemented 2x, committed 0x, "
-            "1x did not compile/pass (no verdict on the idea)",
+            "1x did not compile/pass (no verdict on the idea); "
+            "tried on this code version",
         )
 
     def test_render_history_splits_implemented_and_fresh(self):
@@ -405,15 +393,26 @@ class PromptBoundaryTests(unittest.TestCase):
             "b": (0, 0, 4),
             "c": (0, 0, 0),
         }
-        text = render_history(history, ["a", "b", "c", "d"])
-        self.assertIn(
-            "Already implemented on this operator (measurements exist", text
+        text = render_history(
+            history, ["a", "b", "c", "d"], {"a"}
         )
-        self.assertIn("a (implemented 2x, committed 1x)", text)
-        self.assertIn("Never implemented on this operator: b, c, d", text)
+        self.assertIn(
+            "Already implemented on this operator (information, not a "
+            "prohibition",
+            text,
+        )
+        self.assertIn(
+            "a (implemented 2x, committed 1x; tried on this code version)",
+            text,
+        )
+        self.assertIn(
+            "b (not tried on this code version, 4x did not compile/pass)",
+            text,
+        )
+        self.assertIn("Never implemented on this operator:", text)
         self.assertNotIn("a (implemented", text.split("Never implemented")[1])
 
-    def test_technique_excludes_previous_strategy(self):
+    def test_technique_keeps_previous_strategy_selectable(self):
         prompt = build_technique_prompt(
             self.kb,
             bottleneck="high_level_inefficiency",
@@ -425,8 +424,37 @@ class PromptBoundaryTests(unittest.TestCase):
             previous_technique="algorithmic_changes",
         )
         self.assertIn("PREVIOUS STRATEGY", self.names(prompt))
-        self.assertIn("Do NOT select it again", prompt.text)
-        self.assertNotIn("  - algorithmic_changes:", prompt.text)
+        self.assertIn(
+            "re-selecting `algorithmic_changes` is allowed", prompt.text
+        )
+        self.assertNotIn("Do NOT select it again", prompt.text)
+        self.assertIn("  - algorithmic_changes:", prompt.text)
+
+    def test_prompt_lists_usage_stats_and_allows_reselection(self):
+        prompt = build_technique_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+            previous_technique="algorithmic_changes",
+            history={
+                "algorithmic_changes": (2, 1, 2),
+                "fused_operations": (0, 0, 0),
+            },
+            tried_on_version={"algorithmic_changes"},
+        )
+        self.assertIn("SELECTION POLICY", self.names(prompt))
+        self.assertIn("implemented 2x, committed 1x", prompt.text)
+        self.assertIn("2x did not compile/pass", prompt.text)
+        self.assertIn("tried on this code version", prompt.text)
+        self.assertIn("not tried on this code version", prompt.text)
+        self.assertIn(
+            "re-selecting `algorithmic_changes` is allowed", prompt.text
+        )
+        self.assertNotIn("Do NOT select it again", prompt.text)
 
     def test_launcher_technique_has_combinations_but_no_kernel_stats(self):
         prompt = build_technique_prompt(

@@ -69,11 +69,6 @@ __all__ = [
     "commit_rule_text",
     "bare_launcher",
     "menu_entries",
-    "tier",
-    "TIER_FRESH",
-    "TIER_TRIED",
-    "TIER_COMMITTED",
-    "TECHNIQUE_IMPLEMENT_FAILURE_LIMIT",
     "operator_type_hint",
     "repair_stop_text",
     "stopped_on_llm_fault",
@@ -88,22 +83,6 @@ TOP_K_COVERAGE_THRESHOLD = 0.80
 # A direction that fails to produce a valid candidate this many times in a row
 # is treated as a harness/selection fault, not a bad candidate.
 DIRECTION_FAILURE_LIMIT = 3
-# Tiers, not a blacklist. A technique is demoted once it has produced a
-# correct kernel on this version and measured no gain; it stays selectable
-# because the next code version can change the answer. Nothing is ever
-# removed for failing to compile: a compile error says the implementation was
-# wrong, not that the idea is -- in this project's history a technique failed
-# six times and then committed a 63x kernel on the seventh.
-TIER_FRESH = 0      # never produced a correct kernel here
-TIER_TRIED = 1      # correct, measured, no commit
-TIER_COMMITTED = 2  # correct and committed
-
-# A fresh entry that keeps failing to produce any kernel is still demoted, so
-# a technique the model cannot implement stops crowding out the rest.
-TECHNIQUE_IMPLEMENT_FAILURE_LIMIT = 4
-# A bottleneck that is re-diagnosed this many times with no commit forces the
-# next diagnosis to switch categories.
-BOTTLENECK_SWITCH_LIMIT = 3
 # Identical consecutive error reports tolerated inside one repair loop.
 REPEAT_ERROR_LIMIT = 2
 EMPTY_RESPONSE_FALLBACK = "no LLM answer"
@@ -276,65 +255,22 @@ def menu_entries(
     kb: KnowledgeBase,
     bottleneck: str,
     gpu_sm: str = "",
-    exclude=(),
-    history=None,
 ):
-    """Selectable (techniques, combinations) under one bottleneck.
+    """Every entry mounted under one bottleneck that this GPU can run.
 
-    Drops only what cannot be selected at all: entries the target GPU cannot
-    run, and entries in ``exclude`` (already used on the current code
-    version). Nothing is dropped for having failed before -- a technique that
-    already produced a correct kernel is demoted, not removed, because the
-    menu it came from is the only one this bottleneck offers. Ordering by
-    ``tier`` puts the untried entries first.
+    The only filter is the architecture whitelist; usage history is not a
+    gate and is reported to the model in the prompt instead. Entries are
+    returned in knowledge-base order.
     """
-    blocked = set(exclude)
-
-    def usable(name: str) -> bool:
-        if name in blocked:
-            return False
-        if history:
-            attempts, commits, failures = history.get(name, (0, 0, 0))
-            if (
-                not attempts
-                and not commits
-                and failures >= TECHNIQUE_IMPLEMENT_FAILURE_LIMIT
-            ):
-                return False
-        return True
-
     techniques = []
     seen = set()
     for technique in kb.techniques_for(bottleneck, gpu_sm):
-        if technique.name in seen or not usable(technique.name):
+        if technique.name in seen:
             continue
         seen.add(technique.name)
         techniques.append(technique)
-    techniques.sort(key=lambda t: tier(t.name, history))
-    combinations = [
-        combination
-        for combination in kb.combinations_for(bottleneck, gpu_sm)
-        if usable(combination.name)
-    ]
-    combinations.sort(key=lambda c: tier(c.name, history))
+    combinations = list(kb.combinations_for(bottleneck, gpu_sm))
     return techniques, combinations
-
-
-def tier(name: str, history) -> int:
-    """How much this entry has already been tried on this operator.
-
-    Lower is preferred. Only a correct kernel counts as a try: a compile or
-    numerics failure leaves the entry in TIER_FRESH, because the idea has not
-    been tested yet, only the implementation.
-    """
-    if not history:
-        return TIER_FRESH
-    attempts, commits, _ = history.get(name, (0, 0, 0))
-    if commits:
-        return TIER_COMMITTED
-    if attempts:
-        return TIER_TRIED
-    return TIER_FRESH
 
 
 _BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
@@ -683,18 +619,15 @@ async def diagnose(
     logger,
     model: str = "",
     history: str = "",
-    exclude=None,
     verification_warning: str = "",
     deadline: float | None = None,
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
-    ``exclude`` maps category name -> reason; those categories are removed
-    from the menu and cannot be returned. ``verification_warning`` is
-    prepended to the evidence shown to the model (empty when verification is
-    sound); the Measurement object itself is not mutated.
+    ``verification_warning`` is prepended to the evidence shown to the model
+    (empty when verification is sound); the Measurement object itself is not
+    mutated.
     """
-    exclude = dict(exclude or {})
     evidence = _with_verification_warning(
         measurement.evidence, verification_warning
     )
@@ -712,7 +645,6 @@ async def diagnose(
             gpu_info=gpu_info,
             evidence=evidence,
             history=history,
-            exclude=exclude,
         )
     else:
         operator_hint = operator_type_hint(driver_code)
@@ -732,16 +664,11 @@ async def diagnose(
             evidence=evidence,
             ncu_kernels=measurement.ncu_kernels,
             history=history,
-            exclude=exclude,
             profiler_digest=digest,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
-    names = [
-        bottleneck.name
-        for bottleneck in candidates
-        if bottleneck.name not in exclude
-    ]
+    names = [bottleneck.name for bottleneck in candidates]
     if not names:
         raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
 
@@ -885,30 +812,24 @@ async def choose_technique(
     previous_technique: str = "",
     gpu_sm: str = "",
     history=None,
-    exclude=(),
+    tried_on_version=(),
     verification_warning: str = "",
     deadline: float | None = None,
     family: str = "",
     failure_notes: str = "",
 ) -> Optional[TechniqueChoice]:
-    """Pick one technique or combination; None means the menu is exhausted.
+    """Pick one technique or combination; None means the menu is empty.
 
-    ``exclude`` holds the entries already tried on the current code version:
-    the code has not changed since, so re-running them repeats the experiment.
-    They are removed from the menu, not merely discouraged. ``family`` selects
-    an optional operator-family playbook for the prompt.
+    ``history`` and ``tried_on_version`` are usage statistics passed to the
+    prompt as soft guidance; no entry is filtered for having been tried.
+    ``family`` selects an optional operator-family playbook for the prompt.
     """
     evidence = _with_verification_warning(
         measurement.evidence, verification_warning
     )
     info = kb.bottleneck(diagnosis.bottleneck)
     playbook = kb.playbook(family)
-    blocked = set(exclude)
-    if previous_technique:
-        blocked.add(previous_technique)
-    techniques, combinations = menu_entries(
-        kb, info.name, gpu_sm, exclude=blocked, history=history
-    )
+    techniques, combinations = menu_entries(kb, info.name, gpu_sm)
     if not techniques and not combinations:
         return None
 
@@ -924,6 +845,7 @@ async def choose_technique(
         target_kernel=diagnosis.target_kernel or "",
         previous_technique=previous_technique,
         history=history,
+        tried_on_version=tried_on_version,
         techniques=techniques,
         combinations=combinations,
         playbook=playbook.text if playbook else "",
