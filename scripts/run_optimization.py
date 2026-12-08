@@ -119,7 +119,9 @@ async def process_problem(
                     format=config.CUSTOM_LOGGER_FORMAT,
                     filter=lambda record: record["extra"].get("problem_id")
                     == problem_id,
-                    mode="w",
+                    # A resumed operator appends to its existing run.log; a
+                    # fresh run starts over (its folder was just cleared).
+                    mode="a" if use_resume else "w",
                 )
 
                 # Fresh: compile + validate the seed, repair if needed,
