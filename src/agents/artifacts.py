@@ -27,7 +27,6 @@ __all__ = [
     "commit_version",
     "write_current",
     "write_step_input",
-    "write_latest_valid",
     "save_proposal",
 ]
 
@@ -236,19 +235,6 @@ def write_current(folder: Path, code: str) -> Path:
 
 def write_step_input(folder: Path, code: str) -> Path:
     path = Path(folder) / "step_input.cu"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(code, encoding="utf-8")
-    return path
-
-
-def write_latest_valid(folder: Path, code: str) -> Path:
-    """The latest validated kernel: the working code and the resume point.
-
-    ``current.cu`` is overwritten by failed repair attempts; this copy is
-    only written after a candidate passed validation, so it is always a
-    correct kernel.
-    """
-    path = Path(folder) / "latest_valid.cu"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(code, encoding="utf-8")
     return path

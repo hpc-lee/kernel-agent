@@ -109,20 +109,20 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(state, "technique_attempts"))
         self.assertFalse(hasattr(state, "lessons"))
         self.assertEqual(state.current_e2e, self.agent.current_e2e)
-        self.assertEqual(state.current_e2e, 0.99)
+        self.assertEqual(state.current_e2e, 1.0)
         self.assertEqual(
             state.initial_e2e, self.agent.initial_e2e
         )
-        # Step 2 was correct but not committed; its code is the resume code.
-        latest = self.folder / "latest_valid.cu"
-        self.assertEqual(latest.read_text(), "c2")
+        # Steps 1-2 were correct but not committed: the baseline code is
+        # still V0, the last committed version.
+        v0 = self.folder / "V0" / "init.cu"
         self.assertEqual(
             state.current_code_sha,
-            hashlib.sha256(latest.read_bytes()).hexdigest(),
+            hashlib.sha256(v0.read_bytes()).hexdigest(),
         )
 
-    async def test_failed_step_keeps_the_previous_valid_code(self):
-        """Step N's ten failed attempts must not replace the resume code."""
+    async def test_failed_step_keeps_the_committed_baseline(self):
+        """A failed step changes no code; the checkpoint stays on V*."""
         self.agent.num_iterations = 2
         await self._initialize(self.agent)
         choose = AsyncMock(
@@ -141,13 +141,12 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
 
         state = load_state(self.folder)
         self.assertEqual(state.next_step, 3)
-        latest = self.folder / "latest_valid.cu"
-        self.assertEqual(latest.read_text(), "c1")
+        v0 = self.folder / "V0" / "init.cu"
         self.assertEqual(
             state.current_code_sha,
-            hashlib.sha256(latest.read_bytes()).hexdigest(),
+            hashlib.sha256(v0.read_bytes()).hexdigest(),
         )
-        self.assertEqual(state.current_e2e, 0.99)
+        self.assertEqual(state.current_e2e, 1.0)
 
     async def test_resume_continues_from_saved_step(self):
         self.agent.num_iterations = 5
@@ -180,10 +179,10 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             await resumed.initialize(resume=True)
         repair.assert_not_awaited()
         compile_mock.assert_awaited_once()
-        # Resume uses the step-2 code (validated, not committed).
-        self.assertEqual(resumed.init_code, "c2")
+        # Resume uses the last committed version, not the uncommitted c2.
+        self.assertEqual(resumed.init_code, "__global__ void k(){}\n")
         self.assertEqual(
-            compile_mock.await_args.args[1], self.folder / "latest_valid.cu"
+            compile_mock.await_args.args[1], self.folder / "V0" / "init.cu"
         )
         self.assertEqual(resumed.step_count, 2)
         self.assertEqual(resumed.version_count, 1)
@@ -251,14 +250,13 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         for child in version_dir.iterdir():
             child.unlink()
         version_dir.rmdir()
-        (self.folder / "latest_valid.cu").unlink()
 
         resumed = self._make_agent()
         resumed.num_iterations = 2
         with patch("src.agents.agent.compile_cu", new=AsyncMock()):
             with self.assertRaises(ResumeError) as caught:
                 await resumed.initialize(resume=True)
-        self.assertIn("saved working code", str(caught.exception))
+        self.assertIn("is missing", str(caught.exception))
 
     async def test_state_write_failure_does_not_abort_run(self):
         self.agent.num_iterations = 2
