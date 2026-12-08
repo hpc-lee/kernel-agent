@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): shared_memory_tiling -> double_buffering -> cp_async_pipelining
 - Target architecture: sm_80
+- Applicable SM: all
 - Bottleneck type: memory latency (tile loads are not overlapped with compute)
 
 ## Principle

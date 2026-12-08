@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_35+ (CDP1); sm_90+ (improved CDP2)
+- Applicable SM: all
 - Bottleneck type: API overhead / CPU-GPU round-trip latency
 
 ## Principle

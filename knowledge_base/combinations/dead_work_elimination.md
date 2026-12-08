@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): algorithmic_changes -> redundant_computation_elimination -> stream_compaction
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: high-level inefficiency (the kernel performs work that does not contribute to the result)
 
 ## Principle

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from .errors import FailureKind
+from .gpu_models import GPU_CAPABILITIES
 
 __all__ = [
     "KnowledgeError",
@@ -25,10 +26,16 @@ __all__ = [
     "CombinationDoc",
     "BindRule",
     "KnowledgeBase",
-    "arch_compatible",
+    "applicable",
     "STRATEGY_SECTIONS",
     "COMBINATION_SECTIONS",
 ]
+
+# Every SM target the GPU table can resolve to; the Applicable SM whitelist
+# may only name these.
+_GPU_TARGETS = frozenset(
+    entry["target"] for entry in GPU_CAPABILITIES.values()
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = REPO_ROOT / "knowledge_base"
@@ -150,6 +157,7 @@ class StrategyDoc:
     sections: dict[str, str]
     generation_excerpt: str
     target_arch: str = ""
+    applicable_sm: frozenset[str] | None = None
     include_code_example: bool = True
 
 
@@ -160,6 +168,7 @@ class CombinationDoc:
     members: tuple[str, ...]
     generation_excerpt: str
     target_arch: str = ""
+    applicable_sm: frozenset[str] | None = None
     include_code_example: bool = True
 
 
@@ -239,7 +248,8 @@ def _require_target_arch(source: str, sections: dict[str, str]) -> str:
     if re.search(r"sm_\d+a\s*\+", lower):
         raise KnowledgeError(
             f"{source}: an 'a' variant is architecture-exact; write "
-            f"'sm_90a' or 'sm_90+', not {value!r}"
+            f"'sm_90a' or 'sm_90+', not {value!r} - filtering uses the "
+            "'Applicable SM' whitelist"
         )
     # Angle-bracket placeholders such as ``<arch or "all">`` must not pass;
     # comparison operators in the prose ("asyncEngineCount >= 1") are fine.
@@ -258,6 +268,42 @@ def _require_target_arch(source: str, sections: dict[str, str]) -> str:
     return value
 
 
+def _require_applicable_sm(
+    source: str, sections: dict[str, str]
+) -> frozenset[str] | None:
+    """Parse the ``Applicable SM`` whitelist; ``None`` means every SM.
+
+    This line is the only filtering source of truth.  A missing line is a
+    load error: silently treating it as "all" would offer architecture-
+    specific code to a card that cannot run it.
+    """
+    overview = sections.get("Overview", "")
+    match = re.search(r"Applicable SM:\s*(.+)", overview or "", re.I)
+    if not match:
+        raise KnowledgeError(
+            f"{source}: Overview is missing an 'Applicable SM:' line"
+        )
+    value = re.sub(r"^[\s`*\-]+", "", match.group(1))
+    value = re.sub(r"[\s`*]+$", "", value)
+    if not value:
+        raise KnowledgeError(
+            f"{source}: Applicable SM is empty"
+        )
+    if value.lower() == "all":
+        return None
+    targets = [
+        token
+        for token in re.split(r"[,\s]+", value.lower())
+        if token
+    ]
+    unknown = sorted({token for token in targets if token not in _GPU_TARGETS})
+    if unknown:
+        raise KnowledgeError(
+            f"{source}: Applicable SM names unknown targets: {unknown}"
+        )
+    return frozenset(targets)
+
+
 def _parse_sm(value: str) -> tuple[Optional[int], bool]:
     """``sm_90a`` -> (90, True); None when there is no sm token."""
     match = re.search(r"sm_(\d+)([a-z]?)", (value or "").lower())
@@ -266,87 +312,19 @@ def _parse_sm(value: str) -> tuple[Optional[int], bool]:
     return int(match.group(1)), match.group(2) == "a"
 
 
-def _parse_sm_tokens(value: str) -> list[tuple[int, bool]]:
-    """All ``sm_<number>[a]`` tokens in a Target architecture line.
+def applicable(sm_list: frozenset[str] | None, gpu_sm: str) -> bool:
+    """Whether an Applicable SM whitelist admits ``gpu_sm``.
 
-    A line may list several families (for example
-    ``sm_90a, sm_100a, sm_101a, sm_103a, sm_120a``); taking only the first
-    token would hide the later entries.  Duplicates are removed while order
-    is preserved.
+    ``None`` means every SM.  An empty ``gpu_sm`` disables filtering (the
+    runtime refuses to start without ``GPU_SM``).  Otherwise this is strict
+    membership only: no numeric floor and no family inference.
     """
-    tokens: list[tuple[int, bool]] = []
-    for number, suffix in re.findall(
-        r"sm_(\d+)([a-z]?)", (value or "").lower()
-    ):
-        token = (int(number), suffix == "a")
-        if token not in tokens:
-            tokens.append(token)
-    return tokens
-
-
-def _arch_family(number: int) -> str:
-    if number < 90:
-        return "pre_hopper"
-    if number == 90:
-        return "hopper"
-    if number in (100, 101, 103):
-        return "blackwell_dc"
-    if number == 120:
-        return "blackwell_consumer"
-    return "other"
-
-
-def _arch_token_compatible(
-    doc_number: int,
-    doc_a: bool,
-    target_number: int,
-    target_a: bool,
-) -> bool:
-    """Whether one documented SM token is usable on one target SM."""
-    if doc_number > target_number:
-        return False
-    doc_family = _arch_family(doc_number)
-    target_family = _arch_family(target_number)
-    if doc_family == "pre_hopper":
-        # Generic sm_80/sm_86/sm_89 features remain available on newer SMs.
+    if sm_list is None:
         return True
-    if doc_family == "hopper":
-        if doc_a:
-            # wgmma features are sm_90a-specific and do not follow the floor.
-            return target_family == "hopper" and target_a
-        # sm_90+ generic features (TMA, clusters, mbarrier) exist on newer SMs.
-        return target_family in ("hopper", "blackwell_dc", "blackwell_consumer")
-    if doc_family == "blackwell_dc":
-        return target_family == "blackwell_dc" and (not doc_a or target_a)
-    if doc_family == "blackwell_consumer":
-        return target_family == "blackwell_consumer" and (not doc_a or target_a)
-    return True
-
-
-def arch_compatible(target_arch: str, gpu_sm: str) -> bool:
-    """Whether a Target architecture line can run on ``gpu_sm``.
-
-    Numeric ``sm_NN`` is not a total order.  ``sm_120`` is consumer
-    Blackwell, not a superset of ``sm_100a``; ``sm_90a`` features (wgmma)
-    do not follow the numeric floor to later architectures.  A line may list
-    several compatible tokens (``sm_90a, sm_100a, sm_103a, sm_120a``); the
-    document is usable when any token matches.  An empty ``gpu_sm`` disables
-    the filter.
-    """
-    targets = _parse_sm_tokens(gpu_sm)
-    if not targets:
+    gpu_sm = (gpu_sm or "").strip().lower()
+    if not gpu_sm:
         return True
-    line = (target_arch or "").strip().lower()
-    if not line or line.startswith("all"):
-        return True
-    docs = _parse_sm_tokens(line)
-    if not docs:
-        return True
-    return any(
-        _arch_token_compatible(doc_number, doc_a, target_number, target_a)
-        for doc_number, doc_a in docs
-        for target_number, target_a in targets
-    )
+    return gpu_sm in sm_list
 
 
 def _generation_excerpt(
@@ -510,6 +488,7 @@ class KnowledgeBase:
                 )
             _validate_code_example(path.name, sections)
             target_arch = _require_target_arch(path.name, sections)
+            applicable_sm = _require_applicable_sm(path.name, sections)
             name = path.stem
             include_code = _needs_code_example(name, sections, target_arch)
             generation = _generation_excerpt(sections, include_code)
@@ -518,6 +497,7 @@ class KnowledgeBase:
                 sections=sections,
                 generation_excerpt=generation,
                 target_arch=target_arch,
+                applicable_sm=applicable_sm,
                 include_code_example=include_code,
             )
         self._strategy_docs = docs
@@ -537,6 +517,7 @@ class KnowledgeBase:
                 )
             _validate_code_example(path.name, sections)
             target_arch = _require_target_arch(path.name, sections)
+            applicable_sm = _require_applicable_sm(path.name, sections)
             match = re.search(
                 r"Members \(in application order\):\s*(.+)", text, re.I
             )
@@ -556,6 +537,7 @@ class KnowledgeBase:
                 members=members,
                 generation_excerpt=generation,
                 target_arch=target_arch,
+                applicable_sm=applicable_sm,
                 include_code_example=include_code,
             )
         self._combinations = combinations
@@ -839,12 +821,14 @@ class KnowledgeBase:
     ) -> list[TechniqueRef]:
         """Techniques mounted under a bottleneck, usable on ``gpu_sm``.
 
-        An empty ``gpu_sm`` disables the architecture filter.
+        An empty ``gpu_sm`` disables the Applicable SM filter.
         """
         techniques = []
         for technique in self.bottleneck(bottleneck).techniques:
             doc = self._strategy_docs.get(technique.name)
-            if doc is not None and not arch_compatible(doc.target_arch, gpu_sm):
+            if doc is not None and not applicable(
+                doc.applicable_sm, gpu_sm
+            ):
                 continue
             techniques.append(technique)
         return techniques
@@ -922,15 +906,7 @@ class KnowledgeBase:
         combinations = []
         for name in self.bottleneck(bottleneck).combinations:
             combination = self._combinations[name]
-            if not arch_compatible(combination.target_arch, gpu_sm):
-                continue
-            if any(
-                member in self._strategy_docs
-                and not arch_compatible(
-                    self._strategy_docs[member].target_arch, gpu_sm
-                )
-                for member in combination.members
-            ):
+            if not applicable(combination.applicable_sm, gpu_sm):
                 continue
             combinations.append(combination)
         return combinations

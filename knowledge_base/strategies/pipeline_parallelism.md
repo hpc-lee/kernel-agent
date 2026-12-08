@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (requires a device with asyncEngineCount >= 1)
+- Applicable SM: all
 - Bottleneck type: PCIe transfer / compute-transfer overlap
 
 ## Principle

@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_80+ (hardware-accelerated `cp.async`); all (software pipelining)
+- Applicable SM: all
 - Bottleneck type: mixed compute + memory (hybrid bound)
 
 ## Principle

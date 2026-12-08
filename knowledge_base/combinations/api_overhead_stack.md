@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): stream_ordered_allocation -> cuda_graphs
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: API overhead (launcher-side: launch latency and allocation churn dominate)
 
 ## Principle

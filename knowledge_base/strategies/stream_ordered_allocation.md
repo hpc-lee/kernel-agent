@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (introduced in CUDA 11.2+)
+- Applicable SM: all
 - Bottleneck type: API overhead (frequent memory allocation/deallocation)
 
 ## Principle

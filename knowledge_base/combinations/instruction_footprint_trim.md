@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): loop_fusion_optimization -> constant_memory_usage -> loop_unrolling
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: instruction cache (the hot path's instruction footprint exceeds the instruction cache, so fetch stalls starve issue)
 
 ## Principle

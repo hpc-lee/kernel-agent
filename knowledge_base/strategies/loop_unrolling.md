@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: compute throughput / instruction latency / loop overhead
 
 ## Principle

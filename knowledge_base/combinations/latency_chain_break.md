@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): multiple_accumulators -> instruction_reordering -> fma_conversion
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: dependency latency (a long serial arithmetic chain leaves the pipelines idle between dependent operations)
 
 ## Principle

@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): persistent_kernels -> workload_balancing -> tail_effect_mitigation -> atomic_optimization -> grid_wave_alignment
 - Target architecture: all
+- Applicable SM: sm_90a
 - Bottleneck type: insufficient parallelism / load imbalance / atomic contention (Stream-K assigns partial tiles to balance waves and reduce atomic pressure)
 
 ## Principle

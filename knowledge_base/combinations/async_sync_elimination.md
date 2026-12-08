@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): async_pipeline_sync_reduction -> warp_specialization
 - Target architecture: sm_90a
+- Applicable SM: sm_90a
 - Bottleneck type: synchronization (block-wide barriers serialize the sm_90a pipeline)
 
 ## Principle

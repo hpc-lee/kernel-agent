@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: parallelism / tail effect (the last wave is underfull)
 
 ## Principle

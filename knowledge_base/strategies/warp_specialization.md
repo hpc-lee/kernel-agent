@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_90+ (Hopper and Blackwell, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible)
+- Applicable SM: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
 - Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
 
 ## Principle

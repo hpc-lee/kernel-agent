@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): transfer_optimization -> pipeline_parallelism -> asynchronous_execution
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: transfer bandwidth (host-device staging copies serialize with compute)
 
 ## Principle

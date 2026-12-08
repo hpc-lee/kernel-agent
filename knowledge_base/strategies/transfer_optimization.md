@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: PCIe transfer bandwidth / transfer overhead
 
 ## Principle

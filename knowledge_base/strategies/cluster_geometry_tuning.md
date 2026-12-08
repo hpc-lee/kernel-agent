@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_90+ (Thread Block Clusters)
+- Applicable SM: all
 - Bottleneck type: parallelism / data locality
 
 ## Principle

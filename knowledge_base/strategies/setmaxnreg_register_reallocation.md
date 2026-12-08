@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants)
+- Applicable SM: sm_90a
 - Bottleneck type: occupancy / register resources (warp specialization scenarios)
 
 ## Principle

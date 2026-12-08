@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: API overhead / CPU-GPU synchronization latency
 
 ## Principle

@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (warp tiling is a general hierarchical tiling technique for GEMM/convolution)
+- Applicable SM: all
 - Bottleneck type: compute throughput / shared memory bandwidth (work distribution and data reuse among warps within a CTA)
 
 ## Principle

@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_80+ (cp.async hardware-accelerated instructions)
+- Applicable SM: all
 - Bottleneck type: memory latency / memory bandwidth (global→shared copy path)
 
 ## Principle

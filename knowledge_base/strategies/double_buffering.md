@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory latency (latency exposed by serialized load-then-compute)
 
 ## Principle

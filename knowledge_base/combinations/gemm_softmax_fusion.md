@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): fused_operations -> warp_reduction_pattern -> warp_level_primitives -> fast_math_optimization
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: hybrid (GEMM epilogue and softmax are separate kernels; the intermediate round-trip limits both sides)
 
 ## Principle

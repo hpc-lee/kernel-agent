@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory bandwidth (inefficient global memory access)
 
 ## Principle

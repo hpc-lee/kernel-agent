@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation)
+- Applicable SM: all
 - Bottleneck type: synchronization overhead (replacing __syncthreads() spin barriers with mbarrier phase synchronization)
 
 ## Principle

@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> wgmma_async -> multi_stage_software_pipeline
 - Target architecture: sm_90a
+- Applicable SM: sm_90a
 - Bottleneck type: compute throughput (Hopper GEMM without warp specialization; TMA producer and wgmma consumer share warps)
 
 ## Principle

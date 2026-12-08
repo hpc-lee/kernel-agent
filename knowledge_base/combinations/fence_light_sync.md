@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): reduce_synchronization_frequency -> warp_level_synchronization -> cooperative_groups
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory fence / synchronization (fences and block barriers serialize the hot loop)
 
 ## Principle

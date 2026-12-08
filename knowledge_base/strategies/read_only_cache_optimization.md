@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_35+ (Kepler and later, for the read-only cache path; the `__ldg`
+- Applicable SM: all
 - Bottleneck type: memory bandwidth / L1 cache efficiency
 
 ## Principle

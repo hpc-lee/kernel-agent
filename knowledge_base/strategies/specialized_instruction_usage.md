@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (bit operations available on all architectures; some special instructions have a minimum architecture)
+- Applicable SM: all
 - Bottleneck type: compute throughput / branch overhead (replacing multi-instruction sequences or branches with single special instructions)
 
 ## Principle

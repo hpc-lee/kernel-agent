@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: occupancy (jointly limited by registers / shared memory / block size)
 
 ## Principle

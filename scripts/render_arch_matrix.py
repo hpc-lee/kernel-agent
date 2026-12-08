@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Render docs/knowledge-base-arch-matrix.md from the knowledge base.
 
-The matrix is generated, not hand-maintained: a test compares the rendered
-text with the checked-in file, so the two cannot drift.
+The matrix is generated from each document's ``Applicable SM`` whitelist,
+not hand-maintained: a test compares the rendered text with the checked-in
+file, so the two cannot drift.
 """
 import sys
 from pathlib import Path
@@ -10,26 +11,45 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.agents.knowledge import KnowledgeBase, arch_compatible  # noqa: E402
+from src.agents.knowledge import KnowledgeBase, applicable  # noqa: E402
 
 OUTPUT = ROOT / "docs" / "knowledge-base-arch-matrix.md"
 
-# The SM tiers shown in the tables.  The first column of the GPU table is the
-# deployment target; the route is the tensor-core path available there.
-TARGETS = (
-    ("A40", "sm_86", "mma.sync (Ampere Tensor Cores)"),
-    ("A100", "sm_80", "mma.sync (Ampere Tensor Cores)"),
-    ("H100/H200", "sm_90a", "wgmma (Hopper)"),
-    ("B100/B200", "sm_100a", "tcgen05 (Blackwell datacenter)"),
-    ("B300", "sm_103a", "tcgen05 (Blackwell datacenter)"),
-    ("RTX 50", "sm_120a", "mma.sync (consumer Blackwell; no tcgen05)"),
+# Every SM target the GPU table can resolve to.
+SM_TIERS = (
+    "sm_80",
+    "sm_86",
+    "sm_89",
+    "sm_90a",
+    "sm_100a",
+    "sm_103a",
+    "sm_110a",
+    "sm_120a",
+    "sm_121a",
 )
-SM_TIERS = [sm for _, sm, _ in TARGETS]
+# Deployment targets shown in the count summary.
+GPU_TARGETS = (
+    ("A40", "sm_86"),
+    ("A100", "sm_80"),
+    ("H100/H200", "sm_90a"),
+    ("B200", "sm_100a"),
+    ("B300", "sm_103a"),
+    ("GB300", "sm_103a"),
+    ("Jetson Thor", "sm_110a"),
+    ("RTX 50", "sm_120a"),
+    ("GB10", "sm_121a"),
+)
 FILTER_TIERS = ("sm_86", "sm_90a", "sm_100a", "sm_120a")
 
 
-def _cell(target_arch: str, sm: str) -> str:
-    return "✓" if arch_compatible(target_arch, sm) else "·"
+def _cell(sm_list, sm: str) -> str:
+    return "✓" if applicable(sm_list, sm) else "·"
+
+
+def _sm_text(sm_list) -> str:
+    if sm_list is None:
+        return "all"
+    return ", ".join(sm for sm in SM_TIERS if sm in sm_list)
 
 
 def _escape(value: str) -> str:
@@ -49,32 +69,30 @@ def render(kb: KnowledgeBase | None = None) -> str:
         "",
         "# Knowledge-base architecture matrix",
         "",
-        "Generated from `knowledge_base/`; rerun "
-        "`python3 scripts/render_arch_matrix.py` after changing a Target "
-        "architecture line.",
+        "Generated from each document's `Applicable SM` whitelist; rerun "
+        "`python3 scripts/render_arch_matrix.py` after changing one.",
         "",
-        "## GPU models and selectable entries",
+        "## Selectable counts per deployment target",
         "",
-        "| GPU | SM | Tensor-core route | Selectable strategies | Selectable combinations |",
-        "| --- | --- | --- | ---: | ---: |",
+        "| GPU | SM | Selectable strategies | Selectable combinations |",
+        "| --- | --- | ---: | ---: |",
     ]
-    for gpu, sm, route in TARGETS:
+    for gpu, sm in GPU_TARGETS:
         strategy_count = sum(
-            1 for doc in strategies if arch_compatible(doc.target_arch, sm)
+            1 for doc in strategies if applicable(doc.applicable_sm, sm)
         )
         combination_count = sum(
-            1 for doc in combinations if arch_compatible(doc.target_arch, sm)
+            1 for doc in combinations if applicable(doc.applicable_sm, sm)
         )
         lines.append(
-            f"| {gpu} | {sm} | {route} | {strategy_count} | "
-            f"{combination_count} |"
+            f"| {gpu} | {sm} | {strategy_count} | {combination_count} |"
         )
 
     lines += [
         "",
         "## Strategy and combination availability",
         "",
-        "| Kind | Entry | Target architecture | "
+        "| Kind | Entry | Applicable SM | "
         + " | ".join(SM_TIERS)
         + " |",
         "| --- | --- | --- | "
@@ -84,43 +102,43 @@ def render(kb: KnowledgeBase | None = None) -> str:
     for kind, docs in (("strategy", strategies), ("combination", combinations)):
         for doc in docs:
             cells = " | ".join(
-                _cell(doc.target_arch, sm) for sm in SM_TIERS
+                _cell(doc.applicable_sm, sm) for sm in SM_TIERS
             )
             lines.append(
                 f"| {kind} | `{doc.name}` | "
-                f"{_escape(doc.target_arch)} | {cells} |"
+                f"{_escape(_sm_text(doc.applicable_sm))} | {cells} |"
             )
 
-    lines += ["", "## Entries excluded by the SM filter", ""]
+    lines += ["", "## Entries excluded by the SM whitelist", ""]
     for sm in FILTER_TIERS:
         excluded_strategies = [
             doc.name
             for doc in strategies
-            if not arch_compatible(doc.target_arch, sm)
+            if not applicable(doc.applicable_sm, sm)
         ]
         excluded_combinations = [
             doc.name
             for doc in combinations
-            if not arch_compatible(doc.target_arch, sm)
+            if not applicable(doc.applicable_sm, sm)
         ]
         strategies_text = ", ".join(excluded_strategies) or "none"
         combinations_text = ", ".join(excluded_combinations) or "none"
-        lines.append(f"- **{sm}**: strategies — {strategies_text}; "
-                     f"combinations — {combinations_text}")
+        lines.append(
+            f"- **{sm}**: strategies — {strategies_text}; "
+            f"combinations — {combinations_text}"
+        )
         lines.append("")
 
     lines += [
         "## Semantics",
         "",
-        "- A bare `sm_NN` (or `sm_NN+`) is a floor: it is usable on that SM "
-        "and newer architecture families.",
-        "- An `a` variant (`sm_90a`, `sm_100a`, `sm_101a`, `sm_103a`, "
-        "`sm_120a`) is architecture-exact: it does not follow the numeric "
-        "floor. `sm_90a` is not usable on `sm_100a`; `sm_100a` is not usable "
-        "on `sm_120a`.",
-        "- Multiple tokens in one Target architecture line are alternatives: "
-        "any match admits the entry (the most permissive token wins).",
-        "- An empty `gpu_sm` disables filtering inside `arch_compatible`; the "
+        "- `Applicable SM: all` means every supported SM.",
+        "- Otherwise the line is an explicit whitelist: an SM is selectable "
+        "only when it appears in the list. There is no numeric-floor or "
+        "architecture-family inference.",
+        "- Multiple entries are alternatives; the whitelist itself is the "
+        "complete set.",
+        "- An empty `gpu_sm` disables filtering inside `applicable`; the "
         "runtime refuses to start with an empty `GPU_SM`, so production runs "
         "are always filtered.",
     ]

@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (texture capabilities vary slightly across generations)
+- Applicable SM: all
 - Bottleneck type: memory latency / irregular read-only access
 
 ## Principle

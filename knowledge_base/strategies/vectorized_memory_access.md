@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory bandwidth / instruction throughput (too many address computations and load instructions)
 
 ## Principle

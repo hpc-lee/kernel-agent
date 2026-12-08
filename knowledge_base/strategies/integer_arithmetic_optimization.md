@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: compute throughput / integer instruction efficiency
 
 ## Principle

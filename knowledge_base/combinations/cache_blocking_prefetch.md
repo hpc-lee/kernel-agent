@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): cache_blocking_algorithms -> prefetching_strategies -> double_buffering
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory latency (repeated tile reads are not hidden by L1/L2)
 
 ## Principle

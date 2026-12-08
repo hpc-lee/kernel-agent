@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_90+ (Hopper / H100 / H200 / B100 / B200)
+- Applicable SM: all
 - Bottleneck type: API overhead / cross-kernel dependency latency
 
 ## Principle

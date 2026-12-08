@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): grid_wave_alignment -> tail_effect_mitigation
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: wave quantization (the last partial wave leaves SMs idle)
 
 ## Principle

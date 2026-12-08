@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: warp divergence / load imbalance / compute efficiency
 
 ## Principle

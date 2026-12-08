@@ -2,171 +2,174 @@
 
 # Knowledge-base architecture matrix
 
-Generated from `knowledge_base/`; rerun `python3 scripts/render_arch_matrix.py` after changing a Target architecture line.
+Generated from each document's `Applicable SM` whitelist; rerun `python3 scripts/render_arch_matrix.py` after changing one.
 
-## GPU models and selectable entries
+## Selectable counts per deployment target
 
-| GPU | SM | Tensor-core route | Selectable strategies | Selectable combinations |
-| --- | --- | --- | ---: | ---: |
-| A40 | sm_86 | mma.sync (Ampere Tensor Cores) | 90 | 22 |
-| A100 | sm_80 | mma.sync (Ampere Tensor Cores) | 90 | 22 |
-| H100/H200 | sm_90a | wgmma (Hopper) | 97 | 32 |
-| B100/B200 | sm_100a | tcgen05 (Blackwell datacenter) | 98 | 27 |
-| B300 | sm_103a | tcgen05 (Blackwell datacenter) | 98 | 27 |
-| RTX 50 | sm_120a | mma.sync (consumer Blackwell; no tcgen05) | 96 | 24 |
+| GPU | SM | Selectable strategies | Selectable combinations |
+| --- | --- | ---: | ---: |
+| A40 | sm_86 | 92 | 22 |
+| A100 | sm_80 | 92 | 22 |
+| H100/H200 | sm_90a | 97 | 32 |
+| B200 | sm_100a | 97 | 25 |
+| B300 | sm_103a | 97 | 25 |
+| GB300 | sm_103a | 97 | 25 |
+| Jetson Thor | sm_110a | 97 | 25 |
+| RTX 50 | sm_120a | 95 | 22 |
+| GB10 | sm_121a | 95 | 22 |
 
 ## Strategy and combination availability
 
-| Kind | Entry | Target architecture | sm_86 | sm_80 | sm_90a | sm_100a | sm_103a | sm_120a |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| strategy | `SIMD_operations` | sm_53+ (half2 vector arithmetic, e.g., `__hfma2`); sm_80+ best for BF16 and overall performance | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `access_pattern_swizzling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `adaptive_block_sizing` | all (occupancy APIs require CUDA 6.5+; cluster-aware sizing requires sm_90+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `algorithmic_changes` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `algorithmic_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `algorithmic_register_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `async_pipeline_sync_reduction` | sm_80+ for hardware mbarrier (cuda::pipeline / cuda::barrier-based memcpy_async also runs on sm_70+ with software emulation) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `asynchronous_execution` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `atomic_optimization` | sm_70+ (aggregated atomics via `__match_any_sync` / `__ballot_sync`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `bank_conflict_padding` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `block_reduction_pattern` | all (the warp shuffle optimization requires sm_30+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `block_size_adaptation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `branch_reduction_techniques` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `broadcast_optimization` | all (mechanisms differ slightly by architecture) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cache_access_hints` | sm_70+ (Volta and later; some features available on sm_35+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cache_aware_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cache_blocking_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cluster_geometry_tuning` | sm_90+ (Thread Block Clusters) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `compression_techniques` | all (FP8 requires sm_89+; INT4/sparsity each have their own architecture requirements) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `constant_memory_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cooperative_groups` | sm_60+ (basic Cooperative Groups support); sm_90+ for Thread Block Clusters | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cp_async_pipelining` | sm_80+ (cp.async hardware-accelerated instructions) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cuda_graphs` | all (introduced in CUDA 10.0; mature in CUDA 11+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `data_compression` | all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `data_layout_transformation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `data_structure_optimizations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `double_buffering` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `dynamic_parallelism` | sm_35+ (CDP1); sm_90+ (improved CDP2) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `dynamic_shared_memory` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `dynamic_smem_opt_in` | sm_70+ (Volta and later) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `fast_math_optimization` | all (all architectures provide fast math instructions, but the exact instruction set varies by architecture) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `fma_conversion` | all (FMA instructions supported since Fermi, sm_20) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `fused_operations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `grid_size_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `grid_wave_alignment` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `hierarchical_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `instruction_level_parallelism` | all (all architectures benefit; deeper-pipelined architectures benefit more) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `instruction_reordering` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `instruction_scheduling_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `integer_arithmetic_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `l2_cache_persistence` | sm_80+ (Ampere and newer; some features available since sm_70) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `launch_bounds_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `loop_fusion_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `loop_unrolling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `mathematical_transformation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `memory_coalescing_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `memory_compute_overlap` | sm_80+ (hardware-accelerated `cp.async`); all (software pipelining) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `memory_layout_permutation` | all (TMA swizzle modes are architecture-specific; the layout concept is universal) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `mma_sync_instructions` | sm_70+ (`mma.sync` m8n8k4; sm_75+ adds m16n8k8; sm_80+ supports the richer shape and precision set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `multi_stage_software_pipeline` | sm_80+ (with `cp.async` hardware asynchronous copies); sm_70 can emulate in software | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `multiple_accumulators` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `occupancy_api_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `occupancy_memory_codesign` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `persistent_kernels` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `pipeline_parallelism` | all (requires a device with asyncEngineCount >= 1) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `predicated_execution` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `prefetching_strategies` | all (software prefetch); sm_80+ has hardware-accelerated cp.async | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `programmatic_dependent_launch` | sm_90+ (Hopper / H100 / H200 / B100 / B200) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `read_only_cache_optimization` | sm_35+ (Kepler and later, for the read-only cache path; the `__ldg | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `reduce_synchronization_frequency` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `redundant_access_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `redundant_computation_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `register_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `register_pressure_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `resource_balanced_design` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `setmaxnreg_register_reallocation` | sm_90a, sm_100a, sm_101a, sm_103a, sm_120a (Hopper and Blackwell a-variants) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `shared_memory_blocking` | all (dynamic shared memory above 48 KB requires opt-in on all archs; TMA-based blocking is sm_90+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `shared_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `shared_memory_reuse` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `shared_memory_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `specialized_instruction_usage` | all (bit operations available on all architectures; some special instructions have a minimum architecture) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `spill_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `stream_compaction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `stream_ordered_allocation` | all (introduced in CUDA 11.2+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tail_effect_mitigation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tcgen05_blackwell` | sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores) | · | · | · | ✓ | ✓ | · |
-| strategy | `temporal_locality_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tensor_core_precision_tuning` | sm_70+ (Tensor Core precision support expands across architectures; sm_80+ has the richest set) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tensor_core_utilization` | sm_70+ (Volta and later all have Tensor Cores) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `texture_memory_usage` | all (texture capabilities vary slightly across generations) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `thread_block_cluster` | sm_90+ (Hopper / H100 / H200 / B100 / B200) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `thread_coarsening` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tma_async_copy` | sm_90+ (Hopper's Tensor Memory Accelerator) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tma_swizzle_bank_conflicts` | sm_90+ (Hopper / H100 Tensor Memory Accelerator) | · | · | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tmem_allocation_tuning` | sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores + TMEM) | · | · | · | ✓ | ✓ | · |
-| strategy | `transfer_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `unified_memory_optimization` | all (full Unified Memory support requires the device properties in Programming Guide §24.1.1, e.g., pageableMemoryAccess = 1, typically Pascal sm_60+ on 64-bit Linux; other platforms support managed memory with reduced features) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `variable_scoping_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `vectorized_memory_access` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_level_primitives` | sm_50+ (warp shuffle supported since sm_50; the `*_sync` variants must be used on sm_70+) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_level_synchronization` | sm_5.0+ for warp shuffle functions (Programming Guide §10.22); on Volta (sm_70) and later, Independent Thread Scheduling makes explicit `_sync` variants and `__syncwarp()` mandatory; Cooperative Groups requires CUDA 9+ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_reduction_pattern` | sm_50+ (`__shfl_down_sync` requires compute capability 5.0 and above) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_specialization` | sm_90+ (Hopper and Blackwell, paired with TMA and mbarrier; on sm_80 a software-simulated barrier pattern is possible) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_tiling` | all (warp tiling is a general hierarchical tiling technique for GEMM/convolution) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `wgmma_async` | sm_90a (Hopper H100/H200 only; Blackwell datacenter uses tcgen05_blackwell) | · | · | ✓ | · | · | · |
-| strategy | `work_distribution_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `workload_balancing` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `workload_restructuring` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `zero_copy_memory` | all (the device must support mapped page-locked memory, i.e., `cudaDeviceProp.canMapHostMemory == 1`) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `ampere_3xtf32_gemm` | sm_80 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `api_overhead_stack` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `async_sync_elimination` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `cache_blocking_prefetch` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `cluster_coordination` | sm_90 | · | · | ✓ | ✓ | ✓ | ✓ |
-| combination | `contiguous_tensor_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `dead_work_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `divergence_instruction_balance` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `fence_light_sync` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `gemm_softmax_fusion` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `instruction_footprint_trim` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `latency_chain_break` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `latency_hiding_upgrade_path` | sm_80 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `memory_compute_overlap_pipeline` | sm_80 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `occupancy_codesign` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `pcie_transfer_pipeline` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `setmaxnreg_ws_reallocation` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `shared_memory_tiled_swizzle` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `sm100_gemm_blockscaled_fp8` | sm_100a, sm_101a, sm_103a | · | · | · | ✓ | ✓ | · |
-| combination | `sm100_gemm_mixed_tma_cpasync` | sm_100a, sm_101a, sm_103a | · | · | · | ✓ | ✓ | · |
-| combination | `sm100_gemm_tcgen05_mainline` | sm_100a, sm_101a, sm_103a | · | · | · | ✓ | ✓ | · |
-| combination | `sm80_gemm_cpasync_multistage` | sm_80+ (Ampere and newer; cp.async hardware instructions require sm_80) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `sm90_gemm_cpasync_warpspecialized` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `sm90_gemm_mixed_input` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `sm90_gemm_sparse` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `sm90_gemm_tma_no_ws` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `sm90_gemm_tma_warpspecialized` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `sm90_persistent_ws_rasterized` | sm_90a | · | · | ✓ | · | · | · |
-| combination | `spill_free_kernel` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `splitk_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `streamk_load_balanced` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `tiled_double_buffered_cpasync` | sm_80 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `tma_multicast_swizzle` | sm_90 | · | · | ✓ | ✓ | ✓ | ✓ |
-| combination | `two_stage_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `wave_quantization_fix` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Kind | Entry | Applicable SM | sm_80 | sm_86 | sm_89 | sm_90a | sm_100a | sm_103a | sm_110a | sm_120a | sm_121a |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| strategy | `SIMD_operations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `access_pattern_swizzling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `adaptive_block_sizing` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `algorithmic_changes` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `algorithmic_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `algorithmic_register_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `async_pipeline_sync_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `asynchronous_execution` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `atomic_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `bank_conflict_padding` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `block_reduction_pattern` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `block_size_adaptation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `branch_reduction_techniques` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `broadcast_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cache_access_hints` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cache_aware_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cache_blocking_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cluster_geometry_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `compression_techniques` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `constant_memory_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cooperative_groups` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cp_async_pipelining` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cuda_graphs` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `data_compression` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `data_layout_transformation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `data_structure_optimizations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `double_buffering` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `dynamic_parallelism` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `dynamic_shared_memory` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `dynamic_smem_opt_in` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `fast_math_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `fma_conversion` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `fused_operations` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `grid_size_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `grid_wave_alignment` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `hierarchical_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `instruction_level_parallelism` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `instruction_reordering` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `instruction_scheduling_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `integer_arithmetic_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `l2_cache_persistence` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `launch_bounds_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `loop_fusion_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `loop_unrolling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `mathematical_transformation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `memory_coalescing_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `memory_compute_overlap` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `memory_layout_permutation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `mma_sync_instructions` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `multi_stage_software_pipeline` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `multiple_accumulators` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `occupancy_api_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `occupancy_memory_codesign` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `persistent_kernels` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `pipeline_parallelism` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `predicated_execution` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `prefetching_strategies` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `programmatic_dependent_launch` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `read_only_cache_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `reduce_synchronization_frequency` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `redundant_access_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `redundant_computation_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `register_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `register_pressure_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `resource_balanced_design` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `setmaxnreg_register_reallocation` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| strategy | `shared_memory_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `shared_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `shared_memory_reuse` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `shared_memory_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `specialized_instruction_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `spill_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `stream_compaction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `stream_ordered_allocation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tail_effect_mitigation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tcgen05_blackwell` | sm_100a, sm_103a, sm_110a | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| strategy | `temporal_locality_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tensor_core_precision_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tensor_core_utilization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `texture_memory_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `thread_block_cluster` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `thread_coarsening` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tma_async_copy` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tma_swizzle_bank_conflicts` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tmem_allocation_tuning` | sm_100a, sm_103a, sm_110a | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| strategy | `transfer_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `unified_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `variable_scoping_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `vectorized_memory_access` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_level_primitives` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_level_synchronization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_reduction_pattern` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_specialization` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `wgmma_async` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| strategy | `work_distribution_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `workload_balancing` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `workload_restructuring` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `zero_copy_memory` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `ampere_3xtf32_gemm` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `api_overhead_stack` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `async_sync_elimination` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `cache_blocking_prefetch` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `cluster_coordination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `contiguous_tensor_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `dead_work_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `divergence_instruction_balance` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `fence_light_sync` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `gemm_softmax_fusion` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `instruction_footprint_trim` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `latency_chain_break` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `latency_hiding_upgrade_path` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `memory_compute_overlap_pipeline` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `occupancy_codesign` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `pcie_transfer_pipeline` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `setmaxnreg_ws_reallocation` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `shared_memory_tiled_swizzle` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `sm100_gemm_blockscaled_fp8` | sm_100a, sm_103a, sm_110a | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm100_gemm_mixed_tma_cpasync` | sm_100a, sm_103a, sm_110a | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm100_gemm_tcgen05_mainline` | sm_100a, sm_103a, sm_110a | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm80_gemm_cpasync_multistage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `sm90_gemm_cpasync_warpspecialized` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `sm90_gemm_mixed_input` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `sm90_gemm_sparse` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `sm90_gemm_tma_no_ws` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `sm90_gemm_tma_warpspecialized` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `sm90_persistent_ws_rasterized` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `spill_free_kernel` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `splitk_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `streamk_load_balanced` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `tiled_double_buffered_cpasync` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `tma_multicast_swizzle` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
+| combination | `two_stage_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `wave_quantization_fix` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-## Entries excluded by the SM filter
+## Entries excluded by the SM whitelist
 
-- **sm_86**: strategies — cluster_geometry_tuning, programmatic_dependent_launch, setmaxnreg_register_reallocation, tcgen05_blackwell, thread_block_cluster, tma_async_copy, tma_swizzle_bank_conflicts, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, cluster_coordination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, tma_multicast_swizzle
+- **sm_86**: strategies — setmaxnreg_register_reallocation, tcgen05_blackwell, tma_async_copy, tma_swizzle_bank_conflicts, tmem_allocation_tuning, warp_specialization, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
 
 - **sm_90a**: strategies — tcgen05_blackwell, tmem_allocation_tuning; combinations — sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline
 
-- **sm_100a**: strategies — wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized
+- **sm_100a**: strategies — setmaxnreg_register_reallocation, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
 
-- **sm_120a**: strategies — tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized
+- **sm_120a**: strategies — setmaxnreg_register_reallocation, tcgen05_blackwell, tmem_allocation_tuning, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
 
 ## Semantics
 
-- A bare `sm_NN` (or `sm_NN+`) is a floor: it is usable on that SM and newer architecture families.
-- An `a` variant (`sm_90a`, `sm_100a`, `sm_101a`, `sm_103a`, `sm_120a`) is architecture-exact: it does not follow the numeric floor. `sm_90a` is not usable on `sm_100a`; `sm_100a` is not usable on `sm_120a`.
-- Multiple tokens in one Target architecture line are alternatives: any match admits the entry (the most permissive token wins).
-- An empty `gpu_sm` disables filtering inside `arch_compatible`; the runtime refuses to start with an empty `GPU_SM`, so production runs are always filtered.
+- `Applicable SM: all` means every supported SM.
+- Otherwise the line is an explicit whitelist: an SM is selectable only when it appears in the list. There is no numeric-floor or architecture-family inference.
+- Multiple entries are alternatives; the whitelist itself is the complete set.
+- An empty `gpu_sm` disables filtering inside `applicable`; the runtime refuses to start with an empty `GPU_SM`, so production runs are always filtered.

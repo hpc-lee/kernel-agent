@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_70+ (Volta and later all have Tensor Cores)
+- Applicable SM: all
 - Bottleneck type: compute throughput (FMA/arithmetic-instruction-bound, Tensor Cores underused)
 
 ## Principle

@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> wgmma_async -> register_blocking -> tma_swizzle_bank_conflicts
 - Target architecture: sm_90a
+- Applicable SM: sm_90a
 - Bottleneck type: compute throughput (Hopper warp-specialized TMA GEMM mainloop)
 
 ## Principle

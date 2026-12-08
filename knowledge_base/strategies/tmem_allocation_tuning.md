@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_100a / sm_101a / sm_103a (Blackwell B100/B200/B300 datacenter, 5th-generation Tensor Cores + TMEM)
+- Applicable SM: sm_100a, sm_103a, sm_110a
 - Bottleneck type: compute throughput / on-chip storage (TMEM 256 KB/CTA is a scarce resource; poor allocation limits tile size)
 
 ## Principle

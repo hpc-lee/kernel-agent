@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all (quantization/sparsity apply broadly; hardware Compute Data Compression requires devices reporting CU_DEVICE_ATTRIBUTE_GENERIC_COMPRESSION_SUPPORTED, e.g., A100/H100; 2:4 structured sparsity requires Ampere+ Sparse Tensor Cores)
+- Applicable SM: all
 - Bottleneck type: memory bandwidth / transfer bandwidth (PCIe/HBM)
 
 ## Principle

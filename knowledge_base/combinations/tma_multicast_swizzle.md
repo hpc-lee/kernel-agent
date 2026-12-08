@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): thread_block_cluster -> tma_async_copy -> tma_swizzle_bank_conflicts
 - Target architecture: sm_90
+- Applicable SM: sm_90a
 - Bottleneck type: shared-memory bandwidth / L2 (TMA multicast removes redundant tile fetches; swizzle removes bank conflicts)
 
 ## Principle

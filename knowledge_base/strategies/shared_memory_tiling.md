@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory bandwidth (data reused, repeated global reads)
 
 ## Principle

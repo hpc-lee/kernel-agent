@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): vectorized_memory_access -> memory_coalescing_optimization -> block_reduction_pattern -> instruction_reordering -> grid_size_optimization
 - Target architecture: all
+- Applicable SM: all
 - Bottleneck type: memory bandwidth / LSU throughput / insufficient parallelism (vectorized coalesced loads and a block reduction raise throughput and fill the grid)
 
 ## Principle

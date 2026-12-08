@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: sm_90+ (Hopper's Tensor Memory Accelerator)
+- Applicable SM: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
 - Bottleneck type: memory bandwidth / instruction throughput (global<->shared copies consume thread instructions)
 
 ## Principle
