@@ -9,8 +9,11 @@ from src.agents.errors import CompileError, LintError, NcuError
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
+    _driver_dtype,
     direction_error_type,
+    operator_type_hint,
     repair_stop_text,
+    saturation_settled,
     Diagnosis,
     Measurement,
     NO_LAUNCHER_BOTTLENECK,
@@ -36,6 +39,58 @@ class DummyLogger:
 
     def error(self, *args, **kwargs):
         pass
+
+
+SATURATED_FP16_SUMMARY = """Kernel: k
+  Compute (SM) throughput: 50.0 %
+  Memory throughput (SOL): 40.0 %
+  DRAM throughput: 35.0 %
+  Achieved Occupancy: 60.0 %
+  Waves per SM: 8.0
+  Tensor core utilization: 92.0 %
+  FMA (FP32) pipe utilization: 10.0 %
+  Global load coalescing (sectors/request): 4.0
+  Shared memory bank conflicts: 0
+  Local memory load sectors (register spills): 0
+  Stall: long scoreboard (memory latency): 20.0 %"""
+
+FP32_LANE_SUMMARY = SATURATED_FP16_SUMMARY.replace(
+    "Tensor core utilization: 92.0 %", "Tensor core utilization: 0.0 %"
+).replace(
+    "FMA (FP32) pipe utilization: 10.0 %",
+    "FMA (FP32) pipe utilization: 92.0 %",
+)
+
+
+class SaturationBridgeTests(unittest.TestCase):
+    def test_operator_type_hint_reads_tensor_reference_calls(self):
+        self.assertEqual(operator_type_hint("at::matmul(a, b)"), "gemm")
+        self.assertEqual(operator_type_hint("torch::conv2d(x, w)"), "conv")
+        self.assertEqual(
+            operator_type_hint("torch::add(a, b) + at::relu(x)"), ""
+        )
+        self.assertEqual(operator_type_hint(""), "")
+
+    def test_driver_dtype_buckets(self):
+        self.assertEqual(_driver_dtype("at::kFloat16"), "fp16")
+        self.assertEqual(_driver_dtype("at::kHalf"), "fp16")
+        self.assertEqual(_driver_dtype("at::kBFloat16"), "bf16")
+        self.assertEqual(_driver_dtype("at::kFloat64"), "fp32")
+        self.assertEqual(_driver_dtype("at::kFloat"), "fp32")
+        self.assertEqual(_driver_dtype(""), "fp32")
+
+    def test_saturation_settled_requires_no_blockers(self):
+        self.assertTrue(
+            saturation_settled(
+                SATURATED_FP16_SUMMARY, "at::kHalf", "gemm"
+            )
+        )
+        self.assertFalse(
+            saturation_settled(FP32_LANE_SUMMARY, "at::kFloat", "gemm")
+        )
+        self.assertFalse(saturation_settled("", "at::kHalf", "gemm"))
+        # Never raises, even on garbage.
+        self.assertFalse(saturation_settled("garbage", "at::kHalf", "gemm"))
 
 
 class FakeChat:
@@ -368,6 +423,32 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
+
+    async def test_kernel_diagnosis_injects_the_lane_check(self):
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: compute_throughput_saturated\n"
+                "OPERATOR_TYPE: GEMM\n"
+                "REASON: tensor pipe idle"
+            ]
+        )
+        await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=replace(
+                measurement(), ncu_summary=FP32_LANE_SUMMARY
+            ),
+            code="code",
+            driver_code="void f(){ at::matmul(a, b); at::kFloat x; }",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        prompt = chat.prompts[0]
+        self.assertIn("SATURATION CHECK:", prompt)
+        self.assertIn("tf32_lane_available", prompt)
+        self.assertIn("lane change", prompt)
 
     async def test_kernel_diagnosis_selects_target_kernel(self):
         chat = FakeChat(
@@ -792,7 +873,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sm90_gemm_tma_warpspecialized", prompts[0])
         self.assertIn("  - tensor_core_utilization:", prompts[0])
 
-    async def test_twice_failed_entry_is_blacklisted(self):
+    async def test_tried_entry_is_demoted_not_blacklisted(self):
         chat = FakeChat(
             ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: retry"]
         )
@@ -809,7 +890,73 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
             history={"algorithmic_changes": (2, 0, 2)},
         )
-        self.assertNotEqual(choice.name, "algorithmic_changes")
+        # A correct kernel was produced twice, so the entry is TIER_TRIED and
+        # stays selectable despite its failures.
+        self.assertEqual(choice.name, "algorithmic_changes")
+
+    def test_tier_ordering_and_implement_failure_elimination(self):
+        from src.agents import selection
+
+        history = {
+            "algorithmic_changes": (
+                0,
+                0,
+                selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT,
+            ),
+            "stream_compaction": (1, 0, 5),
+            "fused_operations": (0, 1, 0),
+        }
+        techniques, _ = selection.menu_entries(
+            self.kb,
+            "high_level_inefficiency",
+            "sm_86",
+            history=history,
+        )
+        names = [t.name for t in techniques]
+        # A fresh entry at the implement-failure limit is removed; correctness
+        # history (attempts/commits) keeps an entry selectable even with more
+        # failures than that limit.
+        self.assertNotIn("algorithmic_changes", names)
+        self.assertIn("stream_compaction", names)
+        self.assertIn("fused_operations", names)
+        self.assertLess(
+            names.index("stream_compaction"), names.index("fused_operations")
+        )
+        self.assertEqual(
+            selection.tier("stream_compaction", history),
+            selection.TIER_TRIED,
+        )
+        self.assertEqual(
+            selection.tier("fused_operations", history),
+            selection.TIER_COMMITTED,
+        )
+        self.assertEqual(
+            selection.tier("fresh_entry", history), selection.TIER_FRESH
+        )
+
+    def test_fresh_entry_below_implement_limit_stays_first(self):
+        from src.agents import selection
+
+        history = {
+            "algorithmic_changes": (
+                0,
+                0,
+                selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT - 1,
+            ),
+            "stream_compaction": (1, 0, 0),
+        }
+        techniques, _ = selection.menu_entries(
+            self.kb,
+            "high_level_inefficiency",
+            "sm_86",
+            history=history,
+        )
+        names = [t.name for t in techniques]
+        self.assertIn("algorithmic_changes", names)
+        self.assertLess(
+            names.index("algorithmic_changes"),
+            names.index("stream_compaction"),
+        )
 
     async def test_proposal_is_saved(self):
         chat = FakeChat(
@@ -1010,6 +1157,37 @@ class EarlyStopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(await self._check(chat))
         self.assertEqual(chat.calls, ["early_stop"])
+
+    async def test_saturation_and_unexplored_routes_are_injected(self):
+        chat = FakeChat(
+            [
+                "STOP: false\n"
+                "LIMITING_RESOURCE: compute\n"
+                "CONFIDENCE: high\n"
+                "REASON: still testing"
+            ]
+        )
+        await should_stop_early(
+            chat=chat,
+            measurement=replace(
+                measurement(), ncu_summary=SATURATED_FP16_SUMMARY
+            ),
+            code="code",
+            driver_code="void f(){ at::kHalf x; }",
+            gpu_info="gpu",
+            initial_e2e=2.0,
+            current_e2e=1.0,
+            version_count=3,
+            step=6,
+            logger=DummyLogger(),
+            operator_type="gemm",
+            unexplored_routes="- memory_bandwidth_saturated",
+        )
+        prompt = chat.prompts[0]
+        self.assertIn("SATURATION CHECK:", prompt)
+        self.assertIn("UNEXPLORED ROUTES:", prompt)
+        self.assertIn("SATURATED", prompt)
+        self.assertIn("memory_bandwidth_saturated", prompt)
 
     async def test_low_confidence_continues(self):
         chat = FakeChat(

@@ -1,0 +1,187 @@
+import unittest
+
+from src.agents.saturation import CEILING_PCT, check_saturation
+
+
+def ncu_summary(
+    *,
+    tensor=None,
+    fma=None,
+    compute=None,
+    memory=None,
+    dram=None,
+    occupancy=None,
+    waves=None,
+    coalescing=None,
+    bank=None,
+    spill=None,
+    stall=None,
+):
+    """Build a profiling.py-style NCU summary with the requested metrics."""
+    lines = ["Kernel: k"]
+    for label, value, unit in (
+        ("Compute (SM) throughput", compute, "%"),
+        ("Memory throughput (SOL)", memory, "%"),
+        ("DRAM throughput", dram, "%"),
+        ("Achieved Occupancy", occupancy, "%"),
+        ("Waves per SM", waves, ""),
+        ("Tensor core utilization", tensor, "%"),
+        ("FMA (FP32) pipe utilization", fma, "%"),
+        ("Global load coalescing (sectors/request)", coalescing, ""),
+        ("Shared memory bank conflicts", bank, ""),
+        ("Local memory load sectors (register spills)", spill, ""),
+    ):
+        if value is not None:
+            lines.append(f"  {label}: {value} {unit}".rstrip())
+    if stall is not None:
+        lines.append(
+            f"  Stall: long scoreboard (memory latency): {stall} %"
+        )
+    return "\n".join(lines)
+
+
+CLEAR = dict(
+    compute=50.0,
+    memory=40.0,
+    dram=35.0,
+    occupancy=60.0,
+    waves=8.0,
+    coalescing=4.0,
+    bank=0,
+    spill=0,
+)
+
+
+class SaturationTests(unittest.TestCase):
+    def test_fp32_gemm_tensor_idle_is_a_lane_change(self):
+        verdict = check_saturation(
+            ncu_summary(tensor=0.0, fma=92.0, stall=30.0, **CLEAR),
+            "fp32",
+            "gemm",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertTrue(
+            any(b.startswith("tf32_lane_available") for b in verdict.blockers),
+            verdict.blockers,
+        )
+        rendered = verdict.render()
+        self.assertIn("lane change", rendered)
+        self.assertIn("tf32_lane_available", rendered)
+        self.assertIn("NOT SETTLED", rendered)
+
+    def test_fp16_gemm_at_the_ceiling_is_saturated(self):
+        verdict = check_saturation(
+            ncu_summary(tensor=92.0, fma=10.0, stall=20.0, **CLEAR),
+            "fp16",
+            "gemm",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertEqual(verdict.blockers, ())
+        rendered = verdict.render()
+        self.assertIn("tensor core pipe", rendered)
+        self.assertIn("SATURATED", rendered)
+        self.assertIn("top stall", rendered)
+
+    def test_removable_blockers_keep_a_ceiling_kernel_unsettled(self):
+        verdict = check_saturation(
+            ncu_summary(
+                tensor=90.0,
+                fma=10.0,
+                compute=50.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=10.0,
+                waves=0.5,
+                coalescing=8.0,
+                bank=512,
+                spill=64,
+            ),
+            "bf16",
+            "conv",
+        )
+        self.assertFalse(verdict.saturated)
+        joined = " ".join(verdict.blockers)
+        for token in (
+            "low_occupancy",
+            "tail_effect",
+            "uncoalesced_global_loads",
+            "shared_memory_bank_conflicts",
+            "register_spills",
+        ):
+            self.assertIn(token, joined)
+
+    def test_unparseable_metrics_do_not_raise_and_are_not_settled(self):
+        for summary in (
+            "",
+            "Kernel: k\nno usable metrics here",
+            "Kernel: k\nN/A: N/A",
+        ):
+            verdict = check_saturation(summary, "fp16", "gemm")
+            self.assertFalse(verdict.saturated)
+            self.assertTrue(
+                any(
+                    b.startswith("insufficient_ncu_metrics")
+                    for b in verdict.blockers
+                ),
+                verdict.blockers,
+            )
+            self.assertIn("insufficient_ncu_metrics", verdict.render())
+
+    def test_missing_blocker_metric_is_insufficient_not_saturated(self):
+        summary = ncu_summary(
+            tensor=95.0,
+            fma=10.0,
+            compute=50.0,
+            memory=40.0,
+            dram=35.0,
+            waves=8.0,
+            coalescing=4.0,
+            bank=0,
+            spill=0,
+        )  # occupancy missing
+        verdict = check_saturation(summary, "fp16", "gemm")
+        self.assertFalse(verdict.saturated)
+        self.assertTrue(
+            any(
+                b.startswith("insufficient_ncu_metrics")
+                and "Achieved Occupancy" in b
+                for b in verdict.blockers
+            ),
+            verdict.blockers,
+        )
+
+    def test_threshold_boundary(self):
+        at = check_saturation(
+            ncu_summary(tensor=CEILING_PCT, fma=10.0, **CLEAR),
+            "fp16",
+            "gemm",
+        )
+        below = check_saturation(
+            ncu_summary(tensor=CEILING_PCT - 0.1, fma=10.0, **CLEAR),
+            "fp16",
+            "gemm",
+        )
+        self.assertTrue(at.saturated)
+        self.assertFalse(below.saturated)
+
+    def test_non_tensor_operator_uses_the_memory_or_compute_ceiling(self):
+        verdict = check_saturation(
+            ncu_summary(
+                compute=30.0,
+                memory=88.0,
+                dram=80.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertIn("not tensor-core math", verdict.render())
+
+
+if __name__ == "__main__":
+    unittest.main()

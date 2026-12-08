@@ -469,6 +469,7 @@ class KernelAgent:
         current_e2e: float,
         measurement=None,
         deadline: float | None = None,
+        operator_type: str = "",
     ) -> selection.EarlyStopDecision:
         """Ask whether the current kernel is at its practical ceiling.
 
@@ -507,6 +508,7 @@ class KernelAgent:
                 ),
                 verification_warning=self._verification_warning(),
                 deadline=deadline,
+                operator_type=operator_type,
                 logger=self.agent_logger,
             )
         except Exception as exc:
@@ -816,13 +818,10 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     deadline=llm_clock(),
                 )
-                # Only a produced candidate counts as a try. A generation or
-                # LLM fault says nothing about the technique, so it must not
-                # consume this version's single slot for it, nor inflate the
-                # attempt history that the technique prompt reads.
-                self.technique_attempts[choice.name] = (
-                    self.technique_attempts.get(choice.name, 0) + 1
-                )
+                # A produced candidate consumes this version's single slot for
+                # the technique, but the attempt history counts only correct
+                # kernels: a compile or numerics failure leaves the entry
+                # fresh so the menu's implement-failure rule can demote it.
                 self.tried_on_version.add(choice.name)
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -842,6 +841,11 @@ class KernelAgent:
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
                     deadline=llm_clock(),
+                )
+                # A correct kernel is the only thing that counts as a try for
+                # tier ordering and the implement-failure rule.
+                self.technique_attempts[choice.name] = (
+                    self.technique_attempts.get(choice.name, 0) + 1
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -954,12 +958,11 @@ class KernelAgent:
                 self.tried_on_version.clear()
                 self.diagnosed_on_version.clear()
                 self.lessons.clear()
-                # technique_fails is deliberately NOT cleared here. A technique
-                # is tried at most once per version, so its second failure can
-                # only come after a commit; resetting the count on commit caps
-                # it at 1 and makes TECHNIQUE_FAILURE_LIMIT unreachable. The
-                # streak ends only when that technique itself yields a valid
-                # candidate (see above).
+                # technique_fails is deliberately NOT cleared here. It counts
+                # implement failures for an entry that has never produced a
+                # valid candidate; a commit by a different technique does not
+                # make those failures go away. The streak ends only when that
+                # technique itself yields a valid candidate (see above).
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,
@@ -1069,7 +1072,19 @@ class KernelAgent:
                 else config.EARLY_STOP_DROUGHT
             )
             ask = committed or drought >= threshold
-            if self.step_count >= config.EARLY_STOP_MIN_STEPS and ask:
+            # The step floor exists to avoid asking before there is evidence.
+            # A profile that has already settled the ceiling question is that
+            # evidence, so it waives the floor for this step.
+            settled = False
+            if ask:
+                settled = selection.saturation_settled(
+                    measurement.ncu_summary or "",
+                    self.test_code,
+                    diagnosis.operator_type or "",
+                )
+            if (
+                self.step_count >= config.EARLY_STOP_MIN_STEPS or settled
+            ) and ask:
                 if not committed:
                     # The code and its profile are unchanged, so asking again
                     # next step would repeat the same question. Re-ask only
@@ -1085,6 +1100,7 @@ class KernelAgent:
                     current_e2e,
                     measurement=probe,
                     deadline=llm_clock(),
+                    operator_type=diagnosis.operator_type or "",
                 )
                 deferred = False
                 grace = config.EARLY_STOP_MEDIUM_GRACE_STEPS

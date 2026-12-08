@@ -49,6 +49,7 @@ from .prompts import (
 )
 from .profiling import KernelProfiler
 from .protocol import find_kernel_names
+from .saturation import check_saturation
 
 __all__ = [
     "LAUNCHER_ROUTE_SHARE",
@@ -72,6 +73,13 @@ __all__ = [
     "commit_rule_text",
     "bare_launcher",
     "menu_entries",
+    "tier",
+    "TIER_FRESH",
+    "TIER_TRIED",
+    "TIER_COMMITTED",
+    "TECHNIQUE_IMPLEMENT_FAILURE_LIMIT",
+    "operator_type_hint",
+    "saturation_settled",
     "repair_stop_text",
     "stopped_on_llm_fault",
 ]
@@ -85,9 +93,19 @@ TOP_K_COVERAGE_THRESHOLD = 0.80
 # A direction that fails to produce a valid candidate this many times in a row
 # is treated as a harness/selection fault, not a bad candidate.
 DIRECTION_FAILURE_LIMIT = 3
-# A technique that fails this many times in a row on the same kernel is
-# blacklisted for the rest of the run.
-TECHNIQUE_FAILURE_LIMIT = 2
+# Tiers, not a blacklist. A technique is demoted once it has produced a
+# correct kernel on this version and measured no gain; it stays selectable
+# because the next code version can change the answer. Nothing is ever
+# removed for failing to compile: a compile error says the implementation was
+# wrong, not that the idea is -- in this project's history a technique failed
+# six times and then committed a 63x kernel on the seventh.
+TIER_FRESH = 0      # never produced a correct kernel here
+TIER_TRIED = 1      # correct, measured, no commit
+TIER_COMMITTED = 2  # correct and committed
+
+# A fresh entry that keeps failing to produce any kernel is still demoted, so
+# a technique the model cannot implement stops crowding out the rest.
+TECHNIQUE_IMPLEMENT_FAILURE_LIMIT = 4
 # A bottleneck that is re-diagnosed this many times with no commit forces the
 # next diagnosis to switch categories.
 BOTTLENECK_SWITCH_LIMIT = 3
@@ -101,6 +119,73 @@ VERIFICATION_WARNING = (
     "operator, so every speedup measured here is UNVERIFIED. Do not exploit "
     "the tolerance, skip outputs, or narrow the computation."
 )
+
+# Reference calls in the driver that identify an operator whose math has a
+# tensor-core formulation. Read off the driver rather than the model's answer:
+# the lane check has to be computed before the diagnosis exists.
+_TENSOR_REFERENCE_CALLS = {
+    "matmul": "gemm",
+    "mm": "gemm",
+    "bmm": "gemm",
+    "einsum": "gemm",
+    "addmm": "gemm",
+    "baddbmm": "gemm",
+    "conv1d": "conv",
+    "conv2d": "conv",
+    "conv3d": "conv",
+    "conv_transpose1d": "conv",
+    "conv_transpose2d": "conv",
+    "conv_transpose3d": "conv",
+}
+
+
+def operator_type_hint(driver_code: str) -> str:
+    """Best-effort operator type from the driver's reference call, or "".
+
+    Only used to decide whether an idle tensor pipe is a missing lane. The
+    model still names the type; this is the deterministic half of the check.
+    """
+    for match in re.finditer(r"(?:torch|at)::(\w+)\s*\(", driver_code or ""):
+        found = _TENSOR_REFERENCE_CALLS.get(match.group(1).lower())
+        if found:
+            return found
+    return ""
+
+
+def _driver_dtype(driver_code: str) -> str:
+    """Precision bucket from the driver's dtype tokens.
+
+    The saturation rule needs it because only the dtype's legal pipe can be
+    the ceiling: tensor cores on an fp32 task are a lane change, not a limit.
+    """
+    for token, label in (
+        ("kFloat16", "fp16"),
+        ("kHalf", "fp16"),
+        ("kBFloat16", "bf16"),
+        ("kFloat64", "fp32"),
+        ("kFloat", "fp32"),
+    ):
+        if token in (driver_code or ""):
+            return label
+    return "fp32"
+
+
+def saturation_settled(
+    ncu_summary: str, driver_code: str, operator_type: str = ""
+) -> bool:
+    """True when the profile alone settles the ceiling question.
+
+    A kernel already at a hard ceiling with no removable blocker needs no
+    further exploration to establish it; one whose utilization measures waste
+    does. The step floor is waived only in the first case.
+    """
+    try:
+        verdict = check_saturation(
+            ncu_summary, _driver_dtype(driver_code), operator_type
+        )
+    except Exception:
+        return False
+    return verdict.saturated and not verdict.blockers
 
 
 def _with_verification_warning(evidence: str, warning: str) -> str:
@@ -238,17 +323,26 @@ def menu_entries(
 ):
     """Selectable (techniques, combinations) under one bottleneck.
 
-    Drops entries the target GPU cannot run, entries in ``exclude`` (already
-    tried on the current code version), and entries that failed
-    ``TECHNIQUE_FAILURE_LIMIT`` times in a row on this operator.
+    Drops only what cannot be selected at all: entries the target GPU cannot
+    run, and entries in ``exclude`` (already used on the current code
+    version). Nothing is dropped for having failed before -- a technique that
+    already produced a correct kernel is demoted, not removed, because the
+    menu it came from is the only one this bottleneck offers. Ordering by
+    ``tier`` puts the untried entries first.
     """
     blocked = set(exclude)
 
     def usable(name: str) -> bool:
         if name in blocked:
             return False
-        if history and history.get(name, (0, 0, 0))[2] >= TECHNIQUE_FAILURE_LIMIT:
-            return False
+        if history:
+            attempts, commits, failures = history.get(name, (0, 0, 0))
+            if (
+                not attempts
+                and not commits
+                and failures >= TECHNIQUE_IMPLEMENT_FAILURE_LIMIT
+            ):
+                return False
         return True
 
     techniques = []
@@ -258,12 +352,31 @@ def menu_entries(
             continue
         seen.add(technique.name)
         techniques.append(technique)
+    techniques.sort(key=lambda t: tier(t.name, history))
     combinations = [
         combination
         for combination in kb.combinations_for(bottleneck, gpu_sm)
         if usable(combination.name)
     ]
+    combinations.sort(key=lambda c: tier(c.name, history))
     return techniques, combinations
+
+
+def tier(name: str, history) -> int:
+    """How much this entry has already been tried on this operator.
+
+    Lower is preferred. Only a correct kernel counts as a try: a compile or
+    numerics failure leaves the entry in TIER_FRESH, because the idea has not
+    been tested yet, only the implementation.
+    """
+    if not history:
+        return TIER_FRESH
+    attempts, commits, _ = history.get(name, (0, 0, 0))
+    if commits:
+        return TIER_COMMITTED
+    if attempts:
+        return TIER_TRIED
+    return TIER_FRESH
 
 
 _BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
@@ -644,6 +757,14 @@ async def diagnose(
             exclude=exclude,
         )
     else:
+        operator_hint = operator_type_hint(driver_code)
+        lane_text = ""
+        if operator_hint:
+            lane_text = check_saturation(
+                measurement.ncu_summary or "",
+                _driver_dtype(driver_code),
+                operator_hint,
+            ).render()
         prompt = build_bottleneck_prompt(
             kb,
             code=code,
@@ -654,6 +775,7 @@ async def diagnose(
             ncu_kernels=measurement.ncu_kernels,
             history=history,
             exclude=exclude,
+            saturation=lane_text,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
@@ -1044,6 +1166,8 @@ async def should_stop_early(
     recent_results: str = "",
     verification_warning: str = "",
     deadline: float | None = None,
+    unexplored_routes: str = "",
+    operator_type: str = "",
 ) -> EarlyStopDecision:
     """Ask the model whether the current kernel is at its practical ceiling."""
     if measurement.route != Route.KERNEL:
@@ -1061,6 +1185,11 @@ async def should_stop_early(
             skipped="empty NCU profile",
         )
 
+    verdict = check_saturation(
+        measurement.ncu_summary or "",
+        _driver_dtype(driver_code),
+        operator_type,
+    )
     prompt = build_early_stop_prompt(
         code=code,
         driver_code=driver_code,
@@ -1077,6 +1206,8 @@ async def should_stop_early(
         steps_since_commit=steps_since_commit,
         commit_gate=commit_gate,
         recent_results=recent_results,
+        unexplored_routes=unexplored_routes,
+        saturation=verdict.render(),
     )
     try:
         text = await chat.complete(

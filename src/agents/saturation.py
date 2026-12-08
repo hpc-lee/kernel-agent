@@ -1,0 +1,396 @@
+"""Deterministic saturation check for a single NCU profile.
+
+The early-stop question is whether the kernel is already at a hardware
+ceiling.  The answer depends on which pipe is *legal* for the operator's
+dtype: an fp32 GEMM that leaves the tensor pipe idle can still change lanes
+(TF32 tensor cores), so that is not a ceiling; an fp16 GEMM whose tensor pipe
+is saturated is.  This module reads the summary text produced by
+``profiling.KernelProfiler._build_ncu_summary`` (labels such as
+"Compute (SM) throughput: 62.0 %"), decides the legal pipe from
+``dtype``/``operator_type``, and lists the removable blockers that remain.
+
+Thresholds (documented once, here):
+
+- ``CEILING_PCT = 80.0``: the sustained-% metrics rarely reach the
+  theoretical peak on real kernels (instruction mix, tail waves and metric
+  definitions all eat a share), so 80 % of the sustained peak is treated as
+  the practical ceiling.  A lower bar risks declaring a ceiling while real
+  headroom remains; a 90-95 % bar would essentially never settle.
+- ``LOW_OCCUPANCY_PCT = 25.0``: below one quarter of the warp slots, latency
+  hiding is usually improvable (smaller tiles, fewer registers, more blocks),
+  so it is a removable blocker rather than a ceiling.
+- ``LANE_IDLE_PCT = 10.0``: tensor-core utilization below 10 % counts as an
+  idle tensor pipe.
+- Coalescing ideal is 4 sectors per request for 32-bit accesses; a 5 %
+  tolerance avoids flagging exact-ideal values with print rounding.
+- ``waves_per_SM < 1`` means the grid cannot fill one wave, a tail/underfill
+  blocker.
+
+A missing blocker signal is treated conservatively: the profile cannot prove
+there are no removable blockers, so the verdict is "not saturated" with an
+``insufficient_ncu_metrics`` blocker.  This function never raises on malformed
+input.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+__all__ = ["SaturationVerdict", "check_saturation"]
+
+CEILING_PCT = 80.0
+LOW_OCCUPANCY_PCT = 25.0
+LANE_IDLE_PCT = 10.0
+IDEAL_SECTORS_PER_REQUEST = 4.0
+COALESCING_TOLERANCE = 1.05
+
+_TENSOR_DTYPES = ("fp16", "bf16")
+_TENSOR_OPERATORS = ("gemm", "conv")
+_MULTI_PROFILE_MARKER = "NCU PROFILE — KERNEL"
+
+# Greedy label: metric labels may themselves contain a colon
+# ("Stall: long scoreboard (memory latency): 20.5 %").
+_LINE_RE = re.compile(r"^\s*(?P<label>.+):\s*(?P<value>.*?)\s*$")
+
+
+@dataclass(frozen=True)
+class SaturationVerdict:
+    """Result of one saturation check, renderable into a prompt."""
+
+    saturated: bool
+    blockers: tuple[str, ...]
+    dtype: str
+    operator_type: str
+    legal_pipeline: str
+    legal_pct: float | None
+    context: str
+    top_stall: str
+    lane_text: str
+    reason: str
+
+    def render(self) -> str:
+        lines = ["Saturation check (deterministic):"]
+        operator = self.operator_type or "unknown"
+        lines.append(f"- dtype={self.dtype}, operator={operator}")
+        if self.lane_text:
+            lines.append(f"- lane: {self.lane_text}")
+        if self.legal_pct is not None:
+            lines.append(
+                f"- legal pipeline {self.legal_pipeline}: "
+                f"{self.legal_pct:.1f}% (ceiling threshold {CEILING_PCT:g}%)"
+            )
+        if self.context:
+            lines.append(f"- {self.context}")
+        if self.top_stall:
+            lines.append(f"- top stall: {self.top_stall}")
+        if self.blockers:
+            lines.append("- blockers:")
+            lines.extend(f"  - {blocker}" for blocker in self.blockers)
+        else:
+            lines.append("- blockers: none")
+        verdict = "SATURATED" if self.saturated else "NOT SETTLED"
+        lines.append(f"- verdict: {verdict} ({self.reason})")
+        return "\n".join(lines)
+
+
+def _normalize_dtype(dtype: str) -> str:
+    value = (dtype or "").strip().lower()
+    if value in ("fp16", "half", "float16"):
+        return "fp16"
+    if value in ("bf16", "bfloat16"):
+        return "bf16"
+    return "fp32"
+
+
+def _normalize_operator(operator_type: str) -> str:
+    value = (operator_type or "").strip().lower()
+    if value in ("gemm", "matmul", "mm", "bmm", "einsum", "addmm", "baddbmm"):
+        return "gemm"
+    return value
+
+
+def _metric_key(label: str) -> str:
+    return re.sub(r"\s+", " ", label.strip().lower())
+
+
+def _number(value: str) -> float | None:
+    text = (value or "").strip().replace(",", "")
+    if text.endswith("%"):
+        text = text[:-1].strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _first_profile(summary: str) -> str:
+    """Keep only the first (largest) kernel when several are concatenated."""
+    first = summary.find(_MULTI_PROFILE_MARKER)
+    if first == -1:
+        return summary
+    second = summary.find(
+        _MULTI_PROFILE_MARKER, first + len(_MULTI_PROFILE_MARKER)
+    )
+    if second == -1:
+        return summary
+    return summary[first:second]
+
+
+def _get(metrics: dict, *labels: str) -> float | None:
+    for label in labels:
+        key = _metric_key(label)
+        if key in metrics:
+            return metrics[key]
+    return None
+
+
+def _get_prefix(metrics: dict, prefix: str) -> float | None:
+    key_prefix = _metric_key(prefix)
+    for key, value in metrics.items():
+        if key.startswith(key_prefix):
+            return value
+    return None
+
+
+def _spill_values(metrics: dict) -> list[float]:
+    return [
+        value
+        for key, value in metrics.items()
+        if "register spills" in key or "register spill" in key
+    ]
+
+
+def _fmt(value: float) -> str:
+    return f"{value:.1f}"
+
+
+def check_saturation(
+    ncu_summary: str, dtype: str, operator_type: str
+) -> SaturationVerdict:
+    """Classify one NCU profile as at-ceiling or still removable.
+
+    ``ncu_summary`` is the text rendered by profiling.py; ``dtype`` is one of
+    ``"fp16" | "bf16" | "fp32"``; ``operator_type`` is ``"gemm" | "conv" |
+    ""`` (other model-reported types are treated as non-tensor math).
+    Malformed or metric-poor input returns ``saturated=False`` with an
+    ``insufficient_ncu_metrics`` blocker instead of raising.
+    """
+    dtype = _normalize_dtype(dtype)
+    operator_type = _normalize_operator(operator_type)
+    summary = _first_profile(ncu_summary or "")
+
+    metrics: dict[str, float] = {}
+    stalls: list[tuple[str, float]] = []
+    for line in summary.splitlines():
+        match = _LINE_RE.match(line)
+        if not match:
+            continue
+        label = match.group("label").strip()
+        value = _number(match.group("value"))
+        if value is None:
+            continue
+        metrics[_metric_key(label)] = value
+        if label.lower().startswith("stall:"):
+            stalls.append((label, value))
+
+    tensor_op = operator_type in _TENSOR_OPERATORS
+    tensor = _get(metrics, "Tensor core utilization")
+    compute = _get(metrics, "Compute (SM) throughput")
+    memory = _get(metrics, "Memory throughput (SOL)")
+    dram = _get(metrics, "DRAM throughput")
+    occupancy = _get(metrics, "Achieved Occupancy")
+    waves = _get(metrics, "Waves per SM")
+    coalescing = _get_prefix(metrics, "Global load coalescing")
+    bank = _get(metrics, "Shared memory bank conflicts")
+    spills = _spill_values(metrics)
+    top_stall = ""
+    if stalls:
+        label, value = max(stalls, key=lambda item: item[1])
+        top_stall = f"{label} {_fmt(value)}%"
+
+    def verdict(
+        *,
+        saturated: bool,
+        blockers,
+        legal_pipeline: str,
+        legal_pct: float | None,
+        lane_text: str,
+        reason: str,
+    ) -> SaturationVerdict:
+        context_bits = []
+        for name, value in (
+            ("compute(SM)", compute),
+            ("memory(SOL)", memory),
+            ("DRAM", dram),
+            ("occupancy", occupancy),
+            ("waves/SM", waves),
+        ):
+            if value is None:
+                continue
+            if name == "waves/SM":
+                context_bits.append(f"{name} {value:g}")
+            else:
+                context_bits.append(f"{name} {_fmt(value)}%")
+        return SaturationVerdict(
+            saturated=saturated,
+            blockers=tuple(blockers),
+            dtype=dtype,
+            operator_type=operator_type,
+            legal_pipeline=legal_pipeline,
+            legal_pct=legal_pct,
+            context=", ".join(context_bits),
+            top_stall=top_stall,
+            lane_text=lane_text,
+            reason=reason,
+        )
+
+    if not metrics:
+        return verdict(
+            saturated=False,
+            blockers=[
+                "insufficient_ncu_metrics: no numeric metrics found in the "
+                "NCU summary"
+            ],
+            legal_pipeline="unknown",
+            legal_pct=None,
+            lane_text="lane: unknown (no NCU metrics)",
+            reason="the profile does not report any usable metric",
+        )
+
+    blockers: list[str] = []
+    missing: list[str] = []
+    lane_text = ""
+
+    if tensor_op:
+        if tensor is None:
+            missing.append("Tensor core utilization")
+            legal_pipeline = "tensor core pipe"
+            legal_pct = None
+        elif dtype in _TENSOR_DTYPES:
+            legal_pipeline = f"tensor core pipe ({dtype})"
+            legal_pct = tensor
+            lane_text = (
+                f"tensor core pipe is the legal pipeline for {dtype} "
+                f"{operator_type} (utilization {_fmt(tensor)}%)"
+            )
+        else:
+            # fp32: the FMA pipe is the baseline, but an idle tensor pipe is
+            # a lane change (TF32 tensor cores), not a hardware ceiling.
+            legal_pipeline = "FMA (FP32) / tensor core pipe"
+            candidates = [value for value in (tensor, _get(
+                metrics, "FMA (FP32) pipe utilization"
+            ), compute) if value is not None]
+            legal_pct = max(candidates) if candidates else None
+            if tensor < LANE_IDLE_PCT:
+                blockers.append(
+                    "tf32_lane_available: tensor pipe at "
+                    f"{_fmt(tensor)}% (< {LANE_IDLE_PCT:g}%); an fp32 "
+                    f"{operator_type} can move math to TF32 tensor cores - "
+                    "this is a lane change, not a hardware ceiling"
+                )
+                lane_text = (
+                    f"tensor pipe idle at {_fmt(tensor)}%; on an fp32 "
+                    f"{operator_type} this is a lane change (TF32 tensor "
+                    "cores), not a ceiling"
+                )
+            else:
+                lane_text = (
+                    f"tensor pipe active at {_fmt(tensor)}% on an fp32 "
+                    f"{operator_type}; the tensor-core lane is already in use"
+                )
+    else:
+        candidates = [
+            value
+            for value in (
+                _get(metrics, "FMA (FP32) pipe utilization"),
+                compute,
+                memory,
+                dram,
+            )
+            if value is not None
+        ]
+        legal_pct = max(candidates) if candidates else None
+        if memory is not None or dram is not None:
+            legal_pipeline = "max(FMA/FP32, memory bandwidth)"
+        else:
+            legal_pipeline = "FMA (FP32) pipe"
+        lane_text = (
+            f"operator {operator_type or 'unknown'} is not tensor-core math; "
+            "the lane check does not apply"
+        )
+        if legal_pct is None:
+            missing.append("Compute (SM) throughput / Memory throughput (SOL)")
+
+    # Removable blockers.  Each blocker signal is also required: without it,
+    # the profile cannot prove the blocker is absent.
+    if occupancy is None:
+        missing.append("Achieved Occupancy")
+    elif occupancy < LOW_OCCUPANCY_PCT:
+        blockers.append(
+            f"low_occupancy: {_fmt(occupancy)}% < "
+            f"{LOW_OCCUPANCY_PCT:g}% of peak warp slots"
+        )
+    if waves is None:
+        missing.append("Waves per SM")
+    elif waves < 1.0:
+        blockers.append(
+            f"tail_effect: {waves:g} waves/SM < 1.0 (the grid cannot fill "
+            "one wave)"
+        )
+    if coalescing is None:
+        missing.append("Global load coalescing (sectors/request)")
+    elif coalescing > (
+        IDEAL_SECTORS_PER_REQUEST * COALESCING_TOLERANCE
+    ):
+        blockers.append(
+            f"uncoalesced_global_loads: {coalescing:g} sectors/request > "
+            f"{IDEAL_SECTORS_PER_REQUEST * COALESCING_TOLERANCE:g} ideal"
+        )
+    if bank is None:
+        missing.append("Shared memory bank conflicts")
+    elif bank > 0:
+        blockers.append(
+            f"shared_memory_bank_conflicts: {bank:g} conflicting requests"
+        )
+    if not spills:
+        missing.append(
+            "Local memory load/store sectors (register spills)"
+        )
+    elif any(value > 0 for value in spills):
+        busy = max(spills)
+        blockers.append(
+            f"register_spills: local memory traffic present "
+            f"(largest reported value {busy:g})"
+        )
+
+    if missing:
+        blockers.append(
+            "insufficient_ncu_metrics: missing "
+            + ", ".join(dict.fromkeys(missing))
+        )
+
+    if legal_pct is None:
+        reason = "the legal-pipeline utilization was not reported"
+    elif legal_pct < CEILING_PCT:
+        reason = (
+            f"the legal pipeline is at {_fmt(legal_pct)}%, below the "
+            f"{CEILING_PCT:g}% ceiling"
+        )
+    elif blockers:
+        reason = "the legal pipeline is at its ceiling but removable blockers remain"
+    else:
+        reason = "the legal pipeline is at its ceiling with no removable blocker"
+
+    saturated = (
+        legal_pct is not None
+        and legal_pct >= CEILING_PCT
+        and not blockers
+    )
+    return verdict(
+        saturated=saturated,
+        blockers=blockers,
+        legal_pipeline=legal_pipeline,
+        legal_pct=legal_pct,
+        lane_text=lane_text,
+        reason=reason,
+    )

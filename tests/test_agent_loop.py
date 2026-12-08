@@ -393,6 +393,55 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decisions[0]["reason"], "saturated")
         self.assertFalse(decisions[0]["deferred"])
 
+    async def test_step_floor_blocks_early_stop_without_settled_profile(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        stop = AsyncMock(
+            return_value=EarlyStopDecision(
+                stop=False, confidence="high", resource="compute", reason="x"
+            )
+        )
+        patches = self._loop_patches(
+            choose, [validation("c1", 0.5)], stop=stop
+        )
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 5
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        stop.assert_not_awaited()
+
+    async def test_settled_profile_waives_the_early_stop_step_floor(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        stop = AsyncMock(
+            return_value=EarlyStopDecision(
+                stop=False, confidence="high", resource="compute", reason="x"
+            )
+        )
+        patches = self._loop_patches(
+            choose, [validation("c1", 0.5)], stop=stop
+        )
+        with patch(
+            "src.agents.agent.config.EARLY_STOP_MIN_STEPS", 5
+        ), patch(
+            "src.agents.agent.selection.saturation_settled",
+            return_value=True,
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            await self.agent.run()
+        stop.assert_awaited_once()
+        # The waived call still receives the model's operator type.
+        self.assertEqual(stop.await_args.kwargs["operator_type"], "gemm")
+
     async def test_medium_confidence_stop_is_deferred_once_per_version(self):
         await self._initialize()
         self.agent.num_iterations = 5
@@ -1215,20 +1264,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.lessons, [])
         self.assertEqual(self.agent.technique_fails, {"stream_compaction": 1})
 
-    async def test_technique_failing_on_two_versions_is_blacklisted(self):
-        """The blacklist must be reachable through the real loop.
+    async def test_fresh_technique_dropped_after_four_implement_failures(self):
+        """A fresh entry that never produces a kernel is demoted out of the menu.
 
-        A technique is tried at most once per code version, so its second
-        failure can only happen after a commit. Regression: the commit used to
-        reset every failure count, capping it at 1 and leaving
-        TECHNIQUE_FAILURE_LIMIT unreachable; a technique then failed
-        validation on every version for the whole run.
+        Correctness history is what protects an entry: attempts/commits keep it
+        selectable, while only an implementation that has never produced a
+        valid candidate reaches TECHNIQUE_IMPLEMENT_FAILURE_LIMIT.
         """
         from src.agents import selection
 
         bad = "algorithmic_changes"
         await self._initialize()
-        self.agent.num_iterations = 8
+        self.agent.num_iterations = 9
         offered = []
         e2e = [1.0]
 
@@ -1258,15 +1305,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ), patches[5]:
             await self.agent.run()
 
-        # steps: bad fails (1), other commits (2), bad fails again (3), then
-        # bad is never offered again although five more versions follow.
-        self.assertEqual(self.agent.technique_attempts[bad], 2)
+        # bad is offered on steps 1,3,5,7 (fails 1..4); from step 9 it is a
+        # fresh entry at the implement-failure limit and is dropped.
         self.assertEqual(
-            self.agent.technique_fails[bad], selection.TECHNIQUE_FAILURE_LIMIT
+            offered[:8], [True, False, True, False, True, False, True, False]
         )
-        self.assertEqual(offered[:3], [True, False, True])
-        self.assertFalse(any(offered[3:]), offered)
-        self.assertGreaterEqual(self.agent.version_count, 6)
+        self.assertFalse(any(offered[8:]), offered)
+        self.assertNotIn(bad, self.agent.technique_attempts)
+        self.assertEqual(
+            self.agent.technique_fails[bad],
+            selection.TECHNIQUE_IMPLEMENT_FAILURE_LIMIT,
+        )
+        self.assertGreaterEqual(self.agent.version_count, 5)
 
     async def test_valid_candidate_after_a_failure_resets_the_streak(self):
         """One failure then a valid candidate must not count toward the limit."""

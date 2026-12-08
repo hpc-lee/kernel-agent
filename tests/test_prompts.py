@@ -557,6 +557,47 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("RECENT EXPERIMENTS ON THIS VERSION", self.names(prompt))
         self.assertIn("Commit gate", prompt.text)
 
+    def test_bottleneck_saturation_section_is_conditional(self):
+        base = dict(
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+        )
+        without = build_bottleneck_prompt(self.kb, **base)
+        self.assertNotIn("SATURATION CHECK", self.names(without))
+        with_saturation = build_bottleneck_prompt(
+            self.kb, **base, saturation="lane check text"
+        )
+        self.assertIn("SATURATION CHECK", self.names(with_saturation))
+        self.assertIn("lane check text", with_saturation.text)
+
+    def test_early_stop_saturation_and_routes_are_conditional(self):
+        base = dict(
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+            ncu_summary="Kernel: k",
+            initial_e2e=2.0,
+            current_e2e=1.0,
+            version_count=3,
+            step=6,
+        )
+        without = build_early_stop_prompt(**base)
+        self.assertNotIn("SATURATION CHECK", self.names(without))
+        self.assertNotIn("UNEXPLORED ROUTES", self.names(without))
+        with_verdict = build_early_stop_prompt(
+            **base,
+            saturation="saturation text",
+            unexplored_routes="- memory_bandwidth_saturated",
+        )
+        self.assertIn("SATURATION CHECK", self.names(with_verdict))
+        self.assertIn("UNEXPLORED ROUTES", self.names(with_verdict))
+        self.assertIn("saturation text", with_verdict.text)
+        self.assertIn("memory_bandwidth_saturated", with_verdict.text)
+
     def test_reformat_preserves_previous_attempt_and_context(self):
         prompt = build_reformat_prompt(
             code=CODE,

@@ -499,11 +499,13 @@ def build_bottleneck_prompt(
     ncu_kernels: tuple[str, ...] = (),
     history: str = "",
     exclude=None,
+    saturation: str = "",
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
 
     ``exclude`` maps category name -> reason; those categories are left out
-    of the menu and listed with the reason instead.
+    of the menu and listed with the reason instead.  ``saturation`` is the
+    deterministic lane/saturation check; an empty string drops the section.
     """
     exclude = dict(exclude or {})
     excluded_text = "\n".join(
@@ -573,6 +575,7 @@ def build_bottleneck_prompt(
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
         _section("NCU SIGNAL KEY", _NCU_SIGNAL_KEY),
+        _section("SATURATION CHECK", saturation),
         _section("TARGET SELECTION", target_text),
         _section("STRONG SIGNATURES", render_strong_signatures(kb)),
         _section(
@@ -1240,8 +1243,15 @@ def build_early_stop_prompt(
     steps_since_commit: int = 0,
     commit_gate: float | None = None,
     recent_results: str = "",
+    saturation: str = "",
+    unexplored_routes: str = "",
 ) -> Prompt:
-    """Decide whether the current kernel is at its practical ceiling."""
+    """Decide whether the current kernel is at its practical ceiling.
+
+    ``saturation`` is the deterministic lane/saturation verdict and
+    ``unexplored_routes`` lists menu routes with remaining entries; either
+    empty string drops its section entirely.
+    """
     if commit_gate is None:
         from ..config import config
 
@@ -1286,6 +1296,8 @@ def build_early_stop_prompt(
         ),
         _section("MEASURED EVIDENCE", evidence),
         _section("NCU PROFILE", f"```\n{ncu_summary}\n```"),
+        _section("SATURATION CHECK", saturation),
+        _section("UNEXPLORED ROUTES", unexplored_routes),
         _section("CURRENT KERNEL", _kernel_text(code)),
         _section(
             "HARNESS CONTRACT",
