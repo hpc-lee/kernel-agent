@@ -108,9 +108,9 @@ class KernelAgent:
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
         # Optional operator-family playbook, keyed by the task directory name.
-        self.operator_family = self.knowledge.family_for(
-            self.test_code_path.parent.name
-        )
+        # test_code_path now points at folder/harness/, so use the operator
+        # directory captured before the harness was frozen.
+        self.operator_family = self.knowledge.family_for(self.operator_dir)
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
         )

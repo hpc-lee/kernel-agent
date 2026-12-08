@@ -1325,6 +1325,34 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("algorithmic_changes", tried[1])
         self.assertEqual(self.agent.tried_on_version, {"stream_compaction"})
 
+    def test_operator_family_uses_the_task_directory_not_harness(self):
+        op_dir = self.folder / "021_Sigmoid"
+        op_dir.mkdir()
+        (op_dir / "driver.cpp").write_text(
+            "void launch_gpu_implementation(float*, int);\n"
+        )
+        (op_dir / "init.cu").write_text("__global__ void k(){}\n")
+        (op_dir / "ncu_driver.cpp").write_text(
+            "// ncu driver\nvoid launch_gpu_implementation(float*, int);\n"
+        )
+        run_dir = self.folder / "run"
+        agent = KernelAgent(
+            agent_name="family",
+            base_folder=run_dir,
+            logger=DummyLogger(),
+            model="m",
+            gpu_model="__none__",
+            gpu_sm="sm_86",
+            test_code_path=op_dir / "driver.cpp",
+            init_code_path=op_dir / "init.cu",
+            knowledge=self.kb,
+            chat=AsyncMock(),
+            profiler=AsyncMock(),
+            evaluator=AsyncMock(),
+        )
+        self.assertEqual(agent.operator_dir, "021_Sigmoid")
+        self.assertEqual(agent.operator_family, "elementwise")
+
     async def test_no_technique_stops(self):
         await self._initialize()
         self.agent.num_iterations = 2
