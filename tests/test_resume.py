@@ -217,18 +217,13 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         resumed = self._make_agent()
         resumed.num_iterations = 5
         repair = AsyncMock(side_effect=AssertionError("seed was re-measured"))
-        compile_mock = AsyncMock(return_value="/tmp/fake-resume.bin")
         with patch(
             "src.agents.selection.repair_until_valid", new=repair
-        ), patch("src.agents.agent.compile_cu", new=compile_mock):
+        ):
             await resumed.initialize(resume=True)
         repair.assert_not_awaited()
-        compile_mock.assert_awaited_once()
         # Resume uses the last committed version, not the uncommitted c2.
         self.assertEqual(resumed.init_code, "__global__ void k(){}\n")
-        self.assertEqual(
-            compile_mock.await_args.args[1], self.folder / "V0" / "init.cu"
-        )
         self.assertEqual(resumed.step_count, 2)
         self.assertEqual(resumed.version_count, 1)
         # The soft statistics are replayed from optimization_log.jsonl.
@@ -278,13 +273,9 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
 
         resumed = self._make_agent()
         resumed.num_iterations = 2
-        with patch(
-            "src.agents.agent.compile_cu", new=AsyncMock()
-        ) as compile_mock:
-            with self.assertRaises(ResumeError) as caught:
-                await resumed.initialize(resume=True)
+        with self.assertRaises(ResumeError) as caught:
+            await resumed.initialize(resume=True)
         self.assertIn("driver_sha", str(caught.exception))
-        compile_mock.assert_not_awaited()
 
     async def test_resume_refuses_missing_version_dir(self):
         self.agent.num_iterations = 2
@@ -298,9 +289,8 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
 
         resumed = self._make_agent()
         resumed.num_iterations = 2
-        with patch("src.agents.agent.compile_cu", new=AsyncMock()):
-            with self.assertRaises(ResumeError) as caught:
-                await resumed.initialize(resume=True)
+        with self.assertRaises(ResumeError) as caught:
+            await resumed.initialize(resume=True)
         self.assertIn("is missing", str(caught.exception))
 
     async def test_state_write_failure_does_not_abort_run(self):

@@ -60,13 +60,6 @@ class SystemConfig:
     COMMIT_SPEEDUP_THRESHOLD = float(
         os.getenv("COMMIT_SPEEDUP_THRESHOLD", "1.05")
     )
-    # Before committing a candidate above the gate, alternate this many
-    # re-runs of the incumbent and of the candidate and compare the medians.
-    # A single 10-trial timing is noisy enough to pass the gate by chance.
-    # Zero disables the confirmation and keeps the single measurement.
-    COMMIT_CONFIRM_RUNS = max(
-        0, int(os.getenv("COMMIT_CONFIRM_RUNS", "3"))
-    )
     # Connection failures to the shared lint/compile service are retried in
     # place. These retries are not repairs: they do not consume the repair
     # budget, call the LLM, or count against the technique.

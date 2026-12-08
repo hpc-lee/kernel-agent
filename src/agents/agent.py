@@ -4,13 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import statistics
 import time
 from pathlib import Path
 
 from ..config import config
 from . import artifacts, selection
-from .adapters import compile_cu, load_gpu_info
+from .adapters import load_gpu_info
 from .errors import NetworkError
 from .execution import (
     KernelEvaluator,
@@ -219,60 +218,6 @@ class KernelAgent:
                 "frozen copy under harness/ is still used for every compile."
             )
 
-    async def _confirm_speedup(
-        self,
-        candidate_binary: Path,
-        incumbent_e2e: float,
-        candidate_e2e: float,
-    ) -> tuple[float, float, bool, str]:
-        """Alternate incumbent/candidate re-runs and compare medians.
-
-        Returns (incumbent, candidate, confirmed, note). On any problem the
-        single measurements are returned with ``confirmed=False``: a valid
-        candidate must not be lost because a confirmation re-run failed.
-        """
-        runs = config.COMMIT_CONFIRM_RUNS
-        if runs <= 0:
-            return incumbent_e2e, candidate_e2e, False, "confirmation disabled"
-        incumbent_binary = getattr(self, "current_binary", None)
-        if incumbent_binary is None or not Path(incumbent_binary).exists():
-            return (
-                incumbent_e2e,
-                candidate_e2e,
-                False,
-                "no incumbent binary to re-run",
-            )
-        if not Path(candidate_binary).exists():
-            return incumbent_e2e, candidate_e2e, False, "no candidate binary"
-        incumbent_runs: list[float] = []
-        candidate_runs: list[float] = []
-        try:
-            for _ in range(runs):
-                incumbent_runs.append(
-                    await self.evaluator.measure_binary(
-                        Path(incumbent_binary),
-                        job_name=f"step {self.step_count} confirm incumbent",
-                    )
-                )
-                candidate_runs.append(
-                    await self.evaluator.measure_binary(
-                        Path(candidate_binary),
-                        job_name=f"step {self.step_count} confirm candidate",
-                    )
-                )
-        except Exception as exc:
-            self.agent_logger.warning(
-                f"Step {self.step_count}: commit confirmation failed ({exc}); "
-                "using the single validation measurement."
-            )
-            return incumbent_e2e, candidate_e2e, False, "confirmation failed"
-        return (
-            statistics.median(incumbent_runs),
-            statistics.median(candidate_runs),
-            True,
-            f"{runs} paired runs",
-        )
-
     # ------------------------------------------------------------------
     def _current_code_path(self) -> Path:
         if self.version_count <= 0:
@@ -391,16 +336,6 @@ class KernelAgent:
         self.direction_failures = history["direction_failures"]
         self.vacuous = state.vacuous
 
-        # A fresh process has no binary; compile the committed source. This is
-        # a build, not a seed measurement: the saved e2e values are reused.
-        binary = await compile_cu(
-            self.test_code_path,
-            code_path,
-            self.gpu_sm,
-            timeout=600,
-            job_name=f"resume V{state.version_count - 1}",
-        )
-        self.current_binary = Path(binary)
         self._resumed = True
         self.agent_logger.info(
             f"resumed at step {state.next_step} from state saved after step "
@@ -457,10 +392,6 @@ class KernelAgent:
                 f"Last error: {report}"
             ) from exc
 
-        # Keep the seed binary: commit confirmation re-runs the incumbent and
-        # the candidate alternately, and the incumbent is this binary until
-        # the first commit.
-        self.current_binary = Path(validation.binary_path)
         self.init_code = validation.code
         if validation.code != original:
             # The erroneous seed is fixed for future runs too: replace the
@@ -971,7 +902,8 @@ class KernelAgent:
                 self._save_state(self.step_count + 1)
                 continue
 
-            candidate_binary = Path(validation.binary_path)
+            # Nothing re-runs the candidate binary after validation.
+            Path(validation.binary_path).unlink(missing_ok=True)
             # A validated candidate consumes this version's slot for the
             # technique and counts as an implemented try.  Both records are
             # written only after validation, so a compile or numerics failure
@@ -986,30 +918,6 @@ class KernelAgent:
             speedup = current_e2e / validation.e2e_ms
             seed_speedup = self.initial_e2e / validation.e2e_ms
             candidate_e2e = validation.e2e_ms
-            confirmation_note = ""
-            confirmed = False
-            if speedup > self.commit_gate:
-                (
-                    incumbent_e2e,
-                    candidate_e2e,
-                    confirmed,
-                    confirm_runs,
-                ) = await self._confirm_speedup(
-                    candidate_binary, current_e2e, validation.e2e_ms
-                )
-                if confirmed:
-                    speedup = incumbent_e2e / candidate_e2e
-                    seed_speedup = self.initial_e2e / candidate_e2e
-                    if speedup <= self.commit_gate:
-                        confirmation_note = (
-                            f"; confirmation over {confirm_runs} measured "
-                            f"{speedup:.3f}x, below the "
-                            f"{self.commit_gate:g}x gate"
-                        )
-                    else:
-                        confirmation_note = (
-                            f"; confirmed over {confirm_runs}"
-                        )
             if speedup > self.commit_gate:
                 current_code = validation.code
                 current_e2e = candidate_e2e
@@ -1043,19 +951,10 @@ class KernelAgent:
                     message=(
                         f"passed, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed)"
-                        f"{confirmation_note}"
                     ),
                 )
                 self.version_count += 1
                 self.current_e2e = candidate_e2e
-                # The committed binary becomes the incumbent for the next
-                # confirmation; the previous one is no longer needed.
-                previous_binary = getattr(self, "current_binary", None)
-                if previous_binary is not None and Path(previous_binary) != (
-                    candidate_binary
-                ):
-                    Path(previous_binary).unlink(missing_ok=True)
-                self.current_binary = candidate_binary
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
                     f"{candidate_e2e:.6f} ms e2e "
@@ -1072,13 +971,12 @@ class KernelAgent:
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{vacuity_note}{confirmation_note}"
+                        f"{vacuity_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
             else:
-                candidate_binary.unlink(missing_ok=True)
                 if speedup > 1.0:
                     # Correct and measured faster, but under the gate. That
                     # is not a failed direction - though a single timing this
@@ -1097,8 +995,6 @@ class KernelAgent:
                         f"slower ({speedup:.2f}x), not committed - do not "
                         "repeat"
                     )
-                if confirmation_note:
-                    lesson += confirmation_note
                 if validation.first_error:
                     lesson += (
                         "; its first attempt failed with "
@@ -1123,7 +1019,6 @@ class KernelAgent:
                         f"speedup {speedup:.3f}x "
                         f"< {self.commit_gate:g}x gate "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{confirmation_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -1141,8 +1036,3 @@ class KernelAgent:
                 else ""
             )
         )
-        # The committed source lives under V*/init.cu; the temporary binary
-        # exists only for commit confirmation.
-        current_binary = getattr(self, "current_binary", None)
-        if current_binary is not None:
-            Path(current_binary).unlink(missing_ok=True)
