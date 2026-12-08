@@ -27,18 +27,26 @@ if INIT_CONCURRENCY < 1:
     raise SystemExit("INIT_CONCURRENCY must be >= 1")
 
 
-def experiment_conflict(out_dir: Path, overwrite: bool) -> bool:
-    """True when a non-empty experiment directory would be replaced.
+def prepare_experiment_dir(out_dir: Path, resume: bool, any_state: bool) -> bool:
+    """Keep the experiment for resume, or delete it as one unit.
 
-    Re-running an experiment name used to rmtree every operator folder
-    silently, destroying the previous V*/ versions, logs and error samples.
+    Deletion is per experiment, not per operator: a fresh start removes the
+    whole experiment directory (all operators, logs and versions). Returns
+    True when the existing directory is kept for resume.
     """
-    if overwrite:
-        return False
-    try:
-        return out_dir.exists() and any(out_dir.iterdir())
-    except OSError:
-        return False
+    resuming = resume and any_state
+    if resuming:
+        logger.info(f"Resuming existing experiment directory: {out_dir}")
+        return True
+    if not resume and any_state:
+        logger.warning(
+            f"RESUME=false is set; clearing the entire experiment "
+            f"directory and starting over: {out_dir}"
+        )
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+        logger.info(f"Cleared previous experiment directory: {out_dir}")
+    return False
 
 
 def build_entries_from_operator_paths(operator_paths):
@@ -160,11 +168,6 @@ async def async_main():
         help="Number of problems to process in parallel (default: 1)",
     )
     parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Replace an existing experiment directory (default: refuse)",
-    )
-    parser.add_argument(
         "operator_paths",
         nargs="+",
         help="Operator directories to optimize; each must contain init.cu, "
@@ -186,28 +189,10 @@ async def async_main():
         for entry in entries
     )
     resume = config.RESUME
-    if not (resume and any_state) and experiment_conflict(
-        OUT_DIR, args.overwrite
-    ):
-        print(
-            f"Error: experiment directory already exists: {OUT_DIR}\n"
-            "Refusing to delete its versions, logs and error samples. "
-            "Re-run with --overwrite to replace it, or choose a new "
-            "--experiment-name.",
-            file=sys.stderr,
-        )
-        return 1
-
-    if not resume:
-        for entry in entries:
-            state_path = OUT_DIR / entry["id"] / "state.json"
-            if state_path.exists():
-                logger.warning(
-                    f"Resume state found at {state_path}, but RESUME=false "
-                    "is set; this operator will start from scratch."
-                )
+    prepare_experiment_dir(OUT_DIR, resume, any_state)
 
     # configure loggers
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     log_file = OUT_DIR / "run.log"
     logger.configure(
         handlers=[
