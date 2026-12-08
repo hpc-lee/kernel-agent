@@ -316,8 +316,10 @@ change: element type, tile shape, tensor rank/geometry, and the compute loop.
   fallback path
 - **Tensor Map creation**: the descriptor is encoded on the host and passed to the device as an
   opaque object; it cannot be created dynamically on the device
-- **Tile size limits**: TMA imposes per-dimension tile (box) size limits (e.g., 1D copies are
-  capped at 256 bytes; 2D/3D have their own constraints); see the CUDA documentation
+- **Tile size limits**: each box dimension is capped at 256 ELEMENTS (per DIMENSION of the
+  box, not bytes — plain `cp.async.bulk` has no such box limit). Separately, the innermost
+  `boxDim[0] * elementSize` must fit within the swizzle span
+  (`CU_TENSOR_MAP_SWIZZLE_128B` => 128 B atom).
 - **Swizzle mode**: TMA swizzle applies on the shared memory side only; the global side keeps
   the original layout. Loads and stores must use the same swizzle mode
 - **mbarrier synchronization**: TMA is deeply tied to mbarrier; understand the mbarrier state
@@ -337,6 +339,26 @@ change: element type, tile shape, tensor rank/geometry, and the compute loop.
 - **Barrier transaction bytes never registered** — if the expected byte count is not set on the mbarrier before `cp.async.bulk.tensor`, the consumer's `mbarrier.try_wait` spins forever and the launch ends in cudaErrorLaunchTimeout (702) or a hang. Fix/check: have the elected thread issue `mbarrier.arrive.expect_tx` with the tile byte count before starting the copy.
 - **Shared memory read before TMA completion** — consumers that skip the mbarrier wait or wait on the wrong stage/phase read partially written tiles and produce silently wrong results with no CUDA error. Fix/check: wait on the phase-tracked barrier for the exact stage and issue the async-proxy fence before consuming.
 - **Box size outside TMA limits or smem capacity** — an oversized box makes `cuTensorMapEncodeTiled` fail host-side, and launching with that failed descriptor leads to cudaErrorIllegalAddress (700); a tile larger than the allocated shared buffer lets TMA write past it with the same symptom. Fix/check: validate per-dimension box limits and compare tile bytes against the actual (dynamic) shared memory allocation.
+- **Encoder units mixed up — the top misaligned-address cause** — `globalDim` is in ELEMENTS
+  (`cuuint64_t[]`), `globalStrides` has rank-1 entries in BYTES (stride of dim 0 is implicitly
+  the element size), `boxDim` is in ELEMENTS (`cuuint32_t[]`), `elementStrides` is in elements.
+  Mixing units compiles clean, then traps the first `cp.async.bulk.tensor` as
+  `CUDA error: misaligned address`. Fix/check: every `globalStrides[i]` a multiple of 16,
+  `globalAddress` 16-byte aligned (a sliced/offset tensor often is not).
+- **Positionally misaligned `cuTensorMapEncodeTiled` arguments** — `argument of type
+  "CUtensorMapInterleave_enum" is incompatible with parameter ...` means the interleave enum
+  landed in an earlier slot, typically because `elementStrides` was forgotten. The signature is
+  exactly 12 parameters: `(&tensorMap, tensorDataType, tensorRank, globalAddress, globalDim,
+  globalStrides, boxDim, elementStrides, interleave, swizzle, l2Promotion, oobFill)`. Count them.
+- **`Arguments mismatch for instruction 'cp.async.bulk.tensor'`** — wrong operand count/order
+  in the inline PTX. For the shared::cta tile form the order is
+  `cp.async.bulk.tensor.Nd.shared::cta.global.tile.mbarrier::complete_tx::bytes
+  [smem], [tmap, {c0,c1,...}], [mbar];` — destination smem address first, then the
+  `{tensormap, coords}` brace, then the mbarrier. Do not add a size operand: the tensor map
+  carries the geometry, and only the raw `cp.async.bulk` form takes an explicit size.
+- **Coordinates are element indices in descriptor dim order** — the hardware zero-fills
+  out-of-range coordinates (`CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE`), so a swapped or wrong-scale
+  coordinate does NOT crash: it silently reads the wrong region and fails numerics verification.
 
 ## References
 

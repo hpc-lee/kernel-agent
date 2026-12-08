@@ -8,6 +8,26 @@
 ## Principle
 `vectorized_memory_access` and `memory_coalescing_optimization` shape the load phase: the reduced (inner) rank is the contiguous rank, so each thread issues 16-byte vector loads (float4) and consecutive threads cover consecutive vectors, giving one fully coalesced 128-byte transaction per warp per load. `instruction_reordering` structures the accumulation: issue four vector loads per loop iteration before reducing any of them, and keep the per-thread accumulator as a vector-wide fragment reduced to a scalar at the end, so four independent FMA chains (ILP) replace one serial chain. `block_reduction_pattern` is the CTA-level merge: each thread stores its scalar into a shared-memory workspace, then a halving loop (`thread_count /= 2` per round, two `__syncthreads()` per round, stride = thread_count) reduces the block; this is the classic tree in shared memory. `grid_size_optimization` covers the outer (output) index space: output elements are mapped with a grid-stride loop over the outer grid dimension, and when the grid has a third dimension the CTA reduction result is redirected to a device workspace instead of the destination, so a second grid pass (or second kernel) combines the per-CTA partials — the grid acts as a third reduction level when parallelism demands it.
 
+Three latent traps keep reproducing under this combination; fix them before adapting it:
+1. **Row-base alignment**: the float4 base `src + idx_linear * inner_count` is 16-byte-aligned
+   only if `inner_count % VEC == 0` (and `src` itself is 16-byte-aligned — true for a torch
+   tensor's storage start, not guaranteed after a slice). With fp32 feature dims that are odd
+   multiples (e.g. inner rank = 1000), row `i>0` starts at a 4-byte-odd offset and the
+   `float4*` reinterpret traps at run time. Guard: only take the vector path when
+   `(reinterpret_cast<uintptr_t>(row_base) & 15) == 0`, otherwise fall back to scalar loads.
+2. **Boundary guard must be `linear_idx + VEC <= inner_count`**, not `linear_idx < inner_count`:
+   a partial vector at the row end reads into the NEXT row (silent wrong-sum) and, on the last
+   row, past the allocation. Standard fix: `vec_count = inner_count / VEC` per row,
+   vector-reduce only full vectors, then a short scalar loop for the `inner_count % VEC` tail.
+3. **The shared-workspace halving loop requires `blockDim.x * blockDim.z` to be a power of
+   two**: with a non-power-of-two count the `thread_count /= 2` tree drops elements (e.g.
+   count = 3 folds index 1 but never index 2). Either launch such that the reduction group is
+   a power of two, or pre-fold to the largest power of two <= count before the halving tree.
+Structural caveats: with `seg_len = ceil(inner_count / group_threads)` the LAST segment is
+shorter and may be empty, so loop over the tail's own clamped count rather than `seg_len`; a
+`gridDim.z > 1` workspace must be sized `outer_count * gridDim.z`; and `atomicAdd` must target
+`dst[idx_linear]`, never a raw `threadIdx`-derived index, which writes outside `dst`.
+
 ## Applicable Scenarios
 - a contiguous tensor reduction over a long row-major axis
 - NCU shows low SM utilization together with long dependency stalls

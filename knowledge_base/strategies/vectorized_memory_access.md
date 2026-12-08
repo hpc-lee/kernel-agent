@@ -85,9 +85,23 @@ __device__ inline float4 operator*(float s, float4 v) {
 
 ## Caveats
 
-- **Alignment requirement**: the base address of a vector load must be aligned to the vector
-  size (float4 -> 16 bytes). Misaligned accesses may still work on some architectures but run
-  slower, or may even fault
+- **Alignment is a hard fault, not a slowdown**: the base address of a vector load must be
+  aligned to the vector size (float4 -> 16 bytes). On sm_70+ a 16-byte load whose address is
+  not 16-byte aligned traps at run time with `cudaErrorMisalignedAddress` (716); there is no
+  fallback path. Both conditions must hold: the tensor base is aligned (a channel/slice/crop
+  offset of `c*H*W + ...` can break it) AND every per-thread access offset is a multiple of
+  the vector width. If either is uncertain, emit BOTH a vector path guarded by an
+  alignment/divisibility check and a scalar fallback.
+- **Channel/feature strides != multiples of 4 floats**: fp32 feature maps with C = 3, 5, 7
+  make per-pixel `float4` indexing into a flat `[N][C][H][W]` buffer illegal; only treat
+  contiguous runs whose length and starting offset are both multiples of 4 as vectorizable.
+- **Padding/swizzle interacts with vectorization**: a row stride padded to an odd element count
+  breaks the 16-byte alignment of subsequent rows. When combining with bank-conflict padding,
+  pad by a multiple of the vector width (e.g. +4 floats instead of +1) or keep conflict
+  avoidance in the index swizzle, not the stride.
+- **Each row/segment start must be aligned, not just the base**: if a vectorized run starts at
+  `base + row * pitch` and `pitch` is not a multiple of the vector width, every row after the
+  first is misaligned.
 - **Boundary elements**: tail elements that do not fill one vector must be handled separately;
   never access out of bounds
 - **Struct layout**: in AoS layout, vectorization gains are limited; usually combine with an

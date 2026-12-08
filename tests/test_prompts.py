@@ -146,7 +146,12 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("Historical anchor", prompt.text)
         self.assertNotIn("OPERATOR-TYPE DIAGNOSIS MIX", prompt.text)
         self.assertIn("DRAM saturation", prompt.text)
-        self.assertIn("99%", prompt.text)
+        self.assertIn(
+            "IF DRAM >= 82% (85 for reduction/scan) THEN "
+            "memory_bandwidth_saturated.",
+            prompt.text,
+        )
+        self.assertNotIn("recall", prompt.text)
         self.assertIn("historical company experiments on H100", prompt.text)
         self.assertIn("weighing their two parts differently", prompt.text)
         self.assertIn("transfers across GPUs", prompt.text)

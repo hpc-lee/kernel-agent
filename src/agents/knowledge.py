@@ -184,7 +184,6 @@ class BindRule:
     rule: str
     threshold: str
     verdict: str
-    recall: str
 
 
 def _parse_sections(text: str) -> dict[str, str]:
@@ -516,7 +515,7 @@ class KnowledgeBase:
         for entry in raw.get("rules", []):
             fields = {
                 key: str(entry.get(key, "")).strip()
-                for key in ("rule", "threshold", "verdict", "recall")
+                for key in ("rule", "threshold", "verdict")
             }
             if not all(fields.values()):
                 raise KnowledgeError(f"incomplete BIND rule: {entry}")

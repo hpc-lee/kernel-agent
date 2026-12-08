@@ -8,6 +8,29 @@
 ## Principle
 This is the cp.async variant of the Hopper warp-specialized GEMM, used when TMA is not applicable (small tiles, unaligned strides, or a fallback path). The producer warpgroup issues `cp.async` (with per-tile predicates for M/N/K residue) from global memory into the rank-3 smem stages `(BLK_M, BLK_K, PIPE)`/`(BLK_N, BLK_K, PIPE)` with `PIPE = Stages` (`Stages >= 2`), and hands each stage over with `cp.async.mbarrier.arrive`: the barrier sees one arrival per producer thread after that thread's copies land (plain `cp.async` completes no transaction bytes, so `arrive.expect_tx` would hang the consumer). The pipeline uses mbarrier phase tracking (not the `__syncthreads`-based flow), so producer and consumer progress independently. The consumer warpgroup runs wgmma, but with an asymmetric operand path: the A operand is loaded from smem into registers; a register-level double buffer prefetches the next K-block into A fragments while the current one is consumed. The B operand is first transposed in shared memory into the layout wgmma's smem descriptor expects, because raw cp.async does not transpose, unlike TMA. MMAs are issued per warpgroup with `warpgroup_arrive`/`warpgroup_commit_batch` and `warpgroup_wait<2>` keeps two batches in flight while the consumer wait on the mbarrier gates each new stage.
 
+Runtime traps for THIS combination — the failure rate here is the highest of the three sm_90a
+GEMM variants, and the root causes sit in cp.async completion wiring and the smem transpose
+path, not in tensor maps:
+- **Never arm `expect_tx` for plain `cp.async`**: plain cp.async completes NO transaction
+  bytes, so the barrier hangs forever (execution timeout). The completion signal is
+  `cp.async.mbarrier.arrive`, and the full-barrier init count must equal the arriving producer
+  threads. Alternatively use `__pipeline_commit()` + `__pipeline_wait_prior(0)` and then a
+  plain `mbarrier_arrive` per thread, which needs no tx-count at all.
+- **Two barrier sets with correct parity**: full-barrier init = PRODUCER_THREADS, empty-barrier
+  init = CONSUMER_THREADS; per-barrier phase parity is `(r - 1) & 1` on the producer side and
+  `(k / STAGES) & 1` on the consumer side, never a global counter — wrong init counts hang,
+  wrong parity races.
+- **cp.async group discipline**: issue ALL of a stage's copies, then the per-thread
+  `cp.async.mbarrier.arrive` — interleaving the next stage's copies breaks the arrival-count
+  accounting and lets the consumer read half-landed data.
+- **The B-transpose needs a proxy fence**: the smem-to-smem transpose into the GMMA layout must
+  be visible to the async proxy (`fence.proxy.async.shared::cta`) BEFORE `wgmma.mma_async`
+  reads it through the smem descriptor — a missing fence is a stale-read race.
+- **Release the PREVIOUS stage**: with `warpgroup_wait(2)`, stage `k`'s own batches may still
+  read its descriptors — arrive on `empty_bar[(k-1) % STAGES]`, never stage `k`.
+- **`setmaxnreg` paired and balanced**: producer `dec` / consumer `inc` deltas must match
+  (multiples of 8) — an unbalanced exchange is a launch failure, a top signature here.
+
 ## Applicable Scenarios
 - the target is sm_90a and TMA is not used for the A operand
 - a warp-specialized producer/consumer pipeline is possible

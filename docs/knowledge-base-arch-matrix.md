@@ -8,8 +8,8 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 
 | GPU | SM | Selectable strategies | Selectable combinations |
 | --- | --- | ---: | ---: |
-| A40 | sm_86 | 92 | 22 |
-| A100 | sm_80 | 92 | 22 |
+| A40 | sm_86 | 92 | 21 |
+| A100 | sm_80 | 92 | 21 |
 | H100/H200 | sm_90a | 97 | 32 |
 | B200 | sm_100a | 98 | 26 |
 | B300 | sm_103a | 98 | 26 |
@@ -125,7 +125,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | combination | `api_overhead_stack` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `async_sync_elimination` | sm_90a | · | · | · | ✓ | · | · | · | · | · |
 | combination | `cache_blocking_prefetch` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `cluster_coordination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `cluster_coordination` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `contiguous_tensor_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `dead_work_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `divergence_instruction_balance` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -159,7 +159,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 
 ## Entries excluded by the SM whitelist
 
-- **sm_86**: strategies — setmaxnreg_register_reallocation, tcgen05_blackwell, tma_async_copy, tma_swizzle_bank_conflicts, tmem_allocation_tuning, warp_specialization, wgmma_async; combinations — async_sync_elimination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
+- **sm_86**: strategies — setmaxnreg_register_reallocation, tcgen05_blackwell, tma_async_copy, tma_swizzle_bank_conflicts, tmem_allocation_tuning, warp_specialization, wgmma_async; combinations — async_sync_elimination, cluster_coordination, setmaxnreg_ws_reallocation, sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline, sm90_gemm_cpasync_warpspecialized, sm90_gemm_mixed_input, sm90_gemm_sparse, sm90_gemm_tma_no_ws, sm90_gemm_tma_warpspecialized, sm90_persistent_ws_rasterized, streamk_load_balanced, tma_multicast_swizzle
 
 - **sm_90a**: strategies — tcgen05_blackwell, tmem_allocation_tuning; combinations — sm100_gemm_blockscaled_fp8, sm100_gemm_mixed_tma_cpasync, sm100_gemm_tcgen05_mainline
 

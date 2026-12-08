@@ -462,7 +462,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertEqual(len(rules), 1)
         self.assertEqual(rules[0].rule, "DRAM saturation")
         self.assertEqual(rules[0].verdict, "memory_bandwidth_saturated")
-        self.assertEqual(rules[0].recall, "99%")
+        self.assertFalse(hasattr(rules[0], "recall"))
 
     def test_launcher_combinations_are_reachable(self):
         api = {c.name for c in self.kb.combinations_for("api_overhead_dominant")}

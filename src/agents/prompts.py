@@ -259,7 +259,7 @@ def render_combination_menu(combinations, history=None) -> str:
 
 
 def render_strong_signatures(kb: KnowledgeBase) -> str:
-    """Compact historical high-recall NCU signatures, with trust tiers."""
+    """Compact historical NCU signatures, with trust tiers."""
     rules = kb.bind_rules()
     if not rules:
         return ""
@@ -271,21 +271,14 @@ def render_strong_signatures(kb: KnowledgeBase) -> str:
         "and transfers across GPUs. For example, a kernel already saturating "
         "DRAM cannot gain much from more compute, whatever the card; treat "
         "the mechanism as strong.",
-        "  - The numeric threshold and recall were calibrated on H100. The "
+        "  - The numeric threshold was calibrated on H100. The "
         "direction usually carries over, but near the boundary re-verify "
         "against this target's own measured ratios before treating the "
         "signature as decisive.",
     ]
     for rule in rules:
-        recall_text = (rule.recall or "").strip()
-        label = (
-            "high-recall on H100"
-            if recall_text.startswith("99")
-            else "candidate"
-        )
         lines.append(
-            f"- {rule.rule} [{label}]: IF {rule.threshold} THEN "
-            f"{rule.verdict} (historical H100 recall {rule.recall})."
+            f"- {rule.rule}: IF {rule.threshold} THEN {rule.verdict}."
         )
     return "\n".join(lines)
 
