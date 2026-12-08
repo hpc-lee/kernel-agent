@@ -10,6 +10,20 @@
 
 The stage buffers are exactly a tiled double buffer: each stage holds one operand tile, and the wait distance (`Stages-2`) encodes how many stages are in flight.
 
+Runtime traps that make this combination fail (verify each before responding):
+- **smem budget check**: `STAGES x tile_bytes` often exceeds 48 KB → dynamic smem + the
+  `cudaFuncSetAttribute` opt-in. Compute the total from the ACTUAL tile shape and stage
+  count before writing the kernel; one stage too many is an instant launch failure.
+- **Prologue prefetches at most STAGES-1 tiles**; the steady-state issue index
+  `k + STAGES - 1` must map to a buffer not currently being read. An off-by-one in the stage
+  modulo (`(k + STAGES) % STAGES` vs `(k + STAGES - 1) % STAGES`) is the classic
+  overwrite-before-consume race.
+- **K-tail**: when `K % TILE_K != 0`, the last partial tile must be zero-filled or handled
+  scalar — reading the full tile from global reads out of bounds (illegal memory access) and
+  computes garbage into the accumulator.
+- **`__syncthreads()` on BOTH sides of the compute phase**: after the wait (buffer visible to
+  the block) and after compute (safe to overwrite the stage the next iteration loads into).
+
 ## Applicable Scenarios
 - the target is sm_80+ with cp.async
 - the shared-memory tile fits at least two stages

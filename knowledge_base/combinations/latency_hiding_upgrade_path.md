@@ -10,6 +10,19 @@
 
 The multi-stage implementation uses `Stages` rotating shared-memory buffers, where the stage count and a `cp_async_wait<Stages-2>` distance encode the prefetch depth.
 
+Runtime traps for this combination:
+- **Software double-buffer form**: `__syncthreads()` on BOTH sides of each buffer swap; a
+  missing sync is a silent data race that surfaces as an unspecified launch failure much later.
+- **cp.async form**: all rules from `strategies/cp_async_pipelining.md` Runtime Pitfalls
+  apply (prologue STAGES-1, uniform commits, wait for the current tile only, wait +
+  `__syncthreads()` before consuming).
+- **Prefetch guard vs tail**: the last STAGES-1 iterations must skip the prefetch issue
+  (guard `k + STAGES - 1 < K_tiles`) but still commit; the partial-tile K-tail must be
+  handled (zero-fill or scalar), not read as a full tile.
+- **Hopper cluster launches**: cluster dims must not exceed the device limit and nonportable
+  sizes need opt-in — a bad cluster config fails with `invalid argument` / cluster
+  misconfiguration at launch.
+
 ## Applicable Scenarios
 - `long_scoreboard` dominates and memory throughput stays below peak
 - the loop has independent iterations that can be prefetched

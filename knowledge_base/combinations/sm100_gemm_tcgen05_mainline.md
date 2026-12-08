@@ -8,6 +8,16 @@
 ## Principle
 This is the Blackwell mainline GEMM: warp specialization is carried one step further than Hopper, with five explicit warp roles in the kernel  - scheduler, mainloop-load, MMA, epilogue-load, and epilogue. A scheduler warp fetches tiles, one elected lane of the mainloop-load warp issues the TMA loads, an MMA warp runs tcgen05, and the epilogue split into load/store warps drains TMEM. The pipeline gives the producer lane a per-stage mbarrier: it locks a stage, gets the barrier, and issues the A and B TMA copies, exactly like Hopper  - but the consumer changes fundamentally. `tcgen05.mma` is issued by a single thread of the MMA warp (not a whole warpgroup), the A/B operands are read through smem descriptors, and the accumulator fragment is TMEM-resident: accumulators live in TMEM and are cycled through a number of accumulator-pipeline stages, where the producer waits for a TMEM buffer to empty before the next tile reuses it. Because TMEM is a per-CTA resource of 512 columns x 128 rows x 32 bits = 256 KB, double-buffering accumulators (plus the shared-memory mainloop stages) is exactly the `tmem_allocation_tuning` budget: a per-stage slice selects the accumulator, and the TMEM offsets are relocated at runtime. The register-tiling role shrinks accordingly: with results in TMEM the mainloop reads A/B purely through smem descriptors  - no operand register fragments  - and register tiling now applies to the TMEM->register epilogue fragment handling. 2-SM mode pairs two CTAs per MMA through a 2-SM TMA load and an atom-thread-ID slice, with an MMA trampoline cluster barrier used for the peer CTA.
 
+The five warp roles have fixed numeric identities in the reference kernel
+(`WarpCategory {MMA=0, Sched=1, MainloopLoad=2, EpilogueLoad=3, Epilogue=4}`), and the
+pipeline type is `PipelineTmaUmmaAsync<Stages, ClusterShape, AtomThrShapeMNK>` over the
+collective `MainloopSm100TmaUmmaWarpSpecialized<Stages, SchedulerPipelineStageCount,
+AccumulatorPipelineStageCount, ...>`. The accumulator is TMEM-resident and asserted as such
+(`static_assert(is_tmem<FrgEngine>)`); `slice_accumulator(tmem_storage, stage)` selects the
+per-stage slice and `set_tmem_offsets` relocates them at runtime. In 2-SM mode
+(`AtomThrShapeMNK` size 2) the MMA-leader CTA signals its peer through the pipeline's
+`umma_arrive_multicast_2x1SM` release path rather than a plain barrier.
+
 ## Applicable Scenarios
 - the target is sm_100a, sm_101a, or sm_103a
 - a GEMM or attention mainloop can use UMMA/tcgen05

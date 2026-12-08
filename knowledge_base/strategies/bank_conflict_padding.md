@@ -90,6 +90,14 @@ __global__ void transpose_padded(float* out, const float* in, int N) {
 - Watch out for out-of-bounds: indexing ranges grow after padding; do not write past the padded region
 - The number of banks is 32 on all modern architectures, but effective conflict behavior can vary with
   the architecture, so the padding strategy should be tuned for the target architecture
+- **Padding vs. vectorized access — hard conflict**: a `+1`-element row pad makes row *i*
+  start at a 4-byte-odd offset, so any `float4`/16-byte vectorized read or write into the
+  padded array traps at run time with `CUDA error: misaligned address`. If the kernel also
+  uses vectorized shared-memory accesses, EITHER pad by a multiple of the vector width
+  (`+4` floats for `float4`; `+8` if 32-byte spans are used) — accepting a weaker conflict
+  pattern than coprime padding — OR abandon stride padding and use an XOR/index swizzle that
+  permutes columns inside a row while keeping every row 16-byte aligned (this preserves full
+  vectorization and is what the TMA swizzle modes do; see `tma_swizzle_bank_conflicts`).
 
 ## Runtime Pitfalls
 

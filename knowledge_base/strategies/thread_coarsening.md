@@ -39,6 +39,23 @@ with the core goal of reducing dependencies and synchronization points.
 5. For algorithms that synchronize, reduce the number of syncs (from N to N/C)
 6. Handle the boundary: process the tail elements when the data size is not divisible by C
 
+**Variant — grid-stride coarsening.** When the problem is too small to fill the grid (or you
+want the launch shape independent of N), coarsen with a grid-stride loop instead of
+contiguous chunks: each thread processes multiple elements striding across the grid.
+
+```cuda
+int idx = blockIdx.x * blockDim.x + threadIdx.x;
+int stride = gridDim.x * blockDim.x;
+#pragma unroll
+for (int i = idx; i < N; i += stride) { out[i] = a[i] + b[i]; }
+```
+
+For vectorization-friendly elementwise ops, load/store with vector types (`float4`/`int4`)
+inside the stride loop to raise bandwidth utilization (requires 16-byte alignment). This
+variant prefers ILP through unrolling over reduced synchronization; the contiguous variant
+prefers fewer sync points and register/data reuse. Both raise work per thread — pick by
+whether the kernel synchronizes (contiguous) or streams (grid-stride).
+
 ## Code Example
 
 ```cuda

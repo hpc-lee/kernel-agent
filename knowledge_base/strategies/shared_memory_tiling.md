@@ -36,8 +36,11 @@ This is one of the highest-return optimizations for bandwidth-bound workloads wi
 
 1. **Identify the reuse pattern**: analyze which data is read repeatedly and the reuse factor
 2. **Choose the tile size**:
-   - Must fit in shared memory capacity (typically 48KB/164KB, depending on architecture
-     and configuration)
+   - Must fit in shared memory capacity: 48 KB per block without an opt-in on most
+     architectures; 163 KB per block max on sm_80/87 (A100-class, 164 KB per SM), 99 KB
+     on sm_86/89, 227 KB per block on sm_90 (Hopper, 228 KB per SM). Allocations beyond
+     48 KB per block must use dynamic shared memory plus a `cudaFuncSetAttribute` opt-in
+     (see dynamic_smem_opt_in.md)
    - Larger tiles give higher reuse but use more smem, possibly lowering occupancy
    - Common 2D tiles: 32x32, 64x64, 128x128
 3. **Tile load**:

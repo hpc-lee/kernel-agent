@@ -19,7 +19,7 @@ giving it higher priority so it is less likely to be replaced. The main mechanis
    - `cudaMemAdviseSetAccessedBy`: marks the data as being accessed by a specific GPU
 
 2. **L2 persistent cache (Persistent L2, sm_80+)**:
-   - Query the available size via `cudaDeviceProp::persistingL2CacheSize`
+   - Query the available size via `cudaDeviceProp::persistingL2CacheMaxSize`
    - Configure the L2 access policy window with `cudaStreamSetAttribute` + `cudaStreamAttributeAccessPolicyWindow`
    - An address range in global memory can be "pinned" in L2 to reduce eviction
 
@@ -39,24 +39,56 @@ giving it higher priority so it is less likely to be replaced. The main mechanis
 
 ## Implementation Notes
 
-1. **Check L2 persistence support and size**:
+1. **Check L2 persistence support and size** — the relevant device properties are
+   `l2CacheSize` (total L2), `persistingL2CacheMaxSize` (max set-aside), and
+   `accessPolicyMaxWindowSize` (max window size):
+
    ```cuda
    cudaDeviceProp prop;
    cudaGetDeviceProperties(&prop, 0);
-   int l2_persist_size = prop.persistingL2CacheSize; // in bytes
+   // set-aside up to 3/4 of L2 or the max allowed, whichever is smaller
+   // cast BOTH args: min(size_t, int) is an ambiguous overload under nvcc
+   size_t size = min((size_t)(prop.l2CacheSize * 0.75),
+                     (size_t)prop.persistingL2CacheMaxSize);
    ```
-2. **Set memory advise hints**:
+
+   Note the device properties do not report the CURRENT set-aside — query it with
+   `cudaDeviceGetLimit(&cur, cudaLimitPersistingL2CacheSize)`, not from the device properties.
+
+2. **Set aside the persisting L2 region (required, sm_80+)** — without this step the
+   set-aside defaults to a small value (9 MB on H800 whose L2 is ~50 MB) and the access
+   policy window has almost nothing to work with:
+
+   ```cuda
+   cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, size);
+   ```
+
+   Note: in MIG mode the set-aside is disabled; under MPS it can only be set at MPS server
+   start via the control variable `CUDA_MPS_PERSISTING_L2_CACHE_PERCENTAGE_LIMIT`.
+
+3. **Set memory advise hints**:
    ```cuda
    cudaMemAdvise(weights, size, cudaMemAdviseSetReadMostly, 0);
    cudaMemAdvise(weights, size, cudaMemAdviseSetAccessedBy, 0);
    ```
-3. **Configure the L2 access policy window (sm_80+)**:
-   - Choose the address range to persist and the access properties
-   - Use `cudaStreamSetAttribute(..., cudaStreamAttributeAccessPolicyWindow, ...)`
-4. **Use the read-only cache path**:
+
+4. **Configure the L2 access policy window (sm_80+)**:
+   - The attribute is passed as a `cudaStreamAttrValue` (CUDA 12+ signature):
+     `cudaStreamSetAttribute(..., cudaStreamAttributeAccessPolicyWindow, &stream_attribute)`
+   - `hitRatio < 1.0` makes the hardware randomly select that fraction of the window's
+     accesses as persisting — use it to avoid thrashing when the window is larger than
+     the set-aside, or when several windows compete for the same set-aside
+
+5. **Use the read-only cache path**:
    - `const float* __restrict__` pointers
    - or the `__ldg(&data[i])` intrinsic (older architectures)
-5. **Verify the L2 hit rate**:
+
+6. **Reset when done** — persisting lines outlive their use and shrink the L2 available to
+   later kernels. Either set the window's `hitProp` to `cudaAccessPropertyNormal`, or call
+   `cudaCtxResetPersistingL2Cache()`; relying on automatic reset is discouraged
+   (undetermined timing).
+
+7. **Verify the L2 hit rate**:
    - `ncu --metrics lts__t_sector_hit_rate.pct` to inspect the L2 hit rate
    - Compare the L2 hit rate before and after the optimization
 
@@ -140,7 +172,7 @@ __global__ void kernel_with_ldg(float* out, const float* data, int N) {
 ## Caveats
 
 - **L2 persistence capacity is limited**: the A100 has only ~40 MB of L2; the persistent portion
-  usually occupies only part of it (query via `persistingL2CacheSize`; typically a fraction of the total L2)
+  usually occupies only part of it (query via `persistingL2CacheMaxSize`; typically a fraction of the total L2)
 - The persistent window is a **system-wide resource**; contention from multiple applications can reduce the actual benefit
 - `cudaMemAdvise` is only a hint, not a guarantee - the driver may ignore these hints
 - **Ineffective when the data is much larger than L2**: if the data set exceeds L2 capacity,
@@ -150,11 +182,17 @@ __global__ void kernel_with_ldg(float* out, const float* data, int N) {
 - **Written data cannot go through the read-only cache**: only read-only data can use `__ldg` / the read-only path
 - To debug the L2 hit rate, use the NCU metrics `lts__t_sector_hit_rate.pct` (all accesses) and
   `lts__t_sector_op_read_hit_rate.pct` (reads) to measure hit-rate changes precisely
+- **Remember the set-aside step**: the access policy window alone does almost nothing if
+  `cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, ...)` was not called first — the
+  window only controls WHICH accesses are marked persisting, not HOW MUCH L2 they may occupy.
+- **hitRatio semantics**: with `hitRatio < 1.0` the hardware randomly selects that fraction
+  of the window's accesses to be persisting; use it to avoid thrashing when the window is
+  larger than the set-aside or when multiple windows compete.
 
 ## Runtime Pitfalls
 
 - **Access window larger than the supported maximum** — setting `num_bytes` beyond `cudaDeviceProp.accessPolicyMaxWindowSize` makes `cudaStreamSetAttribute` return `cudaErrorInvalidValue` (1), so no window is installed. Fix/check: clamp the window to the device maximum and check the API return value.
-- **Persisting set-aside never configured** — the persisting property has no effect unless `cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, ...)` reserves the set-aside, so the window is a silent no-op and the hit rate stays at baseline. Fix/check: reserve the set-aside once at initialization, using `prop.persistingL2CacheSize` as the upper bound.
+- **Persisting set-aside never configured** — the persisting property has no effect unless `cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, ...)` reserves the set-aside, so the window is a silent no-op and the hit rate stays at baseline. Fix/check: reserve the set-aside once at initialization, using `prop.persistingL2CacheMaxSize` as the upper bound.
 - **Window larger than the set-aside** — persisting lines evict one another and can thrash, so the hit rate falls below the un-hinted baseline with no error. Fix/check: keep the window within the reserved set-aside, lower `hitRatio` when the working set is larger, and verify with the NCU L2 hit-rate metrics.
 - **Persisting window left installed for later kernels** — the stream attribute applies to every subsequent launch on that stream, so a buffer used once keeps occupying the set-aside and evicts the real hot data, slowing unrelated kernels. Fix/check: reset the window after the phase that needs it and call the context-level reset for the persisting lines.
 - **`cudaMemAdvise` applied to plain device memory** — the advice calls target managed allocations, so applying them to a `cudaMalloc` pointer returns `cudaErrorInvalidValue` (1) and the intended residency hint never takes effect. Fix/check: use the stream access-policy window for device memory and reserve `cudaMemAdvise` for managed allocations.

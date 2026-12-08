@@ -20,6 +20,13 @@ For API-overhead-dominated workloads, the advantages of persistent kernels:
 - **Extremely low latency**: tasks are processed immediately upon arrival, with no kernel launch wait
 - **Sustained high utilization**: the GPU never goes idle from kernel switching
 
+**Second motivation — parallelism, not just launch overhead.** The same persistent structure
+also solves a parallelism problem: launching with a grid equal to the device's resident
+capacity (SMs x blocks per SM) guarantees every SM hosts work for the whole kernel — useful
+when the natural task decomposition would otherwise launch too few blocks to fill the machine.
+Under this motivation, pair the persistent launch with work-queue claiming (`atomicAdd` on a
+task index) so resident blocks drain all tasks regardless of the original task count.
+
 ## Applicable Scenarios
 
 - Also applies to insufficient parallelism: when the grid is too small to fill the machine, the same resident-kernel loop claims work dynamically instead of launching more blocks.

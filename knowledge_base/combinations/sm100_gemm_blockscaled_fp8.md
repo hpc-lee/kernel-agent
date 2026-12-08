@@ -8,6 +8,13 @@
 ## Principle
 Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` blocks) adds two narrow auxiliary streams to the Blackwell mainline: the scale factors SFA/SFB. The producer lane issues four TMA loads per stage  - A, B, SFA and SFB (u16)  - all against the single per-stage mbarrier, so one phase flip makes the full operand set of stage k visible; the auxiliary streams are where `cp_async_pipelining` still applies when the narrow, strided payload does not justify a TMA descriptor, with the scale-factor stream moved through cp.async and an mbarrier counting cp.async completions. Scale factors are staged in shared memory (each with its own `PIPE = Stages` mode) and then moved into TMEM before the MMA: the MMA warp copies smem->TMEM with the UTCCP (TMEM copy engine), producing TMEM-resident SFA/SFB fragments that sit next to the accumulator. This is a pure TMEM-allocation play: 256 KB of TMEM per CTA must hold the double-buffered FP32 accumulators plus the scale-factor fragments, and the per-stage offsets lay them out (an overlapping-accumulator variant can even overlap the accumulator pipeline with the MMA loop). The tcgen05 MMA itself is then one instruction stream: a tiled MMA with runtime e4m3/e5m2 formats set from the instruction descriptor, per-K-block scale-out zero/one, reading A/B smem descriptors plus the TMEM scale factors  - the FP8 precision (`tensor_core_precision_tuning`) is what makes the extra scale-factor plumbing pay off, roughly doubling FP16 tensor throughput on Blackwell.
 
+Two encoding facts decide whether this works at all: the scale factors are ue8m0 (8-bit
+each) and the TMA descriptor carries them as `internal_type=Int16` — TWO 8-bit factors
+packed per 16-bit unit — so the smem staging views SF tiles as u16. The smem->TMEM move
+uses `make_utccp_copy` with `SM100_UTCCP_4x32dp128bit_2cta` (1cta variant for single-CTA
+mode), producing the TMEM-resident `tCtSFA/tCtSFB` fragments. Getting the packing wrong
+reads plausible-but-wrong scales and fails only on the accuracy check, not on a fault.
+
 ## Applicable Scenarios
 - the target is sm_100a, sm_101a, or sm_103a
 - block-scaled FP8 operands with per-block scale factors

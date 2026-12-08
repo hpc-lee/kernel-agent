@@ -114,6 +114,9 @@ __global__ void block_sum_reduction(float* output, const float* input, int N) {
 - Shuffle latency is a few cycles (on the order of 5), far lower than a shared memory round
   trip plus `__syncthreads()`
 - For reductions of fewer than 32 elements, a smaller width parameter can be used
+- **Bandwidth-bound caveat**: for a grid-stride reduction over a large array, the kernel is
+  limited by DRAM throughput and the shuffle-vs-tree choice is invisible (both ~1.0x on
+  H800); the gain materializes only when the reduction's barriers/latency dominate.
 
 ## Runtime Pitfalls
 

@@ -8,6 +8,15 @@
 ## Principle
 This is the Hopper mainline with A and B in different precisions (e.g. FP8 x BF16, FP8 x FP16, or TF32 x BF16), each operand having its own TMA descriptor sized for its own element width. The single elected producer lane issues the A-load and the B-load against the same per-stage mbarrier, so the two streams of different widths still complete as one synchronization event; optional scale/zero tensors for FP8 blockwise scaling are loaded into the same stage. On the consumer side the operand asymmetry is handled in registers: the mixed-precision A path copies A smem -> registers with a per-K-block prefetch of block `kb+2` while block `kb` is being consumed, and converts/dequantizes it in registers before the wgmma, while B is read directly through its smem descriptor. At least four K-blocks must remain in flight per stage (a 64-element K-tile with an m64n64k16 wgmma gives four), and an outstanding-batch bound of at most seven keeps the released stage refillable by TMA. Because the wide operand (say FP16/BF16) and narrow operand (FP8) consume different bytes per tile, the TMA transaction bytes and the mbarrier `expect_tx` count are computed per operand, which keeps the stage budget matched to the slower stream.
 
+Three constraints from the reference implementation are load-bearing:
+`MainloopSm90TmaGmmaRmemAWarpSpecializedMixedInput<Stages, ClusterShape, KernelSchedule>`
+with `PipelineTmaAsync<Stages>` and `NumProducerThreadEvents = 1` (one elected producer lane
+per stage); a static assert requiring `K_BLOCK_MAX >= 4` ("Consider increasing TileShapeK"),
+i.e. with a 64-element K-tile and m64n64k16 wgmma there must be 4 in-flight MMA sub-tiles per
+stage; and `warpgroup_wait<min(K_BLOCK_MAX-1, 7)>` bounding the outstanding batches so the
+released stage stays refillable by TMA. Violating any of the three compiles but under- or
+over-synchronizes the stage.
+
 ## Applicable Scenarios
 - the target is sm_90a and A/B have different precisions
 - dequantization can be fused into the mainloop

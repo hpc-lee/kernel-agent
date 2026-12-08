@@ -8,11 +8,37 @@
 ## Principle
 `thread_block_cluster` provides the co-scheduling guarantee the combination needs: blocks launched as a cluster (2-8 blocks, portable) are resident on the same GPC, so a TMA load issued by one block can be received by several blocks over the intra-GPC interconnect instead of each block re-reading the same global data. `tma_async_copy` supplies the data-movement engine: one `cp.async.bulk.tensor` instruction issued by a single elected thread moves a whole multi-dimensional tile into the shared memory of the issuing block, and, in its multicast form, into peer blocks that are members of a 16-bit multicast mask; completion is signaled through an mbarrier with `complete_tx::bytes`, so no `__syncthreads()` is needed for the load/compute handoff. `tma_swizzle_bank_conflicts` closes the loop on the shared-memory side: the tensor map's swizzle mode (128B, 64B, or 32B) makes the hardware lay out the incoming tile bank-conflict-free, replacing manual padding for the ldmatrix/wgmma consumers, and its Caveats state that "best performance requires combining TMA with clusters and TMA multicast". The glue between the members is the multicast mask geometry: for a 2D cluster, the A-tile mask covers the blocks in the cluster's N dimension (blocks sharing the same M row of tiles all consume the same A tile) and the B-tile mask covers the M dimension, as in a standard Hopper producer loop; every block keeps its own swizzled smem copy, so consumers read only local shared memory.
 
+Runtime traps for this combination:
+- **Illegal instruction is usually a cluster/multicast protocol violation**: issuing TMA
+  multicast from a thread whose rank is not the elected CTA in the cluster, or a multicast
+  mask that does not cover every participating CTA rank, traps on sm_90a. Elect ONE thread
+  (rank 0 of CTA 0) per multicast, build the mask from the FULL cluster dimension, and never
+  mix multicast loads with per-CTA loads against the same mbarrier.
+- **Multicast mask and barrier arrival must agree**: every CTA covered by the mask receives
+  the data, but only the ELECTED CTA's `expect_tx` counts the full bytes — non-elected CTAs
+  must `expect_tx` only their own share or plain-arrive. Mismatched accounting hangs
+  (execution timeout) or double-frees the barrier phase.
+- **Swizzle mode and smem box must be a matched pair**: a `CU_TENSOR_MAP_SWIZZLE_128B` tensor
+  map written into linear smem (or vice versa) reads plausible-but-wrong tiles — it compiles,
+  runs, and fails only on numerics. The swizzle mode, boxDim bytes, and the smem layout the
+  wgmma/mma consumes must come from ONE recipe.
+- **NCU details profiling may hit driver LaunchedFailed on the cluster launch** — that is a
+  profiler/tooling limitation, not a kernel defect; application replay recovers. Do not "fix"
+  a kernel that validates correctly.
+- **Grid must be a multiple of the cluster dim at launch**: a grid not divisible by
+  CLUSTER_X fails with `invalid argument` before any kernel code runs.
+
 ## Applicable Scenarios
 - an sm_90+ cluster launch
 - multiple CTAs in a cluster consume the same A or B tile
 - TMA multicast and a swizzled smem layout are available
 - the cluster size matches the multicast mask
+- NCU `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` is high — bank conflicts are measured,
+  not guessed
+- A cluster of CTAs provably loads overlapping tiles (same B operand rows in GEMM, shared
+  filters in convolution)
+- Already on TMA-based loads; and everything else failed with the kernel within ~1.2x of
+  roofline (only then is removing bank conflicts the right last step)
 
 ## Code Example
 

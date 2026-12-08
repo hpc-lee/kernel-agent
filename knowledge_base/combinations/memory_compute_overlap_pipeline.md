@@ -10,6 +10,17 @@
 
 The same overlap is expressed by a multi-stage cp.async mainloop on sm_80, and by a TMA/mbarrier pipeline on sm_90+.
 
+Runtime traps for this combination:
+- **Commit exactly one group per main-loop iteration, EVEN in the drain phase** (when
+  `k + STAGES - 1 >= K_tiles`, commit an empty group): the `wait_prior(STAGES-1)`
+  arithmetic assumes a uniform group cadence.
+- **Stage indexing**: issue into buffer `(k + STAGES - 1) % STAGES`, consume from
+  `k % STAGES`; the two must never coincide while the consume is in flight.
+- **One `__syncthreads()` per tile between the wait and the compute, and one after compute**
+  before the next iteration's loads may overwrite the stage.
+- **smem budget check** with the actual `STAGES x tile` shape (> 48 KB needs the dynamic-smem
+  opt-in).
+
 ## Applicable Scenarios
 - both Compute and Memory throughput are moderate and neither saturates
 - loads and math can be issued from independent pipeline stages
