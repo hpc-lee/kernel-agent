@@ -19,6 +19,18 @@ from src.agents.knowledge import (
     parse_applicable_sm,
 )
 
+# Documents whose prose legitimately mixes scopes: cooperative_groups covers
+# the sm_80 coalesced_group/tiled_partition subset AND the sm_90+
+# cluster_group subset, and the whitelist is document-level, so it must stay
+# `all`.
+_MIXED_SCOPE_DOCS = {"cooperative_groups"}
+
+_SM_FLOOR_RE = re.compile(
+    r"only\s+supported\s+on\s+sm_(\d+)"
+    r"|supported\s+only\s+on\s+sm_(\d+)",
+    re.I,
+)
+
 
 class KnowledgeLoadTests(unittest.TestCase):
     @classmethod
@@ -257,6 +269,43 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertEqual(raw, "sm_90a, sm_100a")
         self.assertEqual(sm_set, frozenset({"sm_90a", "sm_100a"}))
 
+    def test_documents_that_claim_an_sm_floor_are_not_whitelisted_as_all(self):
+        """A doc whose prose says 'only supported on sm_XX' must not be whitelisted `all`.
+
+        The whitelist is the filter and the prose is the promise; when they disagree the
+        model is offered a technique it cannot compile. Anything claiming a floor of sm_86
+        or higher has to narrow its whitelist instead.
+        """
+        root = Path(__file__).resolve().parents[1] / "knowledge_base"
+        matched = 0
+        for folder in ("strategies", "combinations"):
+            for path in sorted((root / folder).glob("*.md")):
+                if path.stem == "README":
+                    continue
+                text = path.read_text(encoding="utf-8")
+                # Code examples repeat the prose floor; only judge body text.
+                prose = re.sub(r"```.*?```", "", text, flags=re.S)
+                floors = [
+                    int(first or second)
+                    for first, second in _SM_FLOOR_RE.findall(prose)
+                ]
+                if not floors or max(floors) < 86:
+                    continue
+                matched += 1
+                if path.stem in _MIXED_SCOPE_DOCS:
+                    continue
+                match = re.search(
+                    r"Target architecture:\s*(.+)", prose
+                )
+                self.assertIsNotNone(match, path.stem)
+                self.assertNotEqual(
+                    match.group(1).strip(),
+                    "all",
+                    f"{path.stem}: prose claims an sm_90+ floor but the "
+                    "whitelist says all",
+                )
+        self.assertGreater(matched, 0)
+
     def test_whitelist_membership_not_floor(self):
         self.assertTrue(applicable(None, "sm_100a"))
         self.assertTrue(applicable(None, ""))
@@ -292,7 +341,7 @@ class KnowledgeLoadTests(unittest.TestCase):
             )
 
         self.assertEqual(len(self.kb._strategy_docs), 99)
-        self.assertEqual(strategy_count("sm_86"), 92)
+        self.assertEqual(strategy_count("sm_86"), 89)
         self.assertEqual(strategy_count("sm_90a"), 97)
         self.assertEqual(strategy_count("sm_100a"), 98)
         self.assertEqual(strategy_count("sm_120a"), 96)

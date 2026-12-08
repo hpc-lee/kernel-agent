@@ -1,7 +1,7 @@
 # cluster_geometry_tuning
 
 ## Overview
-- Target architecture: all
+- Target architecture: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
 - Bottleneck type: parallelism / data locality
 
 ## Principle

@@ -23,6 +23,9 @@ within a single kernel, avoiding the overhead of multiple kernel launches.
 
 ## Applicable Scenarios
 
+- Scope note: `coalesced_group` and `tiled_partition` are available from sm_80; `cluster_group`
+  and cluster-level barriers require sm_90+ with Thread Block Clusters enabled. The document is
+  whitelisted as `all` because the sm_80 subset is usable on every supported target.
 - Algorithms that need grid-level global synchronization (iterative solvers, CG/GMRES and other linear
   algebra methods)
 - Current implementations that achieve cross-block collaboration through many small kernel launches +
