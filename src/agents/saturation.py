@@ -11,11 +11,14 @@ is saturated is.  This module reads the summary text produced by
 
 Thresholds (documented once, here):
 
-- ``CEILING_PCT = 80.0``: the sustained-% metrics rarely reach the
-  theoretical peak on real kernels (instruction mix, tail waves and metric
-  definitions all eat a share), so 80 % of the sustained peak is treated as
-  the practical ceiling.  A lower bar risks declaring a ceiling while real
-  headroom remains; a 90-95 % bar would essentially never settle.
+- ``CEILING_PCT = 85.0`` and ``DRAM_CEILING_PCT = 78.0``: the practical
+  ceiling is chosen per profile from the pipeline that actually binds.
+  The company's measured calibration puts the sustained compute/tensor
+  ceiling at 85 % of peak and the DRAM bandwidth ceiling at 78 %: a
+  memory-bound kernel legitimately reaches a lower fraction of the
+  theoretical DRAM peak because of refresh, protocol overhead and partition
+  camping.  Whichever pipeline is binding contributes its own threshold -- the
+  two are never collapsed into a single lower bar.
 - ``LOW_OCCUPANCY_PCT = 25.0``: below one quarter of the warp slots, latency
   hiding is usually improvable (smaller tiles, fewer registers, more blocks),
   so it is a removable blocker rather than a ceiling.
@@ -38,7 +41,8 @@ from dataclasses import dataclass
 
 __all__ = ["SaturationVerdict", "check_saturation"]
 
-CEILING_PCT = 80.0
+CEILING_PCT = 85.0
+DRAM_CEILING_PCT = 78.0
 LOW_OCCUPANCY_PCT = 25.0
 LANE_IDLE_PCT = 10.0
 IDEAL_SECTORS_PER_REQUEST = 4.0
@@ -63,6 +67,8 @@ class SaturationVerdict:
     operator_type: str
     legal_pipeline: str
     legal_pct: float | None
+    ceiling_pct: float
+    ceiling_name: str
     context: str
     top_stall: str
     lane_text: str
@@ -77,7 +83,8 @@ class SaturationVerdict:
         if self.legal_pct is not None:
             lines.append(
                 f"- legal pipeline {self.legal_pipeline}: "
-                f"{self.legal_pct:.1f}% (ceiling threshold {CEILING_PCT:g}%)"
+                f"{self.legal_pct:.1f}% (ceiling threshold "
+                f"{self.ceiling_pct:g}% {self.ceiling_name})"
             )
         if self.context:
             lines.append(f"- {self.context}")
@@ -214,6 +221,8 @@ def check_saturation(
         blockers,
         legal_pipeline: str,
         legal_pct: float | None,
+        ceiling_pct: float,
+        ceiling_name: str,
         lane_text: str,
         reason: str,
     ) -> SaturationVerdict:
@@ -238,6 +247,8 @@ def check_saturation(
             operator_type=operator_type,
             legal_pipeline=legal_pipeline,
             legal_pct=legal_pct,
+            ceiling_pct=ceiling_pct,
+            ceiling_name=ceiling_name,
             context=", ".join(context_bits),
             top_stall=top_stall,
             lane_text=lane_text,
@@ -253,6 +264,8 @@ def check_saturation(
             ],
             legal_pipeline="unknown",
             legal_pct=None,
+            ceiling_pct=CEILING_PCT,
+            ceiling_name="compute",
             lane_text="lane: unknown (no NCU metrics)",
             reason="the profile does not report any usable metric",
         )
@@ -260,6 +273,7 @@ def check_saturation(
     blockers: list[str] = []
     missing: list[str] = []
     lane_text = ""
+    legal_candidates: list[float] = []
 
     if tensor_op:
         if tensor is None:
@@ -269,6 +283,7 @@ def check_saturation(
         elif dtype in _TENSOR_DTYPES:
             legal_pipeline = f"tensor core pipe ({dtype})"
             legal_pct = tensor
+            legal_candidates = [tensor]
             lane_text = (
                 f"tensor core pipe is the legal pipeline for {dtype} "
                 f"{operator_type} (utilization {_fmt(tensor)}%)"
@@ -281,6 +296,7 @@ def check_saturation(
                 metrics, "FMA (FP32) pipe utilization"
             ), compute) if value is not None]
             legal_pct = max(candidates) if candidates else None
+            legal_candidates = candidates
             if tensor < LANE_IDLE_PCT:
                 blockers.append(
                     "tf32_lane_available: tensor pipe at "
@@ -310,6 +326,7 @@ def check_saturation(
             if value is not None
         ]
         legal_pct = max(candidates) if candidates else None
+        legal_candidates = candidates
         if memory is not None or dram is not None:
             legal_pipeline = "max(FMA/FP32, memory bandwidth)"
         else:
@@ -320,6 +337,18 @@ def check_saturation(
         )
         if legal_pct is None:
             missing.append("Compute (SM) throughput / Memory throughput (SOL)")
+
+    # Whichever pipeline binds contributes its own calibrated ceiling.  DRAM
+    # is binding only when its reading is present, equals the legal-pipeline
+    # utilization, and is at least every other candidate.
+    dram_bound = (
+        dram is not None
+        and legal_pct is not None
+        and abs(dram - legal_pct) < 1e-9
+        and all(dram >= value for value in legal_candidates)
+    )
+    ceiling_pct = DRAM_CEILING_PCT if dram_bound else CEILING_PCT
+    ceiling_name = "DRAM" if dram_bound else "compute"
 
     # Removable blockers.  Each blocker signal is also required: without it,
     # the profile cannot prove the blocker is absent.
@@ -371,19 +400,26 @@ def check_saturation(
 
     if legal_pct is None:
         reason = "the legal-pipeline utilization was not reported"
-    elif legal_pct < CEILING_PCT:
+    elif legal_pct < ceiling_pct:
         reason = (
             f"the legal pipeline is at {_fmt(legal_pct)}%, below the "
-            f"{CEILING_PCT:g}% ceiling"
+            f"{ceiling_pct:g}% {ceiling_name} ceiling"
         )
     elif blockers:
-        reason = "the legal pipeline is at its ceiling but removable blockers remain"
+        reason = (
+            f"the legal pipeline is at {_fmt(legal_pct)}%, at the "
+            f"{ceiling_pct:g}% {ceiling_name} ceiling but removable blockers "
+            "remain"
+        )
     else:
-        reason = "the legal pipeline is at its ceiling with no removable blocker"
+        reason = (
+            f"the legal pipeline is at {_fmt(legal_pct)}%, at the "
+            f"{ceiling_pct:g}% {ceiling_name} ceiling"
+        )
 
     saturated = (
         legal_pct is not None
-        and legal_pct >= CEILING_PCT
+        and legal_pct >= ceiling_pct
         and not blockers
     )
     return verdict(
@@ -391,6 +427,8 @@ def check_saturation(
         blockers=blockers,
         legal_pipeline=legal_pipeline,
         legal_pct=legal_pct,
+        ceiling_pct=ceiling_pct,
+        ceiling_name=ceiling_name,
         lane_text=lane_text,
         reason=reason,
     )

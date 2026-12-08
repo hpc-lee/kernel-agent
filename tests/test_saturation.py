@@ -1,6 +1,10 @@
 import unittest
 
-from src.agents.saturation import CEILING_PCT, check_saturation
+from src.agents.saturation import (
+    CEILING_PCT,
+    DRAM_CEILING_PCT,
+    check_saturation,
+)
 
 
 def ncu_summary(
@@ -77,9 +81,12 @@ class SaturationTests(unittest.TestCase):
         )
         self.assertTrue(verdict.saturated)
         self.assertEqual(verdict.blockers, ())
+        self.assertEqual(verdict.ceiling_pct, CEILING_PCT)
+        self.assertEqual(verdict.ceiling_name, "compute")
         rendered = verdict.render()
         self.assertIn("tensor core pipe", rendered)
         self.assertIn("SATURATED", rendered)
+        self.assertIn("85% compute", rendered)
         self.assertIn("top stall", rendered)
 
     def test_removable_blockers_keep_a_ceiling_kernel_unsettled(self):
@@ -163,6 +170,70 @@ class SaturationTests(unittest.TestCase):
         )
         self.assertTrue(at.saturated)
         self.assertFalse(below.saturated)
+
+    def test_dram_bound_profile_uses_the_78_ceiling(self):
+        # 80% is below the compute ceiling (85) but at/above the DRAM
+        # ceiling (78); DRAM is the binding pipe, so this is saturated.
+        verdict = check_saturation(
+            ncu_summary(
+                compute=50.0,
+                memory=80.0,
+                dram=80.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertEqual(verdict.ceiling_pct, DRAM_CEILING_PCT)
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertIn("78% DRAM", verdict.render())
+        self.assertIn("78% DRAM ceiling", verdict.reason)
+
+    def test_compute_bound_profile_uses_the_85_ceiling(self):
+        # 82% clears the old 80 bar but is below the 85 compute ceiling.
+        verdict = check_saturation(
+            ncu_summary(
+                compute=82.0,
+                memory=40.0,
+                dram=35.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertEqual(verdict.ceiling_pct, CEILING_PCT)
+        self.assertEqual(verdict.ceiling_name, "compute")
+        self.assertIn("85% compute ceiling", verdict.render())
+        self.assertIn("85% compute ceiling", verdict.reason)
+
+    def test_dram_at_77_is_below_the_dram_ceiling(self):
+        verdict = check_saturation(
+            ncu_summary(
+                compute=50.0,
+                memory=77.0,
+                dram=77.0,
+                occupancy=60.0,
+                waves=8.0,
+                coalescing=4.0,
+                bank=0,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertIn("78% DRAM ceiling", verdict.render())
 
     def test_non_tensor_operator_uses_the_memory_or_compute_ceiling(self):
         verdict = check_saturation(
