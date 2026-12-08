@@ -18,6 +18,7 @@ def ncu_summary(
     dram=None,
     occupancy=None,
     waves=None,
+    instructions=None,
     coalescing=None,
     bank=None,
     spill=None,
@@ -31,6 +32,7 @@ def ncu_summary(
         ("DRAM throughput", dram, "%"),
         ("Achieved Occupancy", occupancy, "%"),
         ("Waves per SM", waves, ""),
+        ("Warp instructions executed", instructions, ""),
         ("Tensor core utilization", tensor, "%"),
         ("FMA (FP32) pipe utilization", fma, "%"),
         ("Global load coalescing (sectors/request)", coalescing, "sector"),
@@ -83,6 +85,9 @@ class SaturationTests(unittest.TestCase):
         )
         self.assertTrue(verdict.saturated)
         self.assertEqual(verdict.blockers, ())
+        self.assertNotIn(
+            "shared_memory_bank_conflicts", " ".join(verdict.blockers)
+        )
         self.assertEqual(verdict.ceiling_pct, CEILING_PCT)
         self.assertEqual(verdict.ceiling_name, "compute")
         rendered = verdict.render()
@@ -113,13 +118,15 @@ class SaturationTests(unittest.TestCase):
         for token in (
             "low_occupancy",
             "tail_effect",
-            "shared_memory_bank_conflicts",
             "register_spills",
         ):
             self.assertIn(token, joined)
         # Coalescing is intentionally not judged here (optimum depends on
         # access width; NCU ADVICE reports it directly).
         self.assertNotIn("uncoalesced", joined)
+        # Bank conflicts are judged only when shared/L1 binds; this profile
+        # binds the tensor pipe.
+        self.assertNotIn("shared_memory_bank_conflicts", joined)
 
     def test_unparseable_metrics_do_not_raise_and_are_not_settled(self):
         for summary in (
@@ -424,6 +431,93 @@ class SaturationTests(unittest.TestCase):
             )
         )
         self.assertIn("DRAM bandwidth is the binding resource", verdict.render())
+
+    def test_bank_conflicts_normalized_away_on_a_large_kernel(self):
+        # 244k conflicts over 1.16e9 warp instructions is 0.0002/instruction.
+        verdict = check_saturation(
+            ncu_summary(
+                compute=60.0,
+                memory=90.0,
+                dram=50.0,
+                occupancy=60.0,
+                waves=8.0,
+                instructions=1_158_348_800,
+                bank=244_163,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertTrue(verdict.saturated)
+        self.assertNotIn(
+            "shared_memory_bank_conflicts", " ".join(verdict.blockers)
+        )
+
+    def test_bank_conflicts_fatal_on_a_small_kernel(self):
+        # 1,000 conflicts over 10,000 instructions is 0.1/instruction.
+        verdict = check_saturation(
+            ncu_summary(
+                compute=60.0,
+                memory=90.0,
+                dram=50.0,
+                occupancy=60.0,
+                waves=8.0,
+                instructions=10_000,
+                bank=1_000,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertIn(
+            "shared_memory_bank_conflicts",
+            " ".join(verdict.blockers),
+        )
+        self.assertIn(
+            "0.1000 per warp instruction", " ".join(verdict.blockers)
+        )
+
+    def test_bank_conflicts_ignored_when_dram_binds(self):
+        verdict = check_saturation(
+            ncu_summary(
+                compute=20.0,
+                memory=92.0,
+                dram=80.0,
+                occupancy=75.0,
+                waves=2.0,
+                instructions=1_158_348_800,
+                bank=244_163,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertEqual(verdict.ceiling_name, "DRAM")
+        self.assertNotIn(
+            "shared_memory_bank_conflicts", " ".join(verdict.blockers)
+        )
+        self.assertTrue(verdict.saturated)
+
+    def test_bank_conflicts_block_without_an_instruction_count(self):
+        verdict = check_saturation(
+            ncu_summary(
+                compute=60.0,
+                memory=90.0,
+                dram=50.0,
+                occupancy=60.0,
+                waves=8.0,
+                bank=1_000,
+                spill=0,
+            ),
+            "fp32",
+            "elementwise",
+        )
+        self.assertFalse(verdict.saturated)
+        self.assertIn(
+            "shared_memory_bank_conflicts",
+            " ".join(verdict.blockers),
+        )
 
     def test_non_tensor_operator_uses_the_memory_or_compute_ceiling(self):
         verdict = check_saturation(

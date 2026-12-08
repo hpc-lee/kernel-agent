@@ -26,6 +26,12 @@ Thresholds (documented once, here):
   (an available TF32 lane change) and for fp16/bf16 (the legal tensor path).
   When DRAM binds, an idle tensor pipe does not veto saturation; the verdict
   instead explains that bandwidth is the limiter.
+- Bank conflicts are judged by their rate, not their count:
+  ``conflicts / warp instructions`` above ``CONFLICT_RATIO_LIMIT`` is a
+  blocker only when the binding pipeline is ``memory(SOL)`` / ``L1/shared``
+  (a DRAM-bound kernel's conflicts do not affect its ceiling).  Without an
+  instruction count the ratio cannot be normalized, so a positive count stays
+  a blocker (conservative).
 - ``waves_per_SM < 1`` means the grid cannot fill one wave, a tail/underfill
   blocker.
 
@@ -48,6 +54,9 @@ __all__ = ["SaturationVerdict", "check_saturation"]
 CEILING_PCT = 85.0
 DRAM_CEILING_PCT = 78.0
 LOW_OCCUPANCY_PCT = 25.0
+# Conflicts per warp instruction, not an absolute count: the same 244k
+# conflicts are noise across 1.2e9 instructions and fatal across 1e4.
+CONFLICT_RATIO_LIMIT = 0.01
 
 _TENSOR_DTYPES = ("fp16", "bf16")
 _TENSOR_OPERATORS = ("gemm", "conv")
@@ -206,6 +215,7 @@ def check_saturation(
     dram = _get(metrics, "DRAM throughput")
     occupancy = _get(metrics, "Achieved Occupancy")
     waves = _get(metrics, "Waves per SM")
+    instructions = _get(metrics, "Warp instructions executed")
     bank = _get(metrics, "Shared memory bank conflicts")
     spills = _spill_values(metrics)
     top_stall = ""
@@ -279,19 +289,25 @@ def check_saturation(
     # the legal lane (fp16/bf16 tensor math), plus the scalar pipes and the
     # two bandwidth readings.  The largest reading identifies the binding
     # pipeline; the ceiling is chosen from that pipeline below.
-    candidates: list[tuple[float, str]] = []
+    candidates: list[tuple[float, str, str]] = []
     if tensor_op and dtype in _TENSOR_DTYPES and tensor is not None:
-        candidates.append((tensor, f"tensor core pipe ({dtype})"))
+        candidates.append(
+            (tensor, f"tensor core pipe ({dtype})", "tensor")
+        )
     fma = _get(metrics, "FMA (FP32) pipe utilization")
     if fma is not None:
-        candidates.append((fma, "FMA (FP32) pipe"))
+        candidates.append((fma, "FMA (FP32) pipe", "FMA"))
     if compute is not None:
-        candidates.append((compute, "Compute (SM) throughput"))
+        candidates.append((compute, "Compute (SM) throughput", "compute"))
     if memory is not None:
-        candidates.append((memory, "Memory bandwidth (SOL)"))
+        candidates.append(
+            (memory, "Memory bandwidth (SOL)", "memory(SOL)")
+        )
     if dram is not None:
-        candidates.append((dram, "DRAM bandwidth"))
-    legal_pct = max(value for value, _ in candidates) if candidates else None
+        candidates.append((dram, "DRAM bandwidth", "DRAM"))
+    legal_pct = (
+        max(value for value, _, _ in candidates) if candidates else None
+    )
 
     if legal_pct is None:
         missing.append("Compute (SM) throughput / Memory throughput (SOL)")
@@ -326,17 +342,21 @@ def check_saturation(
     if dram_bound:
         legal_pct = dram
         legal_pipeline = "DRAM bandwidth"
+        binding = "DRAM"
         ceiling_pct = DRAM_CEILING_PCT
         ceiling_name = "DRAM"
     else:
         ceiling_pct = CEILING_PCT
         ceiling_name = "compute"
         if legal_pct is not None:
-            legal_pipeline = next(
-                name for value, name in candidates if value == legal_pct
+            legal_pipeline, binding = next(
+                (name, key)
+                for value, name, key in candidates
+                if value == legal_pct
             )
         else:
             legal_pipeline = "unknown"
+            binding = "unknown"
 
     # Lane check: an idle tensor pipe (exactly 0.0%) is a blocker for fp32
     # (an available TF32 lane change) and for fp16/bf16 (the legal tensor path
@@ -404,9 +424,21 @@ def check_saturation(
     if bank is None:
         missing.append("Shared memory bank conflicts")
     elif bank > 0:
-        blockers.append(
-            f"shared_memory_bank_conflicts: {bank:g} conflicting requests"
-        )
+        shared_binding = binding in ("memory(SOL)", "L1/shared")
+        ratio = (bank / instructions) if instructions else None
+        if shared_binding and (
+            ratio is None or ratio > CONFLICT_RATIO_LIMIT
+        ):
+            blockers.append(
+                f"shared_memory_bank_conflicts: {bank:g} conflicts"
+                + (
+                    f" ({ratio:.4f} per warp instruction)"
+                    if ratio is not None
+                    else ""
+                )
+                + f" > {CONFLICT_RATIO_LIMIT:g} while shared/L1 is the "
+                "binding resource"
+            )
     if not spills:
         missing.append(
             "Local memory load/store sectors (register spills)"
