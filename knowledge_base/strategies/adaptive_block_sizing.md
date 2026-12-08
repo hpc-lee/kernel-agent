@@ -13,9 +13,8 @@ Adaptive sizing makes the launch configuration a function of the measured device
 - `cudaOccupancyMaxPotentialBlockSize` returns the block size that maximizes theoretical occupancy and the minimum grid size needed to realize it. It must be called with the exact dynamic shared memory size the kernel will use.
 - `cudaOccupancyMaxActiveBlocksPerMultiprocessor` returns how many blocks of a chosen shape can be resident on one SM; multiplying by `multiProcessorCount` gives the number of blocks needed for one full wave.
 - If the grid is capped to the wave-filling size, the kernel must contain a grid-stride loop; otherwise elements past `grid * block` are never processed.
-- On sm_90+, cluster launch adds another constraint: `gridDim` must be divisible by the cluster size, and `cudaOccupancyMaxActiveClusters` accounts for cluster residency.
 
-The same device limits (SM count and maximum active clusters) can be queried once on the host and passed to the kernel, so device-side selection can reject configurations that cannot fill the machine.
+The same device limits (SM count) can be queried once on the host and passed to the kernel, so device-side selection can reject configurations that cannot fill the machine.
 
 ## Applicable Scenarios
 
@@ -31,8 +30,7 @@ The same device limits (SM count and maximum active clusters) can be queried onc
 2. For dynamic shared memory above the 48 KB static limit, call `cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` before the occupancy query.
 3. Call the occupancy API with the real dynamic shared memory size and a block-size limit that is a multiple of 32.
 4. Compute the grid as `ceil(work_items / block)` when the kernel indexes one element per thread; cap it at `sm_count * active_blocks` only when the kernel has a grid-stride loop.
-5. For cluster launches, round the grid up to a multiple of the cluster size and pass `cudaLaunchAttributeClusterDimension`.
-6. Check `cudaGetLastError()` immediately after launch; an invalid configuration is reported at launch time, not at the next synchronization.
+5. Check `cudaGetLastError()` immediately after launch; an invalid configuration is reported at launch time, not at the next synchronization.
 
 ## Code Example
 
@@ -104,18 +102,16 @@ void launch_my_kernel(float* data, int N) {
 - Capping the grid without a grid-stride loop silently drops work.
 - Querying the occupancy API per launch adds host overhead; cache the result per device and kernel shape.
 - Dynamic shared memory changes the resource picture; re-query when the smem size changes.
-- Cluster scheduling on sm_90+ is not modeled by the block-level occupancy API.
 
 ## Runtime Pitfalls
 
 - **Dynamic shared memory omitted from the occupancy query** — the API assumes zero smem, overestimates active blocks, and the launch fails with `cudaErrorLaunchOutOfResources (701)` or `cudaErrorInvalidConfiguration (9)`. Query with the exact byte count and set `cudaFuncAttributeMaxDynamicSharedMemorySize` first.
 - **Grid smaller than the work without a grid-stride loop** — tail elements are never processed and the result is silently wrong. Either keep `grid = ceil(n / block)` or make the kernel grid-stride.
 - **Block size not a multiple of the warp size** — the last partial warp wastes lanes; `cudaOccupancyMaxPotentialBlockSize` can return such a value when the limit is odd. Round down to a multiple of 32.
-- **Cluster grid not divisible by the cluster size** — launching an sm_90+ cluster kernel with an unrounded grid returns `cudaErrorInvalidValue (1)` or `cudaErrorInvalidConfiguration (9)`. Round `grid` up to the cluster multiple and pass the cluster dimension as a launch attribute.
 - **Occupancy query on a different kernel symbol** — a template instantiation or host wrapper passed by mistake yields `cudaErrorInvalidDeviceFunction (98)` or a meaningless block size. Query the exact `__global__` symbol that will be launched.
 
 ## References
 
 - CUDA C++ Programming Guide §10.5 "Occupancy" and §10.6 "Launch Bounds"
-- CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSize`, `cudaOccupancyMaxActiveBlocksPerMultiprocessor`, `cudaOccupancyMaxActiveClusters`, `cudaFuncSetAttribute`
+- CUDA Runtime API: `cudaOccupancyMaxPotentialBlockSize`, `cudaOccupancyMaxActiveBlocksPerMultiprocessor`, `cudaFuncSetAttribute`
 - CUTLASS `include/cutlass/kernel_hardware_info.h` (`KernelHardwareInfo`) and `include/cutlass/gemm/device/gemm.h` (`get_grid_shape`)

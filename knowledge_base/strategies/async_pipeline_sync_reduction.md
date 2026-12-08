@@ -22,7 +22,6 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 - Producer-consumer patterns (warp specialization, asynchronous data pipelines)
 - Code currently using `__syncthreads()` for production-consumption synchronization with high sync overhead
 - Multi-stage pipelined kernels using `cp.async`
-- Target architectures A100 (sm_80)+ or H100 (sm_90)+
 - Memory-intensive tiled algorithms such as GEMM, attention, and convolution
 
 ## Implementation Notes
@@ -36,13 +35,12 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
    - Consumer threads call `pipeline.consumer_wait()` to wait for the data to be ready, then `pipeline.consumer_release()` when done
 4. Mbarrier mode:
    - Initialize: `mbarrier.init` with the expected arrival count
-   - Producer: `mbarrier.arrive` (or `arrive.expect_tx` when a TMA copy supplies the bytes)
+   - Producer: `mbarrier.arrive`
    - Consumer: `mbarrier.try_wait.parity` on the phase the stage belongs to
 5. Combine with `cp.async`: the async copies' completion is tracked by the mbarrier/pipeline
 6. Use a multi-stage pipeline (2-4 stages) to balance latency hiding against resource usage
 7. Note that per-thread waits (e.g., `__pipeline_wait_prior`) do not make other threads' shared memory writes visible; a block-level barrier or an mbarrier-protected stage hand-off is still needed for cross-thread visibility
 8. Multi-stage pipelines can size their shared state with `cuda::pipeline_shared_state<cuda::thread_scope_block, Stages>`; keep 2-4 stages in flight so latency hiding is balanced against shared-memory use
-9. On sm_90+ the same arrive/wait pattern extends to thread clusters and TMA: `cp.async.bulk.tensor` can arrive at an mbarrier automatically when the bulk copy completes, so the consumer waits only on the stage it needs
 
 ## Code Example
 

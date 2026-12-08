@@ -8,7 +8,7 @@
 ## Principle
 `memory_compute_overlap` is the goal-level strategy for the hybrid-bound state: neither memory throughput nor compute throughput is saturated, so the win comes from running them concurrently instead of serially. `cp_async_pipelining` is the hardware mechanism that makes the overlap cheap: `cp.async` copies global-to-shared bypass the register file and run on a dedicated engine, so issuing a load costs no thread instruction slots, and `commit_group` / `wait_group` give precise control over how many copies are in flight. `multi_stage_software_pipeline` sets the depth and the structure: a prologue preloads the first STAGES tiles, the main loop commits one new group per iteration and waits with `__pipeline_wait_prior(STAGES - 1)`, so the wait blocks exactly until the current tile's copies are done while stages k+1 .. k+STAGES-1 keep loading. The handoff discipline is the group count: always committing — even an empty group in the drain phase — keeps exactly STAGES groups in flight so the wait semantics stay uniform. A single `__syncthreads()` per tile then makes the shared-memory buffers visible to the whole block before compute.
 
-The same overlap is expressed by a multi-stage cp.async mainloop on sm_80, and by a TMA/mbarrier pipeline on sm_90+.
+The same overlap is expressed by a multi-stage `cp.async` mainloop.
 
 Runtime traps for this combination:
 - **Commit exactly one group per main-loop iteration, EVEN in the drain phase** (when
@@ -24,7 +24,6 @@ Runtime traps for this combination:
 ## Applicable Scenarios
 - both Compute and Memory throughput are moderate and neither saturates
 - loads and math can be issued from independent pipeline stages
-- sm_80+ cp.async or sm_90+ TMA is available
 - shared memory holds multiple stages
 
 ## Code Example

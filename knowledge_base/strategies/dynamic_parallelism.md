@@ -21,10 +21,9 @@ Advantages of CDP:
   based on the data
 - **Reduced API call overhead**: device-side launch overhead is lower than host→device launches
 
-CDP has two versions:
+The classic CDP form:
 - **CDP1** (sm_35+): the parent kernel launches child kernels, which execute in the same stream;
   `cudaDeviceSynchronize()` is needed to wait for the children to finish
-- **CDP2** (sm_90+): improved launch overhead and programmability; supports more launch configurations
 
 ## Applicable Scenarios
 
@@ -51,7 +50,7 @@ CDP has two versions:
    - New streams can be created on the device for concurrency
 5. **Memory management**:
    - Child kernels share the same global memory space as the parent kernel
-   - `cudaMalloc` / `cudaFree` can be used (CDP2 recommends `cudaMallocAsync`)
+   - `cudaMalloc` / `cudaFree` can be used in child grids
 
 ## Code Example
 
@@ -111,9 +110,7 @@ __global__ void adaptive_refine(float* grid, int level, int max_level) {
 - The child kernel configuration (grid/block sizes) must be chosen carefully
 - Debugging CDP code is harder than ordinary CUDA code
 - CDP increases register and shared memory usage, lowering occupancy
-- CDP2 on sm_90+ is significantly improved, but still needs a cost-benefit analysis
 - For simple loop structures, CDP may be less efficient than explicit iteration
-- PDL (Programmatic Dependent Launch, sm_90+) can replace CDP in some scenarios with lower overhead
 
 ## Runtime Pitfalls
 

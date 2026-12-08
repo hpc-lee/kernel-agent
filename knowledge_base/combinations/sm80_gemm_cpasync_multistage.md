@@ -8,7 +8,7 @@ This is the canonical Ampere GEMM mainloop: a single warpgroup of 128 threads pe
 ## Applicable Scenarios
 - GEMM / convolution mainloop with plain global loads feeding `mma.sync`/`wmma` (no cp.async pipeline yet)
 - NCU shows high `long_scoreboard` stalls in the mainloop and tensor pipe underutilized
-- Target is A100-class or the kernel must stay portable across sm_80+ (cannot use TMA/wgmma)
+- Target is A100-class or the kernel must stay portable across sm_80+
 ## Code Example
 ```cuda
 // sm_80 GEMM mainloop, 128x128x64 CTA tile, BLK_K = 64, Stages = 4
@@ -75,5 +75,5 @@ __pipeline_wait_prior(0); // drain remaining copies
 __syncthreads();
 ```
 ## References
-- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (CollectiveMma for `MainloopSm80CpAsync<Stages, ClusterShape>` / `MainloopSm80CpAsyncUnpredicated<Stages>`; `cp_async_wait<Stages-2>`, `K_BLOCK_MAX`, round-robin pipe indices)
+- CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (CollectiveMma for `MainloopSm80CpAsync` / `MainloopSm80CpAsyncUnpredicated`; `cp_async_wait<Stages-2>`, `K_BLOCK_MAX`, round-robin pipe indices)
 - Member strategy docs: strategies/cp_async_pipelining.md, strategies/multi_stage_software_pipeline.md, strategies/mma_sync_instructions.md, strategies/register_blocking.md, strategies/double_buffering.md

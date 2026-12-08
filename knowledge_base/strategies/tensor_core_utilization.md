@@ -39,7 +39,7 @@ and C, and a single `wmma.mma.sync` instruction performs one warp-level MMA: C +
    - Low level: PTX `mma.sync` / `wmma.mma.sync` (fine control of fragment layout)
    - Library level: a production GEMM/convolution library (usually better tuned than a first-cut hand-written kernel)
 3. Choose the MMA shape:
-   - FP16/BF16: m16n16k16 (warp level) or m64nNk16 (wgmma level, sm_90a+)
+   - FP16/BF16: m16n16k16 (warp level)
    - TF32: m16n16k8
    - INT8: m16n8k32
 4. Use `wmma::load_matrix_sync` / `wmma::store_matrix_sync` to move data between shared memory

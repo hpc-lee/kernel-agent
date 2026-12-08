@@ -15,7 +15,7 @@ Shared-memory blocking (tiling) changes that reuse point:
 - All repeated reads of that tile are served from shared memory; the global-memory latency is paid once per tile instead of once per use.
 - For GEMM, the global traffic drops from O(N^3) to O(N^2 / TILE): each A tile and B tile is fetched once per output tile instead of once per output element.
 
-The tile size is a resource tradeoff. Larger tiles increase reuse but consume shared memory and reduce the number of resident blocks; the optimal tile is the largest one that still leaves enough warps to hide the remaining latency. A GEMM mainloop builds on exactly this structure: shared-memory operand tiles are allocated for one k-block, and the sm_80+ multi-stage version extends the same tile into a pipeline. On sm_90+, TMA performs the global-to-shared tile copy asynchronously with an mbarrier completion.
+The tile size is a resource tradeoff. Larger tiles increase reuse but consume shared memory and reduce the number of resident blocks; the optimal tile is the largest one that still leaves enough warps to hide the remaining latency. A GEMM mainloop builds on exactly this structure: shared-memory operand tiles are allocated for one k-block, and the sm_80+ multi-stage version extends the same tile into a pipeline.
 
 ## Applicable Scenarios
 
@@ -93,7 +93,6 @@ gemm_shared<<<grid, block>>>(C, A, B, M, N, K);
 - A missing barrier before overwriting the tile is a race, and a missing barrier after the load is also a race.
 - Tiles that do not divide the matrix require predication; padding with zeros must not change the accumulation.
 - Shared-memory bank conflicts can consume the bandwidth the tile was meant to save; pad or swizzle the row pitch when needed.
-- TMA-based blocking changes the synchronization model: the mbarrier arrival must cover the whole tile, not one thread's slice.
 
 ## Runtime Pitfalls
 
@@ -108,4 +107,3 @@ gemm_shared<<<grid, block>>>(C, A, B, M, N, K);
 - CUDA C++ Programming Guide §8.3 "Shared Memory" (latency, bandwidth, bank conflicts) and §10.5 "Occupancy"
 - CUTLASS `include/cutlass/gemm/threadblock/mma_multistage.h` and `include/cutlass/gemm/threadblock/mma_base.h` (shared-memory operand tiles)
 - CUTLASS `include/cutlass/gemm/collective/sm80_mma_multistage.hpp` (multi-stage shared-memory mainloop)
-- CUTLASS `include/cute/arch/copy_sm90_tma.hpp` (asynchronous global-to-shared tile copy on sm_90+)

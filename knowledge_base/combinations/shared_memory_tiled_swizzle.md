@@ -24,7 +24,6 @@ int swz(int r, int c) { return c ^ (r & (TILE_K - 1)); }
 ```
 
 ## References
-- CUDA C Programming Guide: Shared Memory, bank conflicts, TMA swizzle; CUTLASS: TMA swizzle and shared-memory layout utilities.
+- CUDA C Programming Guide: Shared Memory, bank conflicts; CUTLASS: shared-memory layout utilities.
 - CUTLASS `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`)
-- CUTLASS `include/cute/arch/copy_sm90_tma.hpp` (TMA smem swizzle modes)
 - Member strategy docs: strategies/shared_memory_tiling.md, strategies/bank_conflict_padding.md, strategies/access_pattern_swizzling.md

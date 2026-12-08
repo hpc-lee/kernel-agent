@@ -97,7 +97,8 @@ __global__ void transpose_padded(float* out, const float* in, int N) {
   (`+4` floats for `float4`; `+8` if 32-byte spans are used) — accepting a weaker conflict
   pattern than coprime padding — OR abandon stride padding and use an XOR/index swizzle that
   permutes columns inside a row while keeping every row 16-byte aligned (this preserves full
-  vectorization and is what the TMA swizzle modes do; see `tma_swizzle_bank_conflicts`).
+  vectorization and is the mechanism the swizzle-based layouts use; see
+  `tma_swizzle_bank_conflicts` for that variant).
 
 ## Runtime Pitfalls
 

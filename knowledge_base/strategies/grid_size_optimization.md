@@ -85,7 +85,6 @@ void launch_my_kernel(float* data, int N) {
 - 1024 is the upper limit for block size (architecture-dependent; see the compute capability specifications)
 - Heavy dynamic shared memory usage can lower the effective block size limit
 - The optimal configuration must be validated by measurement: occupancy projections are only theoretical
-- With cluster launches (sm_90+), cluster dimension optimization also matters
 
 ## Runtime Pitfalls
 

@@ -17,7 +17,7 @@ Layout permutation changes the storage order itself: AoS to SoA (or the reverse)
 - **Swizzling** keeps the logical array and applies an invertible address permutation (e.g. XOR) at access time.
 - **Layout permutation** changes the data structure's storage order, usually at the producer or at the global-to-shared copy, so every consumer must index with the new layout.
 
-The permutation is applied once at the boundary (host-side packing, a transpose kernel, or the load phase) and amortized over all subsequent reads. Row-major, column-major, NHWC/NCHW, and composed/swizzled layouts are all index maps: the producer applies the map once, and the consumer inverts it. TMA descriptors on sm_90+ encode the same layout and swizzle mode, so the host descriptor and the kernel's indexing must agree.
+The permutation is applied once at the boundary (host-side packing, a transpose kernel, or the load phase) and amortized over all subsequent reads. Row-major, column-major, NHWC/NCHW, and composed/swizzled layouts are all index maps: the producer applies the map once, and the consumer inverts it.
 
 ## Applicable Scenarios
 
@@ -35,7 +35,6 @@ The permutation is applied once at the boundary (host-side packing, a transpose 
 4. Keep the physical pitch explicit and pass it to every consumer; do not assume `rows * cols`.
 5. For vectorized access, ensure the innermost dimension is contiguous and the base pointer is aligned to the vector width.
 6. For shared memory, combine the permutation with padding or swizzling only when a single layout cannot remove all conflicts; verify with `ncu --metrics l1tex__data_bank_conflicts_pipe_lsu.sum`.
-7. For TMA, the `CUtensorMap` global dims/strides and the swizzle mode in the smem layout must describe the same permutation.
 
 ## Code Example
 
@@ -121,7 +120,6 @@ __device__ __forceinline__ int tiled_index(int row, int col, int major_tile) {
 - The permutation itself costs a pass over the data; it pays only when the data is read more than once or the layout unlocks coalescing.
 - Vectorized loads require alignment and a contiguous innermost dimension; a permuted layout can invalidate `float4` accesses.
 - Padding changes the pitch and therefore the size calculation; padding and permutation can interact.
-- TMA descriptors wrap the layout and swizzle; changing one side without the other reads the wrong addresses.
 - Layout conversion can increase peak memory if the old and new buffers coexist.
 
 ## Runtime Pitfalls
@@ -129,7 +127,6 @@ __device__ __forceinline__ int tiled_index(int row, int col, int major_tile) {
 - **One access path not updated** — a load, store, or epilogue still uses the old row-major index while the rest of the kernel uses the permuted layout. The kernel often runs without a CUDA error and produces wrong results; add a small-shape reference test that compares every element.
 - **Vectorized access through a permuted layout** — a `float4` load whose 16-byte alignment no longer holds raises `cudaErrorMisalignedAddress (716)`. Keep vector groups contiguous in the physical layout or fall back to scalar accesses.
 - **Pitch not passed to all consumers** — a callee assumes `rows * cols` while the producer allocated padded rows; reads land in the wrong row and can run past the allocation, raising `cudaErrorIllegalAddress (700)`.
-- **TMA descriptor and smem swizzle disagree** — the TMA engine writes a swizzled tile while the kernel reads it as linear (or the reverse); the data is silently scrambled or the copy faults. Build both from the same layout and swizzle description, and keep the OOB fill mode consistent.
 - **In-place permutation** — converting AoS to SoA in the same buffer overwrites elements that have not been read yet. Use a separate destination or a tiled in-place transpose with a barrier.
 
 ## References
@@ -137,4 +134,3 @@ __device__ __forceinline__ int tiled_index(int row, int col, int major_tile) {
 - CUDA C++ Programming Guide §8.3.2 "Device Memory Accesses" (coalescing) and §9.1 "Shared Memory" (bank conflicts)
 - CUTLASS `include/cute/layout.hpp` (`Layout`, `make_layout`, `composition`), `include/cute/swizzle.hpp` (`Swizzle`, `make_swizzle`)
 - CUTLASS `include/cutlass/layout/matrix.h` (`RowMajor`, `ColumnMajor`) and `include/cutlass/layout/tensor.h` (`TensorNHWC`, `TensorNCHW`)
-- CUTLASS `include/cute/arch/copy_sm90_tma.hpp` (TMA descriptor and smem swizzle interaction)

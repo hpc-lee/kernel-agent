@@ -167,9 +167,6 @@ __global__ void __launch_bounds__(NT) gemm_multistage_pipeline(
   size/alignment requirements are not met, losing the hardware acceleration; 128-byte alignment of
   both addresses is recommended for best performance (PG §10.27.6.1)
 - **Compilation requirements**: `-arch=sm_80` or higher; `cuda::pipeline` requires including `<cuda/pipeline>`
-- Under TMA (Tensor Memory Accelerator, sm_90+), multi-stage pipelining works on the same
-  principle but uses the `cp.async.bulk.tensor` instruction together with a tensor map describing
-  the multidimensional tile
 - Producer-consumer patterns (warp specialization) can be seen as a warp-level division-of-labor
   variant of pipelining; the latency-hiding idea is the same
 

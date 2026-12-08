@@ -132,7 +132,6 @@ __global__ void hierarchical_gemm(float* C, const float* A, const float* B,
 - More tiling levels mean more complexity and harder debugging
 - Watch synchronization between levels (`__syncthreads()` etc.)
 - On sm_80+, `cp.async` can further accelerate data movement into shared memory
-- On sm_90+, TMA (Tensor Memory Accelerator) can perform multi-dimensional tile transfers in hardware
 
 ## Runtime Pitfalls
 

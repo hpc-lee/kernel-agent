@@ -119,7 +119,6 @@ void update_and_launch(cudaGraphExec_t exec, cudaGraphNode_t kernel_node,
   cudaMalloc is not
 - After instantiation the graph structure cannot be changed; only some node parameters can be updated
 - Debugging is harder than with the ordinary stream model
-- Programmatic Dependent Launch (sm_90+) can be combined with CUDA Graphs
 - Edge data (CUDA 12.3+) allows finer control of node-to-node dependencies
 
 ## Runtime Pitfalls
@@ -136,4 +135,3 @@ void update_and_launch(cudaGraphExec_t exec, cudaGraphNode_t kernel_node,
 - CUDA C++ Programming Guide §6.2.8.7 "CUDA Graphs"
 - CUDA C++ Programming Guide §6.2.8.7.3 "Creating a Graph Using Stream Capture"
 - CUDA Runtime API: `cudaGraphCreate`, `cudaGraphLaunch`, `cudaStreamBeginCapture`
-- CUDA C++ Programming Guide §6.2.8.6.3 "Use in CUDA Graphs" (combining PDL with Graphs)

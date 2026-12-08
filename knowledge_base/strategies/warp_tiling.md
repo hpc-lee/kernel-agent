@@ -17,7 +17,7 @@ Warp tiling serves three key purposes:
 2. **Improving ILP**: MMA operations of different warp tiles are independent, so the scheduler
    can switch between warps and hide the latency of a single MMA instruction
 3. **Matching hardware granularity**: Tensor Cores work at warp granularity (`mma.sync` is a
-   warp-level instruction, `wgmma.mma_async` is warpgroup-level); the warp tile size should align
+   warp-level instruction); the warp tile size should align
    with the hardware granularity
 
 A typical layout: CTA output 128x128, 8 warps arranged as 2x4 (2 rows, 4 columns), each warp
@@ -34,7 +34,7 @@ in the same column share the same B data.
 ## Implementation Notes
 
 1. Decide the CTA output tile size (M_TILE x N_TILE):
-   - Typical: 128x128 or 128x256 on sm_80; 128x128 ~ 256x128 on sm_90+
+   - Typical: 128x128 or 128x256
    - Larger -> higher operand reuse, but more shared memory usage
 2. Decide the warp grid (WARP_ROWS x WARP_COLS):
    - Total warps = WARP_ROWS x WARP_COLS = CTA size / 32
@@ -169,9 +169,8 @@ __global__ void warp_tiled_gemm(
   global memory)
 - Warp tiling and register tiling are hierarchical: the best results come from using both;
   doing only one is unlikely to reach peak performance
-- The optimal configuration is architecture-dependent: the best warp tile sizes differ between
-  sm_80 (A100), sm_90a (H100/H200), and sm_100a (B100/B200); benchmark the candidate
-  warp-tile shapes on each architecture
+- The optimal configuration is architecture-dependent: benchmark the candidate warp-tile
+  shapes on the target GPU
 
 ## Runtime Pitfalls
 

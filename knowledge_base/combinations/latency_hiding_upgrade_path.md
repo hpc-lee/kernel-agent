@@ -19,9 +19,6 @@ Runtime traps for this combination:
 - **Prefetch guard vs tail**: the last STAGES-1 iterations must skip the prefetch issue
   (guard `k + STAGES - 1 < K_tiles`) but still commit; the partial-tile K-tail must be
   handled (zero-fill or scalar), not read as a full tile.
-- **Hopper cluster launches**: cluster dims must not exceed the device limit and nonportable
-  sizes need opt-in — a bad cluster config fails with `invalid argument` / cluster
-  misconfiguration at launch.
 
 ## Applicable Scenarios
 - `long_scoreboard` dominates and memory throughput stays below peak

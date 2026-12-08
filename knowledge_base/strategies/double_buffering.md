@@ -126,11 +126,11 @@ __global__ void matmul_double_buffer(float* C, const float* A, const float* B,
 - **The gain depends on the load path being the cheap part**: with plain `ld.global` loads
   through registers, the overlap hides *load latency* but the loads still occupy warp issue
   slots and registers. The technique pays off most when combined with `cp.async` (sm_80+,
-  loads bypass registers entirely) or TMA (sm_90+).
+  loads bypass registers entirely) or a hardware async copy path.
 - **Issue order matters**: the loads of tile t+1 must appear BEFORE the compute of tile t in
   program order, otherwise the compiler may sink them and the overlap disappears (inspect the
   SASS to confirm). A manual register-mediated double buffer alone often yields ~1.0x because
-  `nvcc -O3` already software-pipelines the single-buffer loop; combine with `cp.async`/TMA
+  `nvcc -O3` already software-pipelines the single-buffer loop; combine with `cp.async`
   for real gains.
 
 ## Runtime Pitfalls

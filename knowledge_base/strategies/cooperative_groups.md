@@ -8,14 +8,13 @@
 
 Cooperative Groups (CG) is a set of CUDA programming interfaces for thread-group collaboration that
 extends the CUDA synchronization model. Traditional CUDA only supports synchronization within a warp
-(`__syncwarp`) and within a block (`__syncthreads`); cross-block synchronization requires ending the
-kernel and relaunching (or using CDP/PDL).
+(`__syncwarp`) and within a block (`__syncthreads`); cross-block synchronization otherwise requires
+ending the kernel and relaunching.
 
 CG provides several thread-group abstractions:
 - `thread_block`: the whole thread block; equivalent to `__syncthreads`
 - `warp` / `tiled_partition`: sub-groups inside a warp, supporting finer-grained synchronization
 - `grid_group`: all threads of the grid, supporting grid-level synchronization via `grid.sync()`
-- `cluster_group` (sm_90+): all threads within a Thread Block Cluster
 
 `grid_group` combined with cooperative launch (`cudaLaunchCooperativeKernel`) lets algorithms that
 require global synchronization (e.g., multi-grid iterations, domain-decomposition solvers) complete
@@ -23,15 +22,11 @@ within a single kernel, avoiding the overhead of multiple kernel launches.
 
 ## Applicable Scenarios
 
-- Scope note: `coalesced_group` and `tiled_partition` are available from sm_80; `cluster_group`
-  and cluster-level barriers require sm_90+ with Thread Block Clusters enabled. The document is
-  whitelisted as `all` because the sm_80 subset is usable on every supported target.
 - Algorithms that need grid-level global synchronization (iterative solvers, CG/GMRES and other linear
   algebra methods)
 - Current implementations that achieve cross-block collaboration through many small kernel launches +
   global synchronization
 - Fine-grained intra-warp collaboration (grouped synchronization more flexible than `__shfl`)
-- Cluster-level synchronization in Thread Block Cluster scenarios (sm_90+)
 
 ## Implementation Notes
 
@@ -44,7 +39,6 @@ within a single kernel, avoiding the overhead of multiple kernel launches.
 3. Synchronize within a group: `group.sync()` replaces `__syncthreads()` / `__syncwarp()`
 4. Cooperative launch: launch the kernel with `cudaLaunchCooperativeKernel` from the host
 5. After a grid group synchronization, all threads share the same view and can safely exchange data
-6. Cluster group (sm_90+): use together with Thread Block Clusters
 
 ## Code Example
 
@@ -98,7 +92,7 @@ void launch_poisson(float* d_u, const float* d_f, int N, float h, int max_iters)
   compute the upper bound with `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
 - The CG header may increase compile time and code size
 - The `tiled_partition` size must be a compile-time constant and a power of 2
-- Cluster group is only supported on sm_90+ and requires enabling Thread Block Clusters
+- Cluster-scoped groups (`cluster_group`, cluster barriers) require sm_90+ with Thread Block Clusters enabled and are covered in `cluster_coordination`; this document covers the warp/block/grid scopes only.
 
 ## Runtime Pitfalls
 

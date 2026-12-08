@@ -132,9 +132,6 @@ __global__ void ldg_demo(float* out, const float* __restrict__ in, int N) {
 - **Limited texture cache capacity**: the texture cache is L1-sized (typically tens of KB per
   SM); a working set that is too large thrashes. For large images, combine shared memory tiling
   with textures.
-- **Hopper/Ada architecture changes**: on recent architectures the L1 and texture caches are
-  more integrated and the gap between textures and `__ldg` has narrowed, but the texture path
-  still wins for 2D spatial-locality workloads.
 
 ## Runtime Pitfalls
 
