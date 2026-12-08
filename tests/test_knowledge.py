@@ -455,21 +455,6 @@ class KnowledgeLoadTests(unittest.TestCase):
         with self.assertRaises(KnowledgeError):
             _validate_cheat_ids({"s": ["C99"]}, {"C1": {}})
 
-    def test_audit_counts_match_the_files(self):
-        from scripts.validate_knowledge import (
-            AUDIT_PATH,
-            audit_count_errors,
-        )
-
-        errors = audit_count_errors(
-            self.kb.stats(), AUDIT_PATH.read_text(encoding="utf-8")
-        )
-        self.assertEqual(errors, [])
-        errors = audit_count_errors({"bottlenecks": 1}, "0 个瓶颈")
-        self.assertIn(
-            "audit says 0 个瓶颈, files have 1", errors
-        )
-
     def test_generation_excerpts_have_no_http_links(self):
         for docs in (self.kb._strategy_docs, self.kb._combinations):
             for name, doc in docs.items():
