@@ -65,6 +65,7 @@ class ChatModel(Protocol):
         purpose: str = "",
         attempt: int | None = None,
         deadline: float | None = None,
+        format_issue: str = "",
     ) -> str: ...
 
 
@@ -389,6 +390,7 @@ class OpenAIChatModel:
         purpose: str = "",
         attempt: int | None = None,
         deadline: float | None = None,
+        format_issue: str = "",
     ) -> str:
         base_call_id = f"step{step}_{self._purpose_slug(purpose)}"
         if attempt is not None:
@@ -449,6 +451,7 @@ class OpenAIChatModel:
                     request_prompt,
                     error=exc,
                     elapsed_s=elapsed_s,
+                    format_issue=format_issue,
                 )
                 self._warn(
                     f"LLM call {base_call_id} hit the step's LLM time budget"
@@ -463,6 +466,7 @@ class OpenAIChatModel:
                     request_prompt,
                     error=exc,
                     elapsed_s=elapsed_s,
+                    format_issue=format_issue,
                 )
                 raise
 
@@ -499,6 +503,7 @@ class OpenAIChatModel:
                 elapsed_s=elapsed_s,
                 dropped_answer_chars=dropped_answer_chars,
                 carried_reasoning_chars=len(carried),
+                format_issue=format_issue,
             )
 
             if truncation is None:
@@ -572,6 +577,7 @@ class OpenAIChatModel:
         elapsed_s: float | None = None,
         dropped_answer_chars: int = 0,
         carried_reasoning_chars: int = 0,
+        format_issue: str = "",
     ) -> None:
         if not self.trace_dir:
             return
@@ -615,6 +621,8 @@ class OpenAIChatModel:
             "dropped_answer_chars": dropped_answer_chars,
             "carried_reasoning_chars": carried_reasoning_chars,
         }
+        if format_issue:
+            record["format_issue"] = format_issue
         if response and any(
             part in call_id for part in ("generate", "repair", "reformat")
         ):

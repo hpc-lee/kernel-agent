@@ -1492,6 +1492,56 @@ def _clip_text(text: str, max_chars: int = 12000) -> str:
     return text[:head] + marker + text[-tail:]
 
 
+_FORMAT_FIXES = (
+    (
+        "code blocks; exactly one is required",
+        "Keep exactly one complete code block and merge the rest into it.",
+    ),
+    (
+        "characters outside the code block",
+        "Delete every explanation outside the code block and leave only the "
+        "code block.",
+    ),
+    (
+        "instead of",
+        f"Change the fence to {CODE_BLOCK_MARKER}.",
+    ),
+    (
+        "code block tagged",
+        f"Change the fence tag to {CODE_BLOCK_MARKER}.",
+    ),
+    (
+        "code fence opened but never closed",
+        "The previous reply was truncated; rewrite the complete code from "
+        "the beginning.",
+    ),
+    (
+        "code block is empty",
+        "The code block must contain the complete code.",
+    ),
+    (
+        "launch_gpu_implementation not found",
+        "Restore the launch_gpu_implementation signature exactly as the "
+        "harness contract declares it.",
+    ),
+    (
+        "no fenced code block",
+        f"Put the complete code inside a {CODE_BLOCK_MARKER} code block.",
+    ),
+)
+
+
+def _format_problem(issue: str) -> str:
+    """Return the raw parse error plus one targeted repair instruction."""
+    issue = (issue or "").strip()
+    if not issue:
+        return ""
+    for pattern, fix in _FORMAT_FIXES:
+        if pattern in issue:
+            return f"{issue}\n{fix}"
+    return issue
+
+
 def build_reformat_prompt(
     *,
     code: str,
@@ -1499,6 +1549,7 @@ def build_reformat_prompt(
     technique_name: str = "",
     target_kernel: str = "",
     driver_code: str = "",
+    format_issue: str = "",
 ) -> Prompt:
     """Ask for one complete code block; this is not a repair attempt."""
     intro = (
@@ -1533,6 +1584,7 @@ def build_reformat_prompt(
             "any vendor library. Use plain CUDA, the C++ standard library, "
             "intrinsics, and inline PTX. CUTLASS and CuTe are permitted.",
         ),
+        _section("FORMAT PROBLEM", _format_problem(format_issue)),
         _section(
             "RESPONSE FORMAT",
             code_block_rule()

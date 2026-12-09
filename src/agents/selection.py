@@ -1021,9 +1021,11 @@ async def generate(
     _require_answer(text, "generation")
     try:
         return parse_code_fence(text)
-    except ParseError:
+    except ParseError as exc:
+        format_issue = str(exc)
         logger.warning(
-            "Generation response had no code block; sending one format retry"
+            "Generation response failed the code-block format check; "
+            "sending one format retry"
         )
     reformat = build_reformat_prompt(
         code=code,
@@ -1031,9 +1033,14 @@ async def generate(
         technique_name=choice.name,
         target_kernel=diagnosis.target_kernel or "",
         driver_code=driver_code,
+        format_issue=format_issue,
     )
     text = await chat.complete(
-        reformat.text, step=step, purpose="reformat", deadline=deadline
+        reformat.text,
+        step=step,
+        purpose="reformat",
+        deadline=deadline,
+        format_issue=format_issue,
     )
     _require_answer(text, "reformat")
     try:
@@ -1298,6 +1305,7 @@ async def repair_until_valid(
                     technique_name=technique,
                     target_kernel=target_kernel,
                     driver_code=driver_code,
+                    format_issue=str(parse_exc),
                 )
                 text = await chat.complete(
                     reformat.text,
@@ -1305,6 +1313,7 @@ async def repair_until_valid(
                     purpose="reformat",
                     attempt=attempt,
                     deadline=deadline,
+                    format_issue=str(parse_exc),
                 )
                 try:
                     code = parse_code_fence(text, require_entry=False)

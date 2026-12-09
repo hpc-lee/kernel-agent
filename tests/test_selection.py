@@ -114,6 +114,7 @@ class FakeChat:
         self.steps = []
         self.prompts = []
         self.deadlines = []
+        self.format_issues = []
 
     async def complete(
         self,
@@ -123,11 +124,13 @@ class FakeChat:
         purpose="",
         attempt=None,
         deadline=None,
+        format_issue="",
     ):
         self.calls.append(purpose)
         self.steps.append((step, purpose, attempt))
         self.prompts.append(prompt)
         self.deadlines.append(deadline)
+        self.format_issues.append(format_issue)
         return self.responses.pop(0)
 
 
@@ -1092,6 +1095,10 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(code, generated)
         self.assertEqual(chat.calls, ["generate", "reformat"])
+        self.assertIn("FORMAT PROBLEM:", chat.prompts[1])
+        self.assertIn(
+            "characters outside the code block", chat.format_issues[1]
+        )
 
     async def test_outside_text_after_retry_is_rejected(self):
         generated = "void launch_gpu_implementation() {}\n"

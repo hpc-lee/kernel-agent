@@ -348,6 +348,29 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(record["elapsed_s"])
             self.assertGreaterEqual(record["elapsed_s"], 0)
 
+    async def test_reformat_records_the_format_issue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            with patch(
+                "src.agents.llm.llm_request_retry",
+                new=AsyncMock(
+                    return_value=self._response("answer", "", "stop")
+                ),
+            ):
+                await chat.complete(
+                    "prompt",
+                    step=1,
+                    purpose="reformat",
+                    format_issue="2 code blocks; exactly one is required",
+                )
+            record = json.loads(
+                (root / "llm_calls.jsonl").read_text(encoding="utf-8")
+            )
+        self.assertEqual(
+            record["format_issue"], "2 code blocks; exactly one is required"
+        )
+
     async def test_records_error_and_keeps_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
