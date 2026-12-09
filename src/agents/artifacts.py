@@ -12,12 +12,16 @@ the failing candidate for later extraction analysis.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from loguru import logger
 
+BEIJING_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
+
 __all__ = [
+    "BEIJING_TZ",
+    "now",
     "now_str",
     "append_jsonl",
     "log_step",
@@ -31,8 +35,13 @@ __all__ = [
 ]
 
 
+def now() -> datetime:
+    """Beijing wall-clock time, independent of the host timezone."""
+    return datetime.now(BEIJING_TZ)
+
+
 def now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def append_jsonl(path: Path, entry: dict) -> None:
@@ -123,7 +132,7 @@ def log_error(
     try:
         error_dir = folder / "errors"
         error_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        stamp = now().strftime("%Y%m%d_%H%M%S_%f")
         base = f"{stamp}_step{step}_{stage}"
         if attempt is not None:
             base += f"_attempt{attempt}"
@@ -248,7 +257,7 @@ def save_proposal(folder: Path, kind: str, payload: dict, model: str) -> None:
     append_jsonl(
         Path(folder) / "proposals" / f"{kind}.jsonl",
         {
-            "time": datetime.now().isoformat(),
+            "time": now().isoformat(timespec="seconds"),
             "kind": kind,
             "model": model,
             **payload,

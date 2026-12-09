@@ -12,6 +12,7 @@ ROOT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from src.agents.agent import KernelAgent
+from src.agents.artifacts import now_str
 from src.agents.knowledge import KnowledgeBase
 from src.config import config
 from src.resources import TCPClient
@@ -216,6 +217,7 @@ async def async_main():
         extra=dict(agent_name="main", attempt_id=None, task_id=None),
     )
     logger.info(f"Logging to {log_file}")
+    print(f"Timezone: {now_str()} (Asia/Shanghai, UTC+08:00)")
 
     # Shared services are checked by scripts/check_shared_services.py before
     # this script starts. GPU target values are resolved by the same preflight.

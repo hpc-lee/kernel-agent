@@ -1,8 +1,18 @@
 import os
+import time
+
 from dotenv import load_dotenv
 from loguru import logger
 
 load_dotenv()
+
+# Timestamps in logs and artifacts are Beijing time by contract. Setting TZ
+# here (before any logging handler or datetime call) makes loguru,
+# time.localtime and every naive datetime in the process agree, regardless of
+# the host timezone. This assignment deliberately overrides a TZ from .env.
+os.environ["TZ"] = "Asia/Shanghai"
+if hasattr(time, "tzset"):
+    time.tzset()
 
 _GPU_MODEL = os.getenv("GPU_MODEL", "").strip()
 _GPU_SM = os.getenv("GPU_SM", "").strip()
