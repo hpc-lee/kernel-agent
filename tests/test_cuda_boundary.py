@@ -40,6 +40,7 @@ class CudaBoundaryTests(unittest.TestCase):
         self.assertIn(
             "2 code blocks; only the first is used", analysis["issues"]
         )
+        self.assertEqual(parse_code_fence(text), CODE)
 
     def test_unclosed_fence_is_reported_as_truncation(self):
         text = "```cuda\nvoid launch_gpu_implementation() {"
@@ -56,6 +57,18 @@ class CudaBoundaryTests(unittest.TestCase):
         analysis = analyze_cuda_boundary("```python\nprint(1)\n```")
         self.assertEqual(analysis["tag"], "python")
         self.assertIn("code block tagged 'python'", analysis["issues"])
+        with self.assertRaisesRegex(ParseError, "tagged 'python'"):
+            parse_code_fence("```python\nprint(1)\n```")
+
+    def test_empty_block_is_rejected(self):
+        with self.assertRaisesRegex(ParseError, "code block is empty"):
+            parse_code_fence("```cuda\n   \n```")
+
+    def test_missing_entry_point_is_rejected(self):
+        with self.assertRaisesRegex(
+            ParseError, "launch_gpu_implementation not found"
+        ):
+            parse_code_fence("```cuda\nint x;\n```")
 
     def test_no_fence_is_reported(self):
         analysis = analyze_cuda_boundary("no code here")
@@ -65,10 +78,12 @@ class CudaBoundaryTests(unittest.TestCase):
             parse_code_fence("no code here")
 
     def test_tilde_fences_are_recognized(self):
-        analysis = analyze_cuda_boundary(f"~~~cuda\n{CODE}~~~")
+        text = f"~~~cuda\n{CODE}~~~"
+        analysis = analyze_cuda_boundary(text)
         self.assertTrue(analysis["found"])
         self.assertTrue(analysis["closed"])
         self.assertEqual(analysis["blocks"], 1)
+        self.assertEqual(parse_code_fence(text), CODE)
 
     def test_think_segment_is_ignored(self):
         text = (
@@ -80,6 +95,7 @@ class CudaBoundaryTests(unittest.TestCase):
         self.assertGreater(analysis["code_chars"], 0)
         self.assertTrue(analysis["entry_found"])
         self.assertEqual(analysis["issues"], [])
+        self.assertEqual(parse_code_fence(text), CODE)
 
     def test_llm_calls_record_boundary_for_generate_only(self):
         with tempfile.TemporaryDirectory() as tmp:

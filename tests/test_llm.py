@@ -58,8 +58,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parse_block(text, "REASON"), "first line\nsecond line")
 
     def test_parse_code_fence(self):
-        text = "prefix\n```cuda\nint x;\n```\n"
-        self.assertEqual(parse_code_fence(text), "int x;\n")
+        text = (
+            "prefix\n```cuda\n"
+            "void launch_gpu_implementation() {}\n```\n"
+        )
+        self.assertEqual(
+            parse_code_fence(text),
+            "void launch_gpu_implementation() {}\n",
+        )
         with self.assertRaises(ParseError):
             parse_code_fence("no code block")
 
@@ -326,6 +332,8 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                     "elapsed_s",
                     "error",
                     "boundary",
+                    "dropped_answer_chars",
+                    "carried_reasoning_chars",
                 },
             )
             self.assertEqual(record["step"], 1)
@@ -411,10 +419,46 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(calls[0]["finish"], "max_tokens")
             self.assertEqual(calls[0]["truncation"], "reasoning")
+            self.assertEqual(calls[0]["dropped_answer_chars"], 0)
+            self.assertEqual(
+                calls[0]["carried_reasoning_chars"],
+                len("first thought"),
+            )
             self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 
-    async def test_answer_truncation_continues_with_partial_answer(self):
+    async def test_reasoning_accumulates_across_truncated_rounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = OpenAIChatModel(model="m", trace_dir=root)
+            mock = AsyncMock(
+                side_effect=[
+                    self._response("", "first thought", "length"),
+                    self._response("", "second thought", "length"),
+                    self._response("final answer", "", "stop"),
+                ]
+            )
+            with patch("src.agents.llm.llm_request_retry", new=mock):
+                text = await chat.complete(
+                    "prompt", step=1, purpose="generate"
+                )
+
+            self.assertEqual(text, "final answer")
+            third_prompt = mock.await_args_list[2].args[0][0]["content"]
+            self.assertIn("first thought", third_prompt)
+            self.assertIn("second thought", third_prompt)
+            calls = [
+                json.loads(line)
+                for line in (root / "llm_calls.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertEqual(
+                calls[1]["carried_reasoning_chars"],
+                len("first thought\nsecond thought"),
+            )
+
+    async def test_answer_truncation_discards_the_partial_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chat = OpenAIChatModel(model="m", trace_dir=root)
@@ -431,12 +475,11 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                     "prompt", step=1, purpose="generate"
                 )
 
-            self.assertEqual(text, "partial answer rest of answer")
+            self.assertEqual(text, "rest of answer")
             second_prompt = mock.await_args_list[1].args[0][0]["content"]
-            self.assertIn("partial answer", second_prompt)
-            self.assertIn(
-                "Continue from the last complete line above", second_prompt
-            )
+            self.assertNotIn("partial answer", second_prompt)
+            self.assertIn("complete thought", second_prompt)
+            self.assertIn("hit the output limit", second_prompt)
             calls = [
                 json.loads(line)
                 for line in (root / "llm_calls.jsonl")
@@ -445,6 +488,13 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(calls[0]["finish"], "max_tokens")
             self.assertEqual(calls[0]["truncation"], "answer")
+            self.assertEqual(
+                calls[0]["dropped_answer_chars"], len("partial answer ")
+            )
+            self.assertEqual(
+                calls[0]["carried_reasoning_chars"],
+                len("complete thought"),
+            )
             self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 

@@ -953,7 +953,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_code_fence(self):
-        chat = FakeChat(["```cuda\nint x;\n```"])
+        generated = "void launch_gpu_implementation() {}\n"
+        chat = FakeChat([f"```cuda\n{generated}```"])
         code = await generate(
             kb=self.kb,
             chat=chat,
@@ -969,12 +970,14 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=DummyLogger(),
         )
-        self.assertEqual(code, "int x;\n")
+        self.assertEqual(code, generated)
         self.assertEqual(chat.calls, ["generate"])
         self.assertEqual(chat.steps, [(1, "generate", None)])
 
     async def test_verification_warning_reaches_the_generation_prompt(self):
-        chat = FakeChat(["```cuda\nint x;\n```"])
+        chat = FakeChat(
+            ["```cuda\nvoid launch_gpu_implementation() {}\n```"]
+        )
         await generate(
             kb=self.kb,
             chat=chat,
@@ -996,7 +999,9 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_no_warning_when_verification_is_sound(self):
-        chat = FakeChat(["```cuda\nint x;\n```"])
+        chat = FakeChat(
+            ["```cuda\nvoid launch_gpu_implementation() {}\n```"]
+        )
         await generate(
             kb=self.kb,
             chat=chat,
@@ -1037,7 +1042,8 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_one_format_retry(self):
-        chat = FakeChat(["no code", "```cuda\nint y;\n```"])
+        generated = "void launch_gpu_implementation() { } // y\n"
+        chat = FakeChat(["no code", f"```cuda\n{generated}```"])
         code = await generate(
             kb=self.kb,
             chat=chat,
@@ -1053,7 +1059,7 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=DummyLogger(),
         )
-        self.assertEqual(code, "int y;\n")
+        self.assertEqual(code, generated)
         self.assertEqual(chat.calls, ["generate", "reformat"])
         self.assertEqual(
             chat.steps,

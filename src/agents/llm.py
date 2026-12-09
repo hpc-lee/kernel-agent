@@ -183,8 +183,9 @@ def _truncation_type(
 
 
 _CONTINUE_INSTRUCTION = (
-    "The previous reply was cut off mid-token. Continue from the last "
-    "complete line above; do not repeat any line already written."
+    "Your previous reply hit the output limit. Do not repeat the text above. "
+    "Write the complete final answer now (one closed ```cuda block), and "
+    "keep any further thinking short so the whole file fits the limit."
 )
 
 
@@ -357,65 +358,6 @@ def _scan_splice(text: str) -> tuple[int, int | None, list[str]]:
     return last_safe, fallback, issues
 
 
-def trim_to_safe_splice(text: str) -> tuple[str, bool]:
-    """Back up to the last complete, structurally safe line.
-
-    Returns ``(safe_prefix, trimmed)``. When the whole text has no safe line
-    end, it is returned unchanged with ``trimmed=False`` so the caller can log
-    it instead of silently dropping content.
-    """
-    last_safe, literal_start, issues = _scan_splice(text)
-    if literal_start is not None:
-        # Drop the line whose literal/comment was cut mid-token, even inside
-        # a function body where the bracket depth never returns to zero.
-        return text[:literal_start], True
-    if issues:
-        # Within a function body, continuing with open braces is normal; only
-        # a broken literal/comment justifies backing up.
-        return text, False
-    if 0 < last_safe < len(text):
-        return text[:last_safe], True
-    return text, False
-
-
-def _continuation_prompt(
-    reasoning: str, response: str, truncation: str
-) -> str:
-    """Prompt suffix carrying the right prior content into the retry."""
-    if truncation == "answer":
-        carried = (response or "").strip()
-        header = (
-            "Your previous response was cut off while producing the final "
-            "answer."
-        )
-        label = "Partial answer produced so far:"
-        instruction = (
-            "Continue the final answer from exactly where it stopped. "
-            "Do not repeat the completed reasoning or the text already "
-            "produced."
-        )
-    else:
-        carried = (reasoning or "").strip()
-        header = (
-            "Your previous response was cut off while reasoning, before the "
-            "final answer was produced."
-        )
-        label = "Reasoning produced so far:"
-        if not carried:
-            carried = (response or "").strip()
-            label = "Partial answer produced so far:"
-        instruction = (
-            "Continue from where it stopped and provide the final answer in "
-            "the required format. Do not repeat the full reasoning."
-        )
-
-    lines = ["", "", "---", header]
-    if carried:
-        lines.extend(["", label, "", carried])
-    lines.extend(["", instruction, ""])
-    return "\n".join(lines)
-
-
 class OpenAIChatModel:
     """``ChatModel`` backed by the shared OpenAI-compatible client.
 
@@ -423,9 +365,8 @@ class OpenAIChatModel:
     operator folder as request / reasoning / response text files plus a
     ``llm_calls.jsonl`` index. Files are named ``step{step}_{purpose}``;
     repair retries add ``_{attempt}`` (e.g. ``step2_repair_1``). A response
-    truncated by the output limit is retried with its prior reasoning (when
-    the thinking was cut off) or partial answer (when the answer was cut
-    off); those requests add ``_continue{n}``.
+    truncated by the output limit is retried with the accumulated reasoning
+    only (partial answers are discarded); those requests add ``_continue{n}``.
     """
 
     def __init__(
@@ -455,7 +396,7 @@ class OpenAIChatModel:
 
         max_attempts = max(1, config.LLM_MAX_LENGTH_ATTEMPTS)
         continuation = ""
-        answer_parts: list[str] = []
+        reasoning_parts: list[str] = []
         last_truncation: str | None = None
         for round_index in range(1, max_attempts + 1):
             call_id = base_call_id
@@ -528,6 +469,25 @@ class OpenAIChatModel:
             elapsed_s = time.monotonic() - start
             text = response.generations[0] if response.generations else ""
             reasoning = response.reasonings[0] if response.reasonings else ""
+            finish_reason = (
+                response.finish_reasons[0] if response.finish_reasons else None
+            )
+            truncation = _truncation_type(finish_reason, text)
+            dropped_answer_chars = (
+                len(text) if truncation == "answer" else 0
+            )
+            carried = ""
+            if truncation is not None and round_index < max_attempts:
+                if reasoning:
+                    reasoning_parts.append(reasoning)
+                carried = "\n".join(reasoning_parts)
+                continuation = "\n\n---\n"
+                if carried:
+                    continuation += (
+                        "Reasoning produced so far:\n\n" + carried + "\n\n"
+                    )
+                continuation += _CONTINUE_INSTRUCTION + "\n"
+
             self._record_call(
                 call_id,
                 step,
@@ -537,14 +497,12 @@ class OpenAIChatModel:
                 response=text,
                 response_obj=response,
                 elapsed_s=elapsed_s,
+                dropped_answer_chars=dropped_answer_chars,
+                carried_reasoning_chars=len(carried),
             )
 
-            finish_reason = (
-                response.finish_reasons[0] if response.finish_reasons else None
-            )
-            truncation = _truncation_type(finish_reason, text)
             if truncation is None:
-                answer = "".join(answer_parts) + text
+                answer = text
                 if not answer.strip():
                     self._warn(
                         f"LLM call {base_call_id} returned an empty answer"
@@ -571,35 +529,6 @@ class OpenAIChatModel:
                     f"after {max_attempts} truncated attempts"
                 )
 
-            if truncation == "answer":
-                answer_parts.append(text)
-                joined = "".join(answer_parts)
-                safe, trimmed = trim_to_safe_splice(joined)
-                if trimmed:
-                    self._warn(
-                        f"LLM call {call_id}: trimmed the partial answer to "
-                        f"the last complete line ({len(joined) - len(safe)} "
-                        "characters dropped before continuing)"
-                    )
-                    carried = safe
-                else:
-                    carried = joined
-                    _, _, issues = _scan_splice(joined)
-                    if issues:
-                        self._warn(
-                            f"LLM call {call_id}: no safe splice point in "
-                            "the partial answer; continuing from the full "
-                            f"partial text ({'; '.join(issues)})"
-                        )
-                answer_parts = [carried]
-                continuation = (
-                    carried.rstrip() + "\n\n" + _CONTINUE_INSTRUCTION
-                )
-            else:
-                carried = reasoning
-                continuation = _continuation_prompt(
-                    reasoning, carried, truncation
-                )
             last_truncation = truncation
             self._warn(
                 f"LLM call {call_id} was truncated during {truncation} "
@@ -641,6 +570,8 @@ class OpenAIChatModel:
         error: Exception | None = None,
         response_obj: LLMResponse | None = None,
         elapsed_s: float | None = None,
+        dropped_answer_chars: int = 0,
+        carried_reasoning_chars: int = 0,
     ) -> None:
         if not self.trace_dir:
             return
@@ -681,6 +612,8 @@ class OpenAIChatModel:
                 round(elapsed_s, 3) if elapsed_s is not None else None
             ),
             "error": str(error) if error is not None else None,
+            "dropped_answer_chars": dropped_answer_chars,
+            "carried_reasoning_chars": carried_reasoning_chars,
         }
         if response and ("generate" in call_id or "repair" in call_id):
             record["boundary"] = analyze_cuda_boundary(response)
@@ -752,13 +685,8 @@ _FENCE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _CODE_TAGS = ("cuda", "cu", "cpp")
 
 
-def analyze_cuda_boundary(text: str) -> dict:
-    """Check whether a reply follows the one-fenced-CUDA-block convention.
-
-    Think segments are removed first. The result is diagnostic only: the
-    extraction path still takes the first cuda/cu/cpp block and never rejects
-    a reply for extra prose outside the fence.
-    """
+def _scan_cuda_fences(text: str) -> tuple[str, list[dict], int]:
+    """Strip think segments and locate every ```/~~~ fenced block."""
     cleaned = re.sub(r".*?</think>", "", text or "", flags=re.DOTALL)
     lines = cleaned.splitlines(keepends=True)
     blocks: list[dict] = []
@@ -799,7 +727,28 @@ def analyze_cuda_boundary(text: str) -> dict:
         offset += len(raw_line)
     if in_block and current is not None:
         blocks.append(current)
+    outside_chars = sum(
+        1 for line in outside for ch in line if not ch.isspace()
+    )
+    return cleaned, blocks, outside_chars
 
+
+def _first_block_code(text: str) -> str:
+    cleaned, blocks, _ = _scan_cuda_fences(text)
+    if not blocks:
+        return ""
+    first = blocks[0]
+    return cleaned[first["content_start"]: first["content_end"]]
+
+
+def analyze_cuda_boundary(text: str) -> dict:
+    """Check whether a reply follows the one-fenced-CUDA-block convention.
+
+    Think segments are removed first. The result is diagnostic only: the
+    extraction path still takes the first cuda/cu/cpp block and never rejects
+    a reply for extra prose outside the fence.
+    """
+    cleaned, blocks, outside_chars = _scan_cuda_fences(text)
     found = bool(blocks)
     first = blocks[0] if blocks else None
     code = (
@@ -809,9 +758,6 @@ def analyze_cuda_boundary(text: str) -> dict:
     )
     tag = first["tag"] if first is not None else None
     closed = bool(first["closed"]) if first is not None else False
-    outside_chars = sum(
-        1 for line in outside for ch in line if not ch.isspace()
-    )
     entry_found = "launch_gpu_implementation" in code
 
     issues: list[str] = []
@@ -1158,21 +1104,35 @@ def parse_block(text: str, field: str) -> str | None:
     return None
 
 
-def parse_code_fence(text: str) -> str:
-    """Extract the first cuda/cu/cpp code block, or raise ``ParseError``."""
+def parse_code_fence(text: str, *, require_entry: bool = True) -> str:
+    """Validate and extract the first cuda/cu/cpp code block.
+
+    No fence, an unclosed fence, a wrong tag or an empty block is a
+    ``ParseError``. Multiple blocks and prose outside the fence are accepted
+    with a warning. ``require_entry`` rejects a block without the
+    ``launch_gpu_implementation`` entry point.
+    """
     boundary = analyze_cuda_boundary(text)
-    if boundary["found"] and not boundary["closed"]:
+    if not boundary["found"]:
+        raise ParseError("no fenced code block")
+    if not boundary["closed"]:
         raise ParseError(
             "code fence opened but never closed (reply truncated?)"
         )
-    code = extract_code_from_response(text)
-    if code is None:
-        details = "; ".join(boundary["issues"])
-        suffix = f" ({details})" if details else ""
+    if boundary["tag"] not in _CODE_TAGS:
         raise ParseError(
-            "The response did not contain a ```cuda/```cu/```cpp code "
-            f"block.{suffix}"
+            f"code block tagged '{boundary['tag']}' is not cuda/cu/cpp"
         )
+    code = _first_block_code(text)
+    if not code.strip():
+        raise ParseError("code block is empty")
+    if require_entry and "launch_gpu_implementation" not in code:
+        raise ParseError(
+            "launch_gpu_implementation not found in the code block"
+        )
+    for issue in boundary["issues"]:
+        if "code blocks" in issue or "outside the code block" in issue:
+            logger.warning(f"LLM code boundary: {issue}")
     return code
 
 

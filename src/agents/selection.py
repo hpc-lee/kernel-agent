@@ -1277,7 +1277,9 @@ async def repair_until_valid(
                 tag_repair_stop(repair_exc, attempt, "llm-error")
                 raise
             try:
-                code = parse_code_fence(text)
+                # A repair may legitimately return only the changed region;
+                # the harness rejects a missing entry point at compile time.
+                code = parse_code_fence(text, require_entry=False)
             except ParseError as parse_exc:
                 artifacts.log_error(
                     folder,
