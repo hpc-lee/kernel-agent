@@ -25,8 +25,6 @@ from src.agents.selection import (
     TechniqueChoice,
     bare_launcher,
     choose_technique,
-    detail_filter_candidates,
-    detail_kernel_names,
     diagnose,
     generate,
     is_deterministic_ncu_failure,
@@ -135,46 +133,24 @@ class FakeChat:
 
 
 class FakeProfiler:
-    def __init__(
-        self,
-        durations,
-        summary="NCU",
-        fail_detail=False,
-        detail_error=None,
-        matched=None,
-        matched_calls=None,
-        fail_filters=(),
-    ):
+    def __init__(self, durations, summaries=None, detail_error=None):
         self.durations = durations
-        self.summary = summary
-        self.fail_detail = fail_detail
+        self.summaries = (
+            list(summaries)
+            if summaries is not None
+            else [(name, f"NCU {name}") for name in durations]
+        )
         self.detail_error = detail_error
-        self.matched = matched
-        self.matched_calls = [
-            list(value) for value in (matched_calls or [])
-        ]
-        self.fail_filters = [list(value) for value in fail_filters]
-        self.detail_calls = []
-        self.last_kernel_names = []
+        self.detail_calls = 0
 
     async def profile_kernel_durations(self, binary_path, source):
         return self.durations
 
-    async def profile_details(
-        self, binary_path, source, kernel_names=None, durations=None
-    ):
-        self.detail_calls.append(kernel_names)
-        if self.fail_detail or self.detail_error is not None:
-            raise self.detail_error or NcuError(
-                "NCU detail failed with stderr details"
-            )
-        if kernel_names in self.fail_filters:
-            raise NcuError("NCU profiled no kernels for step.cu")
-        if self.matched_calls:
-            return self.summary, self.matched_calls.pop(0)
-        if self.matched is not None:
-            return self.summary, self.matched
-        return self.summary, kernel_names or []
+    async def profile_details(self, binary_path, source):
+        self.detail_calls += 1
+        if self.detail_error is not None:
+            raise self.detail_error
+        return self.summaries, [name for name, _ in self.summaries]
 
 
 class CapturingLogger(DummyLogger):
@@ -290,114 +266,6 @@ class MatchNameTests(unittest.TestCase):
         self.assertIsNone(match_name(candidates, "nope"))
 
 
-class DetailFilterTests(unittest.TestCase):
-    def test_maps_namespace_and_template_to_source_name(self):
-        self.assertEqual(
-            detail_kernel_names(
-                "void <unnamed>::bmm_optimized_kernel<",
-                ["bmm_optimized_kernel"],
-            ),
-            ["bmm_optimized_kernel"],
-        )
-
-    def test_unlisted_measured_name_is_returned_as_is(self):
-        self.assertEqual(
-            detail_kernel_names("void <unnamed>::x<", ["other_kernel"]),
-            ["x"],
-        )
-
-    def test_exact_measured_name_wins_over_a_prefix(self):
-        self.assertEqual(
-            detail_kernel_names(
-                "<unnamed>::argmax_kernel_scalar",
-                ["argmax_kernel", "argmax", "argmax_kernel_scalar"],
-            ),
-            ["argmax_kernel_scalar"],
-        )
-
-    def test_empty_source_list_keeps_the_measured_name(self):
-        self.assertEqual(
-            detail_kernel_names("<unnamed>::x", []), ["x"]
-        )
-        self.assertIsNone(detail_kernel_names("<unnamed>::", []))
-
-
-class DetailFilterCandidateTests(unittest.TestCase):
-    def test_051_real_duration_key_is_the_first_candidate(self):
-        key = "void <unnamed>::argmax_kernel_scalar<4, 256>"
-        candidates = detail_filter_candidates(
-            key,
-            ["argmax_kernel", "argmax_kernel_scalar"],
-            {key: 1.0},
-        )
-        self.assertEqual(candidates[0], ["argmax_kernel_scalar"])
-        self.assertNotEqual(candidates[0], ["argmax_kernel"])
-
-    def test_086_real_duration_key_is_the_first_candidate(self):
-        key = "<unnamed>::dsconv2d_086_depthwise_kernel_vec4"
-        candidates = detail_filter_candidates(
-            key,
-            ["dsconv2d_086_depthwise_kernel_vec4"],
-            {key: 1.0},
-        )
-        self.assertEqual(
-            candidates[0], ["dsconv2d_086_depthwise_kernel_vec4"]
-        )
-
-    def test_016_cutlass_falls_back_from_kernel_to_regex(self):
-        key = "void Kernel<Gemm<MmaMultistage<...>>>(Params)"
-        candidates = detail_filter_candidates(
-            key,
-            ["Kernel", "matmul_transposed_a_kernel"],
-            {key: 0.7, "void matmul_transposed_a_kernel": 0.3},
-        )
-        self.assertEqual(candidates[0], ["Kernel"])
-        # The source mapping is Kernel too, so it collapses into the first
-        # candidate; the next fallback is the shared duration keys as one
-        # regex.
-        self.assertEqual(
-            detail_kernel_names(key, ["Kernel"]), ["Kernel"]
-        )
-        self.assertEqual(
-            candidates[-1], ["Kernel", "matmul_transposed_a_kernel"]
-        )
-        self.assertTrue(
-            KernelProfiler._kernel_filter(candidates[-1]).startswith(
-                "-k 'regex:"
-            )
-        )
-
-    def test_all_key_regex_keeps_only_kernels_above_one_percent(self):
-        key = "void top_kernel"
-        candidates = detail_filter_candidates(
-            key,
-            [],
-            {
-                key: 0.98,
-                "void mid_kernel": 0.015,
-                "void tiny_kernel": 0.005,
-            },
-        )
-        self.assertEqual(
-            candidates[-1], ["top_kernel", "mid_kernel"]
-        )
-
-    def test_all_key_regex_falls_back_to_the_top_three(self):
-        candidates = detail_filter_candidates(
-            "void top_kernel",
-            [],
-            {
-                "void top_kernel": 0.998,
-                "void tiny_a": 0.001,
-                "void tiny_b": 0.001,
-                "void tiny_c": 0.0,
-            },
-        )
-        self.assertEqual(
-            candidates[-1], ["top_kernel", "tiny_a", "tiny_b"]
-        )
-
-
 class DeterministicNcuFailureTests(unittest.TestCase):
     def test_matches_the_known_deterministic_texts(self):
         self.assertTrue(
@@ -437,580 +305,119 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    async def test_kernel_route(self):
-        profiler = FakeProfiler({"k": 0.9})
+    async def _measure(
+        self, profiler, code="__global__ void k() {}\n", **kwargs
+    ):
         with patch(
             "src.agents.selection.compile_cu",
             new=AsyncMock(return_value="/tmp/bin"),
         ):
-            result = await measure_and_route(
-                current_code="__global__ void k() {}\n",
-                current_e2e=1.0,
+            return await measure_and_route(
+                current_code=code,
+                current_e2e=kwargs.pop("current_e2e", 1.0),
                 folder=self.folder,
                 driver_path=Path("driver.cpp"),
                 ncu_driver_path=None,
                 gpu_sm="sm_86",
                 profiler=profiler,
-                logger=DummyLogger(),
+                logger=kwargs.pop("logger", DummyLogger()),
+                **kwargs,
             )
+
+    async def test_kernel_route(self):
+        profiler = FakeProfiler({"k": 0.9})
+        result = await self._measure(profiler)
         self.assertEqual(result.route, Route.KERNEL)
         self.assertEqual(result.top_kernel, "k")
         self.assertAlmostEqual(result.share, 0.1)
-        self.assertEqual(result.ncu_summary, "NCU")
-        self.assertEqual(profiler.detail_calls, [["k"]])
+        self.assertEqual(result.ncu_summary, "NCU k")
+        self.assertEqual(profiler.detail_calls, 1)
 
-    async def test_launcher_route(self):
+    async def test_launcher_route_skips_detail(self):
         profiler = FakeProfiler({"k": 0.5})
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code="code",
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
+        result = await self._measure(profiler)
         self.assertEqual(result.route, Route.LAUNCHER)
         self.assertEqual(result.ncu_summary, "")
-        self.assertEqual(profiler.detail_calls, [])
+        self.assertEqual(profiler.detail_calls, 0)
 
     async def test_low_coverage_profiles_top_two(self):
         profiler = FakeProfiler({"k1": 0.5, "k2": 0.4})
-        code = (
-            "__global__ void k1() {}\n"
-            "__global__ void k2() {}\n"
-        )
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=code,
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
+        code = "__global__ void k1() {}\n__global__ void k2() {}\n"
+        result = await self._measure(profiler, code=code)
         self.assertEqual(result.route, Route.KERNEL)
         self.assertEqual(result.ncu_kernels, ("k1", "k2"))
         self.assertEqual(
             result.ncu_summary.count("NCU PROFILE — KERNEL"), 2
         )
-        self.assertEqual(profiler.detail_calls, [["k1"], ["k2"]])
+        self.assertEqual(profiler.detail_calls, 1)
         self.assertIn("kernel duration split", result.evidence)
+
+    async def test_high_coverage_keeps_only_the_primary(self):
+        profiler = FakeProfiler({"k1": 0.9, "k2": 0.05})
+        result = await self._measure(profiler)
+        self.assertEqual(result.ncu_kernels, ("k1",))
+        self.assertEqual(result.ncu_summary, "NCU k1")
+        self.assertEqual(profiler.detail_calls, 1)
 
     async def test_force_kernel_collects_detail(self):
         profiler = FakeProfiler({"k": 0.5})
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code="__global__ void k() {}\n",
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-                force_kernel=True,
-            )
+        result = await self._measure(profiler, force_kernel=True)
         self.assertEqual(result.route, Route.KERNEL)
-        self.assertEqual(result.ncu_summary, "NCU")
-        self.assertEqual(profiler.detail_calls, [["k"]])
+        self.assertEqual(result.ncu_summary, "NCU k")
+        self.assertEqual(profiler.detail_calls, 1)
 
     async def test_probe_failure_raises(self):
         profiler = FakeProfiler({})
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            with self.assertRaises(NcuError):
-                await measure_and_route(
-                    current_code="__global__ void k() {}\n",
-                    current_e2e=1.0,
-                    folder=self.folder,
-                    driver_path=Path("driver.cpp"),
-                    ncu_driver_path=None,
-                    gpu_sm="sm_86",
-                    profiler=profiler,
-                    logger=DummyLogger(),
-                )
+        with self.assertRaises(NcuError):
+            await self._measure(profiler)
 
     async def test_detail_failure_raises(self):
-        profiler = FakeProfiler({"k": 0.9}, fail_detail=True)
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            with self.assertRaises(NcuError):
-                await measure_and_route(
-                    current_code="__global__ void k() {}\n",
-                    current_e2e=1.0,
-                    folder=self.folder,
-                    driver_path=Path("driver.cpp"),
-                    ncu_driver_path=None,
-                    gpu_sm="sm_86",
-                    profiler=profiler,
-                    logger=DummyLogger(),
-                )
-
-    async def test_all_detail_candidates_failing_keeps_the_step_alive(self):
-        key = "void <unnamed>::argmax_kernel_scalar<4, 256>"
         profiler = FakeProfiler(
-            {key: 0.9, "void other_kernel": 0.1},
-            detail_error=NcuError(
-                "NCU profiled no kernels for step.cu\n"
-                "stdout:\n==WARNING== No kernels were profiled.\n"
-                "Available Kernels:\n"
-                "1. distribution_elementwise_grid_stride_kernel"
-            ),
+            {"k": 0.9}, detail_error=NcuError("NCU detail failed")
         )
-        profiler.last_kernel_names = ["argmax_kernel"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code="__global__ void argmax_kernel() {}\n",
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        self.assertEqual(result.route, Route.KERNEL)
-        self.assertEqual(result.ncu_summary, "")
-        self.assertEqual(result.ncu_kernels, ())
-        self.assertEqual(
-            profiler.detail_calls,
-            [
-                ["argmax_kernel_scalar"],
-                ["argmax_kernel_scalar", "other_kernel"],
-            ],
-        )
-        warning = "\n".join(logger.warnings)
-        self.assertIn(key, warning)
-        self.assertIn("tried -k candidates", warning)
-        self.assertIn("Available Kernels", warning)
-        self.assertIn("top-1 kernel", result.evidence)
-        self.assertIn(
-            "- NCU detail: unavailable "
-            "(kernel name filter matched nothing)",
-            result.evidence,
-        )
-        self.assertEqual(result.top_kernel, key)
-        self.assertIn(f"- top-1 kernel: {key} (", result.evidence)
+        with self.assertRaises(NcuError):
+            await self._measure(profiler)
 
-    async def test_top2_is_tried_after_top1_detail_fails(self):
-        profiler = FakeProfiler(
-            {"k1": 0.5, "k2": 0.4},
-            fail_filters=[["k1"], ["k1", "k2"]],
-        )
-        profiler.last_kernel_names = ["k1", "k2"]
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1() {}\n"
-                    "__global__ void k2() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
-        self.assertEqual(
-            profiler.detail_calls,
-            [["k1"], ["k1", "k2"], ["k2"]],
-        )
-        self.assertEqual(result.ncu_kernels, ("k2",))
-        self.assertEqual(result.ncu_summary, "NCU")
-
-    async def test_transient_detail_failure_still_raises(self):
-        profiler = FakeProfiler(
-            {"k": 0.9},
-            detail_error=NcuError(
-                "NCU detail command failed for step.cu: TimeoutError: "
-                "the NCU detail pass timed out"
-            ),
-        )
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            with self.assertRaises(NcuError):
-                await measure_and_route(
-                    current_code="__global__ void k() {}\n",
-                    current_e2e=1.0,
-                    folder=self.folder,
-                    driver_path=Path("driver.cpp"),
-                    ncu_driver_path=None,
-                    gpu_sm="sm_86",
-                    profiler=profiler,
-                    logger=DummyLogger(),
-                )
-
-    async def test_detail_log_line_reports_key_filter_and_matched(self):
-        key = "<unnamed>::dsconv2d_086_depthwise_kernel_vec4"
-        profiler = FakeProfiler({key: 0.9}, matched=[key])
-        profiler.last_kernel_names = ["dsconv2d_086_depthwise_kernel_vec4"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            await measure_and_route(
-                current_code=(
-                    "__global__ void dsconv2d_086_depthwise_kernel_vec4() "
-                    "{}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        self.assertIn(
-            "NCU detail: key="
-            "'<unnamed>::dsconv2d_086_depthwise_kernel_vec4'"
-            " -> -k dsconv2d_086_depthwise_kernel_vec4"
-            " -> matched <unnamed>::dsconv2d_086_depthwise_kernel_vec4",
-            logger.infos,
-        )
-
-    async def test_header_and_kernels_use_the_matched_name(self):
-        profiler = FakeProfiler(
-            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
-            matched_calls=[
-                ["<unnamed>::k1_impl"],
-                ["<unnamed>::k2_impl"],
-            ],
-        )
-        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1_impl() {}\n"
-                    "__global__ void k2_impl() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        self.assertEqual(
-            result.ncu_kernels,
-            ("<unnamed>::k1_impl", "<unnamed>::k2_impl"),
-        )
-        self.assertIn(
-            "NCU PROFILE — KERNEL 1: <unnamed>::k1_impl",
-            result.ncu_summary,
-        )
-        self.assertIn(
-            "NCU PROFILE — KERNEL 2: <unnamed>::k2_impl",
-            result.ncu_summary,
-        )
-        matches = [
-            line for line in logger.infos if line.startswith("NCU detail:")
+    async def test_detail_primary_drives_top_kernel_and_evidence(self):
+        summaries = [
+            ("<unnamed>::b", "NCU b"),
+            ("<unnamed>::a", "NCU a"),
         ]
-        self.assertTrue(
-            any(
-                line.endswith("-> matched <unnamed>::k1_impl")
-                for line in matches
-            )
-        )
-        self.assertTrue(
-            any(
-                line.endswith("-> matched <unnamed>::k2_impl")
-                for line in matches
-            )
-        )
-
-    async def test_multi_kernel_collection_keeps_only_the_primary(self):
-        profiler = FakeProfiler(
-            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
-            matched_calls=[
-                ["<unnamed>::k1_impl", "<unnamed>::k1_extra"],
-                ["<unnamed>::k2_impl"],
-            ],
-        )
-        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1_impl() {}\n"
-                    "__global__ void k2_impl() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        self.assertEqual(
-            result.ncu_kernels,
-            ("<unnamed>::k1_impl", "<unnamed>::k2_impl"),
-        )
-        self.assertIn(
-            "NCU PROFILE — KERNEL 1: <unnamed>::k1_impl",
-            result.ncu_summary,
-        )
-        self.assertTrue(
-            any(
-                "also collected <unnamed>::k1_extra" in line
-                for line in logger.infos
-            )
-        )
-
-    async def test_collected_secondary_kernel_is_still_skipped(self):
-        profiler = FakeProfiler(
-            {"<unnamed>::k1": 0.5, "<unnamed>::k1_extra": 0.4},
-            matched_calls=[
-                ["<unnamed>::k1", "<unnamed>::k1_extra"],
-            ],
-        )
-        profiler.last_kernel_names = ["k1", "k1_extra"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1() {}\n"
-                    "__global__ void k1_extra() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        # k1_extra was collected during k1's pass and is rank 2's only
-        # candidate; the dedupe set must skip it even though ncu_kernels
-        # holds only the primary k1.
-        self.assertEqual(profiler.detail_calls, [["k1"]])
-        self.assertEqual(result.ncu_kernels, ("<unnamed>::k1",))
-        self.assertTrue(
-            any(
-                "also collected <unnamed>::k1_extra" in line
-                for line in logger.infos
-            )
-        )
-
-    async def test_kernel_share_uses_the_actual_matched_kernel(self):
-        profiler = FakeProfiler(
-            {
-                "<unnamed>::k1": 0.5,
-                "<unnamed>::k2": 0.4,
-                "<unnamed>::k2_impl": 0.25,
-                "void k2_impl<float>": 0.25,
-            },
-            matched_calls=[
-                ["<unnamed>::k1"],
-                ["<unnamed>::k2_impl", "<unnamed>::k2_extra"],
-            ],
-        )
-        profiler.last_kernel_names = ["k1", "k2"]
-        logger = CapturingLogger()
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1() {}\n"
-                    "__global__ void k2() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=logger,
-            )
-        self.assertEqual(profiler.detail_calls, [["k1"], ["k2"]])
-        self.assertEqual(
-            result.ncu_kernels,
-            ("<unnamed>::k1", "<unnamed>::k2_impl"),
-        )
-        # k2_impl's cleaned-name total is 0.50/1.40 = 35.7%; the requested
-        # key k2 alone is 0.40/1.40 = 28.6%.
-        self.assertIn(
-            "NCU PROFILE — KERNEL 2: <unnamed>::k2_impl "
-            "(35.7% of kernel time)",
-            result.ncu_summary,
-        )
-        self.assertTrue(
-            any(
-                "also collected <unnamed>::k2_extra" in line
-                for line in logger.infos
-            )
-        )
-
-    async def test_regex_primary_is_used_consistently(self):
-        profiler = FakeProfiler(
-            {
-                "<unnamed>::a": 0.5,
-                "<unnamed>::b": 0.3,
-                "<unnamed>::c": 0.2,
-            },
-            matched_calls=[
-                ["void c<float>", "<unnamed>::a"],
-                ["<unnamed>::b"],
-            ],
-            fail_filters=[["a"]],
-        )
-        profiler.last_kernel_names = ["a", "b", "c"]
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void a() {}\n"
-                    "__global__ void b() {}\n"
-                    "__global__ void c() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
-        self.assertEqual(
-            profiler.detail_calls,
-            [["a"], ["a", "b", "c"], ["b"]],
-        )
-        # The regex pass matched c as the primary; top_kernel, the first
-        # profile header, and evidence must all name c, and the duration
-        # lookup must not index durations with the matched name.
-        self.assertEqual(result.top_kernel, "void c<float>")
-        self.assertIn(
-            "NCU PROFILE — KERNEL 1: void c<float> "
-            "(20.0% of kernel time)",
-            result.ncu_summary,
-        )
-        self.assertIn(
-            "- top-1 kernel (duration): <unnamed>::a "
-            "(0.500000 ms, 50.0% of kernel time)",
-            result.evidence,
-        )
-        self.assertIn(
-            "- profiled kernel (detail): void c<float> "
-            "(0.200000 ms, 20.0% of kernel time)",
-            result.evidence,
-        )
-
-    async def test_secondary_rank_profile_is_not_labelled_top1(self):
         profiler = FakeProfiler(
             {"<unnamed>::a": 0.5, "<unnamed>::b": 0.4},
-            matched_calls=[["<unnamed>::b"]],
-            fail_filters=[["a"], ["a", "b"]],
+            summaries=summaries,
         )
-        profiler.last_kernel_names = ["a", "b"]
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void a() {}\n"
-                    "__global__ void b() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
-        self.assertEqual(
-            profiler.detail_calls,
-            [["a"], ["a", "b"], ["b"]],
-        )
+        code = "__global__ void a() {}\n__global__ void b() {}\n"
+        result = await self._measure(profiler, code=code)
         self.assertEqual(result.top_kernel, "<unnamed>::b")
+        self.assertEqual(result.ncu_kernels, ("<unnamed>::b", "<unnamed>::a"))
         self.assertIn(
-            "- top-1 kernel (duration): <unnamed>::a "
-            "(0.500000 ms, 55.6% of kernel time)",
-            result.evidence,
+            "NCU PROFILE — KERNEL 1: <unnamed>::b", result.ncu_summary
         )
         self.assertIn(
-            "- profiled kernel (detail): <unnamed>::b "
-            "(0.400000 ms, 44.4% of kernel time)",
-            result.evidence,
+            "- top-1 kernel (duration): <unnamed>::a", result.evidence
         )
-        self.assertNotIn("- top-1 kernel: ", result.evidence)
+        self.assertIn(
+            "- profiled kernel (detail): <unnamed>::b", result.evidence
+        )
 
-    async def test_regex_candidate_with_a_profiled_kernel_is_skipped(self):
+    async def test_multi_kernel_names_are_kept_exact(self):
+        names = ["<unnamed>::k1", "void k2<float>(float*)"]
         profiler = FakeProfiler(
-            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
-            matched_calls=[["<unnamed>::k1_impl"]],
-            fail_filters=[["k2_impl"]],
+            {names[0]: 0.5, names[1]: 0.4},
+            summaries=[(names[0], "NCU 1"), (names[1], "NCU 2")],
         )
-        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
-        with patch(
-            "src.agents.selection.compile_cu",
-            new=AsyncMock(return_value="/tmp/bin"),
-        ):
-            result = await measure_and_route(
-                current_code=(
-                    "__global__ void k1_impl() {}\n"
-                    "__global__ void k2_impl() {}\n"
-                ),
-                current_e2e=1.0,
-                folder=self.folder,
-                driver_path=Path("driver.cpp"),
-                ncu_driver_path=None,
-                gpu_sm="sm_86",
-                profiler=profiler,
-                logger=DummyLogger(),
-            )
-        # The all-key regex candidate ["k1_impl", "k2_impl"] contains the
-        # already profiled k1_impl, so it must not be sent to NCU again.
-        self.assertEqual(
-            profiler.detail_calls, [["k1_impl"], ["k2_impl"]]
+        result = await self._measure(profiler)
+        self.assertEqual(result.ncu_kernels, tuple(names))
+        self.assertIn(
+            "NCU PROFILE — KERNEL 1: <unnamed>::k1", result.ncu_summary
         )
-        self.assertEqual(result.ncu_kernels, ("<unnamed>::k1_impl",))
+        self.assertIn(
+            "NCU PROFILE — KERNEL 2: void k2<float>(float*)",
+            result.ncu_summary,
+        )
+        self.assertIn(f"  - {names[0]}: 0.500000 ms", result.evidence)
+        self.assertIn(f"  - {names[1]}: 0.400000 ms", result.evidence)
 
 
 class DiagnoseTests(unittest.IsolatedAsyncioTestCase):

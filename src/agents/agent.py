@@ -111,8 +111,8 @@ class KernelAgent:
         self.direction_failures = 0
         # Consecutive NCU collection failures; instrumentation, not direction.
         self.ncu_failures = 0
-        # How many of those are deterministic (wrong/unusable kernel filter).
-        # Observability only: it never gates the run.
+        # How many of those are deterministic (no kernels collected or an
+        # unparseable CSV). Observability only: it never gates the run.
         self.ncu_deterministic_failures = 0
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.

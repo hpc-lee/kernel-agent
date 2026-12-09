@@ -15,32 +15,18 @@ from src.agents.profiling import (
 DURATION = "gpu__time_duration.sum"
 
 
-class KernelFilterTests(unittest.TestCase):
-    def test_cleans_unnamed_namespace_and_template(self):
-        self.assertEqual(
-            KernelProfiler._kernel_filter(["<unnamed>::kernel"]),
-            "-k kernel",
-        )
-        self.assertEqual(
-            KernelProfiler._kernel_filter(
-                ["void <unnamed>::bmm_optimized_kernel<"]
-            ),
-            "-k bmm_optimized_kernel",
-        )
-
-    def test_multiple_names_use_regex(self):
-        arg = KernelProfiler._kernel_filter(["k1", "k2"])
-        self.assertIn("regex:k1|k2", arg)
-
-    def test_commands_include_target_processes_and_sol_section(self):
+class CommandTests(unittest.TestCase):
+    def test_commands_use_profiler_start_stop_without_a_kernel_filter(self):
         profiler = KernelProfiler(_DummyLogger())
-        probe = profiler._probe_command(["<unnamed>::k"])
+        probe = profiler._probe_command()
+        self.assertIn("--profile-from-start off", probe)
         self.assertIn("--target-processes all", probe)
-        self.assertIn("-k k", probe)
-        detail = profiler._detail_command(["<unnamed>::k"])
+        self.assertNotIn("-k ", probe)
+        detail = profiler._detail_command()
+        self.assertIn("--profile-from-start off", detail)
         self.assertIn("--target-processes all", detail)
         self.assertIn("--section=SpeedOfLight", detail)
-        self.assertIn("-k k", detail)
+        self.assertNotIn("-k ", detail)
 
 
 class DurationTests(unittest.TestCase):
@@ -86,8 +72,8 @@ class FakeNcu:
     async def probe(self, binary_path, source):
         return {}
 
-    async def detail(self, binary_path, source, kernel_names=None, durations=None):
-        return "", []
+    async def detail(self, binary_path, source):
+        return [], []
 
 
 class NcuProtocolTests(unittest.TestCase):
@@ -137,13 +123,13 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
         with patch("src.agents.profiling.run_gpu_executable", new=fake):
             with self.assertRaises(NcuError) as ctx:
                 await profiler.profile_details(
-                    Path("/tmp/bin"), Path("current.cu"), ["k"]
+                    Path("/tmp/bin"), Path("current.cu")
                 )
         self.assertIn("stderr detail", str(ctx.exception))
 
 
 class NcuDetailMatchTests(unittest.IsolatedAsyncioTestCase):
-    async def test_multiple_matches_pick_the_longest_and_return_all(self):
+    async def test_top_two_kernels_are_summarized_heaviest_first(self):
         csv = (
             '"ID","Process ID","Process Name","Host Name",'
             '"Kernel Name","Section Name","Metric Name","Metric Unit",'
@@ -161,23 +147,31 @@ class NcuDetailMatchTests(unittest.IsolatedAsyncioTestCase):
             "_run_detail_command",
             new=AsyncMock(return_value=(csv, "")),
         ):
-            summary, matched = await profiler.profile_details(
-                Path("/tmp/bin"), Path("current.cu"), ["kernel"]
+            summaries, collected = await profiler.profile_details(
+                Path("/tmp/bin"), Path("current.cu")
             )
-        self.assertEqual(matched, ["kernel_slow", "kernel_fast"])
-        self.assertTrue(summary.startswith("Kernel: kernel_slow"))
+        self.assertEqual(
+            collected, ["kernel_slow(float*)", "kernel_fast(float*)"]
+        )
+        self.assertEqual(
+            [name for name, _ in summaries],
+            ["kernel_slow(float*)", "kernel_fast(float*)"],
+        )
+        self.assertTrue(
+            summaries[0][1].startswith("Kernel: kernel_slow(float*)")
+        )
 
-    def test_coverage_note_matches_cleaned_names(self):
+    def test_coverage_note_uses_exact_kernel_keys(self):
         durations = {
-            "<unnamed>::k_impl": 0.5,
-            "void k_impl<float>": 0.3,
+            "k_impl": 0.5,
+            "<unnamed>::k_impl": 0.3,
             "void other_kernel": 0.2,
         }
         note = KernelProfiler._coverage_note("k_impl", durations)
-        self.assertIn("80.0% of total kernel duration", note)
-        skipped = note.split("kernels not profiled:", 1)[1]
+        self.assertIn("50.0% of total kernel duration", note)
+        skipped = note.split("other kernels:", 1)[1]
         self.assertIn("other_kernel", skipped)
-        self.assertNotIn("k_impl", skipped)
+        self.assertIn("<unnamed>::k_impl", skipped)
 
 
 class NcuReplayTests(unittest.IsolatedAsyncioTestCase):
@@ -188,7 +182,7 @@ class NcuReplayTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("src.agents.profiling.run_gpu_executable", new=fake):
             stdout, stderr = await profiler._run_detail_command(
-                Path("/tmp/fake.bin"), Path("current.cu"), ["kernel"]
+                Path("/tmp/fake.bin"), Path("current.cu")
             )
         self.assertEqual(stdout, "ok")
         self.assertEqual(stderr, "")

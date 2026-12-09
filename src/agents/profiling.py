@@ -1,11 +1,12 @@
 """NCU collection: a one-metric probe pass, then a detail-metric pass.
 
-Both collection passes (duration probe, detail profile) run against the
-dedicated ``ncu_driver.cpp`` (one launch per kernel, no validation loop), so
-NCU replay does not time out. The probe
-covers every kernel and selects the top-1 by duration; the detail pass
-profiles only that kernel. If the probe fails, the detail pass runs without
-``-k`` and re-selects the top-1 from its own CSV.
+Both passes run against the dedicated ``ncu_driver.cpp``, which brackets its
+single launch with ``cudaProfilerStart``/``cudaProfilerStop``. NCU runs with
+``--profile-from-start off`` and no ``-k`` filter, so it collects exactly the
+kernels launched by ``launch_gpu_implementation``; the driver's torch input
+preparation is outside the profiling range. The probe covers every kernel and
+the detail pass collects the requested metrics for them; the caller keeps the
+heaviest.
 
 A ``==ERROR== LaunchFailed`` in the detail pass (typical for cluster kernels
 under kernel replay) retries the same command with
@@ -17,15 +18,12 @@ from __future__ import annotations
 
 from io import StringIO
 from pathlib import Path
-import re
-import shlex
-from typing import Optional, Protocol, Tuple, runtime_checkable
+from typing import Protocol, Tuple, runtime_checkable
 
 import pandas as pd
 
 from .adapters import run_gpu_executable
 from .errors import ExecutionError, NcuError
-from .protocol import find_kernel_names, find_kernel_names_ncu
 
 __all__ = [
     "NcuRunner",
@@ -266,19 +264,16 @@ class NcuRunner(Protocol):
     async def probe(self, binary_path: Path, source: Path) -> dict: ...
 
     async def detail(
-        self,
-        binary_path: Path,
-        source: Path,
-        kernel_names: list | None = None,
-        durations: dict | None = None,
-    ) -> Tuple[str, list]: ...
+        self, binary_path: Path, source: Path
+    ) -> Tuple[list[Tuple[str, str]], list[str]]: ...
 
 
 def clean_kernel_name(name: str) -> str:
-    """Reduce an NCU-displayed kernel name to the name used by ``ncu -k``.
+    """Reduce an NCU-displayed kernel name to a human-readable kernel name.
 
-    NCU often reports ``void <unnamed>::kernel<...>``; the ``-k`` filter
-    should match the kernel name itself (``kernel``).
+    NCU often reports ``void <unnamed>::kernel<...>``; strip the return type,
+    anonymous namespace and template suffix for display and matching against
+    the LLM's target-kernel field.
     """
     name = (name or "").strip()
     if "<unnamed>::" in name:
@@ -303,45 +298,24 @@ class KernelProfiler:
 
     def __init__(self, logger):
         self.logger = logger
-        # Kernel entry symbols read from the last profiled binary; the detail
-        # pass reuses this list instead of re-parsing the source.
-        self.last_kernel_names: list[str] = []
 
-    @staticmethod
-    def _kernel_filter(kernel_names: list) -> str:
-        """-k argument for NCU, cleaned of ``void``/``<unnamed>::``/templates."""
-        cleaned = []
-        for name in kernel_names:
-            value = clean_kernel_name(name)
-            if value and value not in cleaned:
-                cleaned.append(value)
-        if not cleaned:
-            raise NcuError(f"no usable kernel name in {kernel_names!r}")
-        if len(cleaned) == 1:
-            return f"-k {shlex.quote(cleaned[0])}"
-        pattern = "regex:" + "|".join(re.escape(n) for n in cleaned)
-        return f"-k {shlex.quote(pattern)}"
-
-    def _probe_command(self, kernel_names: list) -> str:
+    def _probe_command(self) -> str:
         return (
-            f"ncu --target-processes all {self._kernel_filter(kernel_names)} "
-            f"--clock-control none --cache-control none --csv "
+            "ncu --profile-from-start off --target-processes all "
+            "--clock-control none --cache-control none --csv "
             f"--metrics {_DURATION_METRIC}"
         )
 
-    def _detail_command(self, kernel_names: Optional[list]) -> str:
-        filter_arg = (
-            f"{self._kernel_filter(kernel_names)} " if kernel_names else ""
-        )
+    def _detail_command(self) -> str:
         return (
-            f"ncu --target-processes all {filter_arg}"
-            f"--page details --section=SpeedOfLight --csv --metrics "
+            "ncu --profile-from-start off --target-processes all "
+            "--page details --section=SpeedOfLight --csv --metrics "
             + ",".join(PROFILE_METRICS)
         )
 
     @staticmethod
-    def _base_kernel_names(df: pd.DataFrame) -> pd.Series:
-        return df["Kernel Name"].astype(str).str.split("(").str[0].str.strip()
+    def _kernel_key(df: pd.DataFrame) -> pd.Series:
+        return df["Kernel Name"].astype(str).str.strip()
 
     @staticmethod
     def _duration_ms(group: pd.DataFrame, total: bool = False) -> float:
@@ -374,26 +348,7 @@ class KernelProfiler:
         self, binary_path: Path, filepath: Path
     ) -> dict:
         """Probe pass; failure is fatal (no code-only fallback)."""
-        try:
-            kernel_names = find_kernel_names_ncu(binary_path)
-        except Exception as exc:
-            self.logger.warning(
-                f"cuobjdump symbol scan failed for {binary_path} ({exc}); "
-                "falling back to the source-side kernel regex"
-            )
-            try:
-                kernel_names = find_kernel_names(filepath)
-            except Exception as source_exc:
-                message = (
-                    f"failed to find kernel names in {filepath}: "
-                    f"{source_exc}"
-                )
-                self.logger.error(message)
-                raise NcuError(message) from source_exc
-        self.last_kernel_names = list(kernel_names)
-        self.logger.info(f"Collecting durations for {kernel_names}")
-
-        command = self._probe_command(kernel_names)
+        command = self._probe_command()
         try:
             stdout, stderr = await run_gpu_executable(
                 binary_path,
@@ -409,7 +364,6 @@ class KernelProfiler:
         if "no kernels were profiled" in stdout.lower():
             message = (
                 f"NCU profiled no kernels for {filepath}\n"
-                f"candidate -k names: {kernel_names}\n"
                 f"stdout:\n{stdout[-4000:]}\nstderr:\n{stderr[-4000:]}"
             )
             self.logger.error(message)
@@ -435,7 +389,7 @@ class KernelProfiler:
                 f"NCU returned no {_DURATION_METRIC} rows for {filepath}"
             )
 
-        df["_kernel"] = self._base_kernel_names(df)
+        df["_kernel"] = self._kernel_key(df)
         durations = {
             str(name): self._duration_ms(group, total=True)
             for name, group in df.groupby("_kernel")
@@ -446,10 +400,10 @@ class KernelProfiler:
         return durations
 
     async def _run_detail_command(
-        self, binary_path: Path, filepath: Path, kernel_names: Optional[list]
+        self, binary_path: Path, filepath: Path
     ) -> Tuple[str, str]:
         """Run the detail command; only application replay is retried."""
-        base = self._detail_command(kernel_names)
+        base = self._detail_command()
         for replay_mode in ("", " --replay-mode application"):
             command = base + replay_mode
             try:
@@ -485,30 +439,22 @@ class KernelProfiler:
         )
 
     async def profile_details(
-        self,
-        binary_path: Path,
-        filepath: Path,
-        kernel_names: Optional[list] = None,
-        durations: Optional[dict] = None,
-    ) -> Tuple[str, list]:
-        """Detail pass: SOL section + detail metrics for the selected kernel.
+        self, binary_path: Path, filepath: Path
+    ) -> Tuple[list[Tuple[str, str]], list[str]]:
+        """Detail pass: SOL section + metrics for the heaviest kernels.
 
-        Returns the rendered summary and the kernel name NCU actually
-        matched. Raises NcuError on failure; the caller decides whether
-        another ``-k`` candidate is worth trying.
+        Returns ``(summaries, collected)``: up to two ``(kernel_name,
+        summary)`` pairs, heaviest first, and every kernel NCU collected in
+        the profiling range. Raises NcuError on failure.
         """
-        if kernel_names is None:
-            raise NcuError(f"detailed NCU requires a kernel name for {filepath}")
-        kernel_names = list(kernel_names)
-        self.logger.info(f"Profiling {kernel_names} in detail")
+        self.logger.info(f"Collecting NCU details for {filepath}")
 
         details_stdout, details_stderr = await self._run_detail_command(
-            binary_path, filepath, kernel_names
+            binary_path, filepath
         )
         if "no kernels were profiled" in details_stdout.lower():
             message = (
                 f"NCU profiled no kernels for {filepath}\n"
-                f"candidate -k names: {kernel_names}\n"
                 f"stdout:\n{details_stdout[-4000:]}\n"
                 f"stderr:\n{details_stderr[-4000:]}"
             )
@@ -534,117 +480,84 @@ class KernelProfiler:
             )
 
         all_df = all_df.copy()
-        all_df["_kernel"] = self._base_kernel_names(all_df)
+        all_df["_kernel"] = self._kernel_key(all_df)
         csv_durations = {
-            str(name): self._duration_ms(group)
+            str(name): self._duration_ms(group, total=True)
             for name, group in all_df.groupby("_kernel")
         }
         if not csv_durations:
             raise NcuError(f"NCU details CSV for {filepath} has no duration rows")
 
-        top = kernel_names[0]
-        wanted = clean_kernel_name(top)
-        exact = [
-            name
-            for name in csv_durations
-            if clean_kernel_name(name) == wanted
-        ]
-        if exact:
-            top = max(exact, key=lambda name: csv_durations[name])
-        else:
-            needle = (wanted or top).lower()
-            matches = [
-                name
-                for name in csv_durations
-                if needle in clean_kernel_name(name).lower()
-            ]
-            if not matches:
-                raise NcuError(
-                    f"NCU returned no details for kernel '{top}' in {filepath}; "
-                    f"available kernels: {sorted(csv_durations)}"
-                )
-            top = max(matches, key=lambda name: csv_durations[name])
-
-        kernel_df = all_df[all_df["_kernel"] == top].copy()
-        if kernel_df.empty:
-            raise NcuError(
-                f"NCU returned no details for kernel '{top}' in {filepath}; "
-                f"stdout:\n{details_stdout[-4000:]}\n"
-                f"stderr:\n{details_stderr[-4000:]}"
-            )
-
-        coverage = self._coverage_note(top, durations or csv_durations)
-        summary = self._build_ncu_summary(kernel_df, top)
-        summary = "\n\n".join(
-            part for part in (summary, coverage, _NOT_COLLECTED) if part
-        )
-        metric_lines = sum(
-            1
-            for line in summary.splitlines()
-            if (
-                line.startswith("  ")
-                or line.startswith("Duration (SpeedOfLight)")
-            )
-            and ":" in line
-        )
-        has_advice = "NCU ADVICE" in summary
-        self.logger.info(
-            f"NCU details for {top}: {metric_lines} metric lines, "
-            f"advice={'yes' if has_advice else 'no'}"
-        )
-        if metric_lines < len(PROFILE_METRICS):
-            self.logger.warning(
-                f"NCU returned {metric_lines}/{len(PROFILE_METRICS)} requested "
-                f"metric lines for {top}"
-            )
-        # Return every kernel NCU actually collected, heaviest first. The
-        # first is the primary label; the rest let the caller avoid
-        # re-profiling kernels this pass already covered.
-        collected = sorted(
+        ordered = sorted(
             csv_durations, key=lambda name: csv_durations[name], reverse=True
         )
-        return summary, collected
+        summaries: list[Tuple[str, str]] = []
+        for name in ordered[:2]:
+            kernel_df = all_df[all_df["_kernel"] == name].copy()
+            if kernel_df.empty:
+                continue
+            coverage = self._coverage_note(name, csv_durations)
+            summary = self._build_ncu_summary(kernel_df, name)
+            summaries.append(
+                (name, "\n\n".join(p for p in (summary, coverage) if p))
+            )
+            metric_lines = sum(
+                1
+                for line in summary.splitlines()
+                if (
+                    line.startswith("  ")
+                    or line.startswith("Duration (SpeedOfLight)")
+                )
+                and ":" in line
+            )
+            self.logger.info(
+                f"NCU details for {name}: {metric_lines} metric lines, "
+                f"advice={'yes' if 'NCU ADVICE' in summary else 'no'}"
+            )
+            if metric_lines < len(PROFILE_METRICS):
+                self.logger.warning(
+                    f"NCU returned {metric_lines}/{len(PROFILE_METRICS)} "
+                    f"requested metric lines for {name}"
+                )
+        if not summaries:
+            raise NcuError(
+                f"NCU returned no details for {filepath}; "
+                f"available kernels: {sorted(csv_durations)}"
+            )
+        name, text = summaries[-1]
+        summaries[-1] = (name, text + "\n\n" + _NOT_COLLECTED)
+        if len(ordered) > len(summaries):
+            self.logger.info(
+                "NCU details: also collected "
+                + ", ".join(ordered[len(summaries):])
+            )
+        return summaries, ordered
 
     async def probe(self, binary_path: Path, source: Path) -> dict:
         """Protocol alias for the probe pass."""
         return await self.profile_kernel_durations(binary_path, source)
 
     async def detail(
-        self,
-        binary_path: Path,
-        source: Path,
-        kernel_names: Optional[list] = None,
-        durations: Optional[dict] = None,
-    ) -> Tuple[str, list]:
+        self, binary_path: Path, source: Path
+    ) -> Tuple[list[Tuple[str, str]], list[str]]:
         """Protocol alias for the detail pass."""
-        return await self.profile_details(
-            binary_path, source, kernel_names=kernel_names, durations=durations
-        )
+        return await self.profile_details(binary_path, source)
 
     @staticmethod
     def _coverage_note(top: str, durations: dict) -> str:
         """What the detail pass covers, as a share of total kernel time."""
         if not durations:
             return ""
-        wanted = clean_kernel_name(top)
         total = sum(max(0.0, v) for v in durations.values())
-        covered = sum(
-            max(0.0, value)
-            for name, value in durations.items()
-            if clean_kernel_name(name) == wanted
-        )
+        covered = max(0.0, durations.get(top, 0.0))
         share = (100.0 * covered / total) if total > 0 else 0.0
-        skipped = [
-            name
-            for name in durations
-            if clean_kernel_name(name) != wanted
-        ]
+        skipped = [name for name in durations if name != top]
         note = (
-            f"COVERAGE: detail metrics describe only the heaviest kernel "
-            f"'{top}', {share:.1f}% of total kernel duration"
+            f"COVERAGE: detail metrics describe kernel '{top}', "
+            f"{share:.1f}% of total kernel duration"
         )
         if skipped:
-            note += f"; kernels not profiled: {', '.join(skipped)}"
+            note += f"; other kernels: {', '.join(skipped)}"
         return note + "."
 
     def _build_ncu_summary(self, df: pd.DataFrame, kernel_name: str) -> str:
