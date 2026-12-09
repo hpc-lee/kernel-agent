@@ -10,10 +10,9 @@ echo "=========================================="
 echo "KernelAgent Single-Shape Optimization"
 echo "=========================================="
 
-# Default regression name. Override it for a new round, e.g.
+# Default experiment name. Override it for a new round, e.g.
 #   EXPERIMENT_NAME=round1-4ops ./scripts/run_kernel_agent.sh
-# The runner refuses to replace an existing experiment unless --overwrite is
-# passed to run_optimization.py.
+# An existing experiment is resumed or cleared according to RESUME below.
 EXPERIMENT_NAME="${EXPERIMENT_NAME:-fixed-4ops}"
 
 # Gateway model name (sent in the API request).
@@ -46,8 +45,6 @@ CONCURRENCY=4
 # Clone it next to this repo or point KERNEL_INIT_ROOT at an existing checkout.
 KERNEL_INIT_ROOT="${KERNEL_INIT_ROOT:-/data/lihl/code/kernel-cuda-init}"
 
-# Fixed regression set: every run uses exactly these four operators.
-# Do not add or remove entries here unless the regression protocol changes.
 OPERATOR_PATHS=(
     "$KERNEL_INIT_ROOT/level1-oneshape/003_Batched_matrix_multiplication"
     "$KERNEL_INIT_ROOT/level1-oneshape/021_Sigmoid"
