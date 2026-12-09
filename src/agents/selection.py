@@ -447,15 +447,24 @@ def _clean_kernel_token(name: str) -> str:
 def detail_kernel_names(
     top1: Optional[str], source_names: list[str]
 ) -> Optional[list[str]]:
-    """Map an NCU duration key to the source kernel name used by ``ncu -k``.
+    """Map an NCU duration key to the kernel name used by ``ncu -k``.
 
-    Duration keys often carry ``void <unnamed>::name<``; NCU's ``-k`` filter
-    matches the source name (e.g. ``name``) much more reliably.
+    The duration key is ground truth: it names a kernel the device actually
+    executed. Prefer an exact match of the cleaned measured name in the
+    source list; when the source scan missed that kernel, return the cleaned
+    measured name unchanged. Substring matching is only a last resort for a
+    key that cannot be cleaned.
     """
     if not source_names:
         return None
     if not top1:
         return list(source_names)
+    measured = _clean_kernel_token(top1)
+    for name in source_names:
+        if name == measured:
+            return [name]
+    if measured:
+        return [measured]
     for name in source_names:
         if name.lower() in top1.lower():
             return [name]

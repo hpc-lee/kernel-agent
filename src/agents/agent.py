@@ -131,6 +131,9 @@ class KernelAgent:
         self.direction_failures = 0
         # Consecutive NCU collection failures; instrumentation, not direction.
         self.ncu_failures = 0
+        # How many of those are deterministic (wrong/unusable kernel filter).
+        # Observability only: it never gates the run.
+        self.ncu_deterministic_failures = 0
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
@@ -265,6 +268,7 @@ class KernelAgent:
             initial_e2e=float(self.initial_e2e),
             vacuous=bool(self.vacuous),
             ncu_failures=self.ncu_failures,
+            ncu_deterministic_failures=self.ncu_deterministic_failures,
         )
 
     def _save_state(self, next_step: int) -> None:
@@ -330,6 +334,7 @@ class KernelAgent:
         self.last_bottleneck = history["last_bottleneck"]
         self.direction_failures = history["direction_failures"]
         self.ncu_failures = state.ncu_failures
+        self.ncu_deterministic_failures = state.ncu_deterministic_failures
         self.vacuous = state.vacuous
 
         self._resumed = True
@@ -711,6 +716,8 @@ class KernelAgent:
                     # nothing about whether the direction can help.
                     self.direction_failures = 0
                     self.ncu_failures += 1
+                    if selection.is_deterministic_ncu_failure(str(exc)):
+                        self.ncu_deterministic_failures += 1
                     artifacts.log_error(
                         self.folder,
                         step=self.step_count,
@@ -725,7 +732,8 @@ class KernelAgent:
                     self.agent_logger.warning(
                         f"Step {self.step_count}: NCU collection failed "
                         f"({self.ncu_failures}/"
-                        f"{selection.NCU_FAILURE_LIMIT}); instrumentation "
+                        f"{selection.NCU_FAILURE_LIMIT}, deterministic="
+                        f"{self.ncu_deterministic_failures}); instrumentation "
                         "problem, not a direction fault."
                     )
                     artifacts.log_step(
@@ -781,6 +789,7 @@ class KernelAgent:
 
             self.direction_failures = 0
             self.ncu_failures = 0
+            self.ncu_deterministic_failures = 0
             # A deterministic fallback (no usable LLM answer) must be visible
             # on this step's row, not only in error_events.jsonl.
             fallback_note = ""

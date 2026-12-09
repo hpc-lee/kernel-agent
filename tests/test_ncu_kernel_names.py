@@ -212,11 +212,32 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
             await self.agent.run()
         self.assertEqual(self.agent.direction_failures, 0)
         self.assertEqual(self.agent.ncu_failures, 1)
+        self.assertEqual(self.agent.ncu_deterministic_failures, 0)
         self.assertEqual(self.agent.step_count, 1)
         self.assertEqual(
             self.agent.technique_fails, {"algorithmic_changes": 1}
         )
         self.assertEqual(load_state(self.folder).ncu_failures, 1)
+
+    async def test_deterministic_ncu_failure_is_counted_separately(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        self.agent.ncu_failures = 0
+        self.agent.ncu_deterministic_failures = 0
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(
+                side_effect=NcuError(
+                    "NCU profiled no kernels for step.cu"
+                )
+            ),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.ncu_failures, 2)
+        self.assertEqual(self.agent.ncu_deterministic_failures, 2)
+        state = load_state(self.folder)
+        self.assertEqual(state.ncu_failures, 2)
+        self.assertEqual(state.ncu_deterministic_failures, 2)
 
     async def test_ncu_failure_limit_stops_the_operator(self):
         await self._initialize()

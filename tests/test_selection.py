@@ -293,10 +293,22 @@ class DetailFilterTests(unittest.TestCase):
             ["bmm_optimized_kernel"],
         )
 
-    def test_returns_none_when_no_source_match(self):
-        self.assertIsNone(
-            detail_kernel_names("void <unnamed>::x<", ["other_kernel"])
+    def test_unlisted_measured_name_is_returned_as_is(self):
+        self.assertEqual(
+            detail_kernel_names("void <unnamed>::x<", ["other_kernel"]),
+            ["x"],
         )
+
+    def test_exact_measured_name_wins_over_a_prefix(self):
+        self.assertEqual(
+            detail_kernel_names(
+                "<unnamed>::argmax_kernel_scalar",
+                ["argmax_kernel", "argmax", "argmax_kernel_scalar"],
+            ),
+            ["argmax_kernel_scalar"],
+        )
+
+    def test_empty_source_list_returns_none(self):
         self.assertIsNone(detail_kernel_names("k", []))
 
 
@@ -539,7 +551,6 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             profiler.detail_calls,
             [
                 ["argmax_kernel_scalar"],
-                ["argmax_kernel"],
                 ["argmax_kernel_scalar", "other_kernel"],
             ],
         )

@@ -114,12 +114,20 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             state.initial_e2e, self.agent.initial_e2e
         )
         self.assertEqual(state.ncu_failures, self.agent.ncu_failures)
-        # A checkpoint without ncu_failures must still load.
+        self.assertEqual(
+            state.ncu_deterministic_failures,
+            self.agent.ncu_deterministic_failures,
+        )
+        # A checkpoint without the NCU counters must still load.
         path = self.folder / "state.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload.pop("ncu_failures")
+        payload.pop("ncu_deterministic_failures")
         path.write_text(json.dumps(payload), encoding="utf-8")
         self.assertEqual(load_state(self.folder).ncu_failures, 0)
+        self.assertEqual(
+            load_state(self.folder).ncu_deterministic_failures, 0
+        )
         # Steps 1-2 were correct but not committed: the baseline code is
         # still V0, the last committed version.
         v0 = self.folder / "V0" / "init.cu"
