@@ -45,7 +45,7 @@ from .prompts import (
     build_repair_prompt,
     build_technique_prompt,
 )
-from .profiling import KernelProfiler
+from .profiling import KernelProfiler, clean_kernel_name
 from .protocol import find_kernel_names
 from .profile_digest import digest_profile
 
@@ -434,16 +434,6 @@ def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
     return f"no valid candidate after {attempts} {plural} ({label})"
 
 
-def _clean_kernel_token(name: str) -> str:
-    """Reduce an NCU-displayed kernel name to the source name."""
-    value = (name or "").strip()
-    if "<unnamed>::" in value:
-        value = value.rsplit("<unnamed>::", 1)[-1]
-    if value.startswith("void "):
-        value = value[len("void "):].strip()
-    return value.split("<", 1)[0].strip()
-
-
 def detail_kernel_names(
     top1: Optional[str], source_names: list[str]
 ) -> Optional[list[str]]:
@@ -455,11 +445,9 @@ def detail_kernel_names(
     measured name unchanged. Substring matching is only a last resort for a
     key that cannot be cleaned.
     """
-    if not source_names:
-        return None
     if not top1:
-        return list(source_names)
-    measured = _clean_kernel_token(top1)
+        return list(source_names) if source_names else None
+    measured = clean_kernel_name(top1)
     for name in source_names:
         if name == measured:
             return [name]
@@ -474,6 +462,7 @@ def detail_kernel_names(
 _DETERMINISTIC_NCU_FAILURES = (
     "profiled no kernels",
     "failed to parse ncu duration csv",
+    "failed to parse ncu details csv",
 )
 
 
@@ -496,7 +485,7 @@ def detail_filter_candidates(
     Identical candidate lists are dropped so a failure is not retried.
     """
     candidates: list[list[str]] = []
-    cleaned = _clean_kernel_token(duration_key)
+    cleaned = clean_kernel_name(duration_key)
     if cleaned:
         candidates.append([cleaned])
     mapped = detail_kernel_names(duration_key, source_names)
@@ -517,7 +506,7 @@ def detail_filter_candidates(
         selected_keys = shared if len(shared) >= 2 else ordered[:3]
         all_cleaned: list[str] = []
         for key in selected_keys:
-            value = _clean_kernel_token(key)
+            value = clean_kernel_name(key)
             if value and value not in all_cleaned:
                 all_cleaned.append(value)
         if all_cleaned:
@@ -602,17 +591,17 @@ async def measure_and_route(
                 candidates = detail_filter_candidates(
                     name, source_names, durations
                 )
-                profile: tuple[str, str] | None = None
+                profile: tuple[str, list[str]] | None = None
                 tried: list[list[str]] = []
                 last_error: Exception | None = None
                 already_profiled = False
                 collected = {
-                    _clean_kernel_token(value) for value in ncu_kernels
+                    clean_kernel_name(value) for value in ncu_kernels
                 }
                 for candidate in candidates:
                     ncu_name = candidate[0]
                     if any(
-                        _clean_kernel_token(value) in collected
+                        clean_kernel_name(value) in collected
                         for value in candidate
                     ):
                         already_profiled = True
@@ -632,9 +621,8 @@ async def measure_and_route(
                         if rank == 1:
                             raise
                         break
-                    matched = (
-                        matched_names[0] if matched_names else ncu_name
-                    )
+                    collected_names = list(matched_names) or [ncu_name]
+                    matched = collected_names[0]
                     filter_text = (
                         candidate[0]
                         if len(candidate) == 1
@@ -644,7 +632,12 @@ async def measure_and_route(
                         f"NCU detail: key={name!r} -> -k {filter_text} "
                         f"-> matched {matched}"
                     )
-                    profile = (summary, matched)
+                    if len(collected_names) > 1:
+                        logger.info(
+                            "NCU detail: also collected "
+                            + ", ".join(collected_names[1:])
+                        )
+                    profile = (summary, collected_names)
                     break
                 if already_profiled:
                     continue
@@ -663,8 +656,11 @@ async def measure_and_route(
                             "primary kernel"
                         )
                     continue
-                summary, matched_name = profile
-                ncu_kernels.append(matched_name)
+                summary, collected_names = profile
+                matched_name = collected_names[0]
+                for value in collected_names:
+                    if value not in ncu_kernels:
+                        ncu_kernels.append(value)
                 kernel_share = (
                     100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
                 )
@@ -755,9 +751,17 @@ async def diagnose(
     if measurement.route == Route.KERNEL and not (
         measurement.ncu_summary or ""
     ).strip():
-        raise NcuError(
-            "detailed NCU profile is required for kernel bottleneck diagnosis"
+        logger.warning(
+            "NCU detail is unavailable for this kernel route; diagnosing "
+            "from the duration split and the code."
         )
+        if "- NCU detail: unavailable" not in evidence:
+            if evidence and not evidence.endswith("\n"):
+                evidence += "\n"
+            evidence += (
+                "- NCU detail: unavailable "
+                "(kernel name filter matched nothing)\n"
+            )
     if measurement.route == Route.LAUNCHER:
         prompt = build_launcher_prompt(
             kb,
@@ -837,7 +841,7 @@ async def diagnose(
             list(measurement.ncu_kernels), target_raw
         ) or match_name(
             list(measurement.ncu_kernels),
-            _clean_kernel_token(target_raw or ""),
+            clean_kernel_name(target_raw or ""),
         )
         if matched_target is not None:
             target_kernel = matched_target

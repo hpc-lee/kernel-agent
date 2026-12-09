@@ -184,6 +184,36 @@ class PromptBoundaryTests(unittest.TestCase):
     def names(prompt):
         return [section.name for section in prompt.sections]
 
+    def test_bottleneck_role_tracks_detail_availability(self):
+        def role(ncu_summary):
+            prompt = build_bottleneck_prompt(
+                self.kb,
+                code=CODE,
+                driver_code=DRIVER,
+                gpu_info=GPU,
+                ncu_summary=ncu_summary,
+                evidence=EVIDENCE,
+            )
+            return next(
+                section.text
+                for section in prompt.sections
+                if section.name == "ROLE"
+            )
+
+        with_detail = role(NCU)
+        without_detail = role("")
+        self.assertIn(
+            "a detailed NCU profile of the most time-consuming kernel is "
+            "always provided",
+            with_detail,
+        )
+        self.assertIn(
+            "no detailed profile is attached; diagnose from the duration "
+            "split and the code",
+            without_detail,
+        )
+        self.assertNotIn("always provided", without_detail)
+
     def test_bottleneck_sections(self):
         prompt = build_bottleneck_prompt(
             self.kb,

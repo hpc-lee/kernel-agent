@@ -142,6 +142,44 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("stderr detail", str(ctx.exception))
 
 
+class NcuDetailMatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multiple_matches_pick_the_longest_and_return_all(self):
+        csv = (
+            '"ID","Process ID","Process Name","Host Name",'
+            '"Kernel Name","Section Name","Metric Name","Metric Unit",'
+            '"Metric Value"\n'
+            '"0","1","bin","host","kernel_fast(float*)",'
+            '"GPU Speed Of Light Throughput","gpu__time_duration.sum",'
+            '"nsec","1000"\n'
+            '"1","1","bin","host","kernel_slow(float*)",'
+            '"GPU Speed Of Light Throughput","gpu__time_duration.sum",'
+            '"nsec","9000"\n'
+        )
+        profiler = KernelProfiler(_DummyLogger())
+        with patch.object(
+            profiler,
+            "_run_detail_command",
+            new=AsyncMock(return_value=(csv, "")),
+        ):
+            summary, matched = await profiler.profile_details(
+                Path("/tmp/bin"), Path("current.cu"), ["kernel"]
+            )
+        self.assertEqual(matched, ["kernel_slow", "kernel_fast"])
+        self.assertTrue(summary.startswith("Kernel: kernel_slow"))
+
+    def test_coverage_note_matches_cleaned_names(self):
+        durations = {
+            "<unnamed>::k_impl": 0.5,
+            "void k_impl<float>": 0.3,
+            "void other_kernel": 0.2,
+        }
+        note = KernelProfiler._coverage_note("k_impl", durations)
+        self.assertIn("80.0% of total kernel duration", note)
+        skipped = note.split("kernels not profiled:", 1)[1]
+        self.assertIn("other_kernel", skipped)
+        self.assertNotIn("k_impl", skipped)
+
+
 class NcuReplayTests(unittest.IsolatedAsyncioTestCase):
     async def test_launch_failed_retries_with_application_replay(self):
         profiler = KernelProfiler(_DummyLogger())

@@ -617,12 +617,21 @@ def build_bottleneck_prompt(
         target_text = f"The target kernel is {ncu_kernels[0]}."
     else:
         target_text = ""
+    if ncu_summary:
+        role_detail = (
+            "a detailed NCU profile of the most time-consuming kernel is "
+            "always provided."
+        )
+    else:
+        role_detail = (
+            "no detailed profile is attached; diagnose from the duration "
+            "split and the code."
+        )
     sections = [
         _section(
             "ROLE",
             "You are a GPU performance analyst diagnosing a KERNEL bottleneck. "
-            "The kernel dominates end-to-end time; a detailed NCU profile of "
-            "the most time-consuming kernel is always provided.",
+            "The kernel dominates end-to-end time; " + role_detail,
         ),
         _section(
             "STEP 1 — READ THE CODE FIRST",

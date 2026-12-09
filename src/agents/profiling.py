@@ -30,6 +30,7 @@ from .protocol import find_kernel_names, find_kernel_names_ncu
 __all__ = [
     "NcuRunner",
     "KernelProfiler",
+    "clean_kernel_name",
     "format_ncu_details_as_csv",
     "PROFILE_METRIC_GROUPS",
     "PROFILE_METRICS",
@@ -273,8 +274,8 @@ class NcuRunner(Protocol):
     ) -> Tuple[str, list]: ...
 
 
-def _clean_kernel_name(name: str) -> str:
-    """Reduce an NCU-displayed kernel name to the source name for ``-k``.
+def clean_kernel_name(name: str) -> str:
+    """Reduce an NCU-displayed kernel name to the name used by ``ncu -k``.
 
     NCU often reports ``void <unnamed>::kernel<...>``; the ``-k`` filter
     should match the kernel name itself (``kernel``).
@@ -311,7 +312,7 @@ class KernelProfiler:
         """-k argument for NCU, cleaned of ``void``/``<unnamed>::``/templates."""
         cleaned = []
         for name in kernel_names:
-            value = _clean_kernel_name(name)
+            value = clean_kernel_name(name)
             if value and value not in cleaned:
                 cleaned.append(value)
         if not cleaned:
@@ -542,16 +543,27 @@ class KernelProfiler:
             raise NcuError(f"NCU details CSV for {filepath} has no duration rows")
 
         top = kernel_names[0]
-        if top not in csv_durations:
+        wanted = clean_kernel_name(top)
+        exact = [
+            name
+            for name in csv_durations
+            if clean_kernel_name(name) == wanted
+        ]
+        if exact:
+            top = max(exact, key=lambda name: csv_durations[name])
+        else:
+            needle = (wanted or top).lower()
             matches = [
-                name for name in csv_durations if top.lower() in name.lower()
+                name
+                for name in csv_durations
+                if needle in clean_kernel_name(name).lower()
             ]
             if not matches:
                 raise NcuError(
                     f"NCU returned no details for kernel '{top}' in {filepath}; "
                     f"available kernels: {sorted(csv_durations)}"
                 )
-            top = matches[0]
+            top = max(matches, key=lambda name: csv_durations[name])
 
         kernel_df = all_df[all_df["_kernel"] == top].copy()
         if kernel_df.empty:
@@ -585,9 +597,13 @@ class KernelProfiler:
                 f"NCU returned {metric_lines}/{len(PROFILE_METRICS)} requested "
                 f"metric lines for {top}"
             )
-        # Return the kernel NCU actually matched, not the requested filter:
-        # callers log it to verify the detail pass hit the intended kernel.
-        return summary, [top]
+        # Return every kernel NCU actually collected, heaviest first. The
+        # first is the primary label; the rest let the caller avoid
+        # re-profiling kernels this pass already covered.
+        collected = sorted(
+            csv_durations, key=lambda name: csv_durations[name], reverse=True
+        )
+        return summary, collected
 
     async def probe(self, binary_path: Path, source: Path) -> dict:
         """Protocol alias for the probe pass."""
@@ -610,10 +626,19 @@ class KernelProfiler:
         """What the detail pass covers, as a share of total kernel time."""
         if not durations:
             return ""
+        wanted = clean_kernel_name(top)
         total = sum(max(0.0, v) for v in durations.values())
-        covered = max(0.0, durations.get(top, 0.0))
+        covered = sum(
+            max(0.0, value)
+            for name, value in durations.items()
+            if clean_kernel_name(name) == wanted
+        )
         share = (100.0 * covered / total) if total > 0 else 0.0
-        skipped = [name for name in durations if name != top]
+        skipped = [
+            name
+            for name in durations
+            if clean_kernel_name(name) != wanted
+        ]
         note = (
             f"COVERAGE: detail metrics describe only the heaviest kernel "
             f"'{top}', {share:.1f}% of total kernel duration"

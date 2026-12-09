@@ -318,8 +318,11 @@ class DetailFilterTests(unittest.TestCase):
             ["argmax_kernel_scalar"],
         )
 
-    def test_empty_source_list_returns_none(self):
-        self.assertIsNone(detail_kernel_names("k", []))
+    def test_empty_source_list_keeps_the_measured_name(self):
+        self.assertEqual(
+            detail_kernel_names("<unnamed>::x", []), ["x"]
+        )
+        self.assertIsNone(detail_kernel_names("<unnamed>::", []))
 
 
 class DetailFilterCandidateTests(unittest.TestCase):
@@ -409,6 +412,12 @@ class DeterministicNcuFailureTests(unittest.TestCase):
         self.assertTrue(
             is_deterministic_ncu_failure(
                 "failed to parse NCU duration CSV for step.cu: "
+                "Marker string not found"
+            )
+        )
+        self.assertTrue(
+            is_deterministic_ncu_failure(
+                "failed to parse NCU details CSV for step.cu: "
                 "Marker string not found"
             )
         )
@@ -745,6 +754,52 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_all_collected_kernels_are_merged_and_logged(self):
+        profiler = FakeProfiler(
+            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
+            matched_calls=[
+                ["<unnamed>::k1_impl", "<unnamed>::k1_extra"],
+                ["<unnamed>::k2_impl"],
+            ],
+        )
+        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1_impl() {}\n"
+                    "__global__ void k2_impl() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        self.assertEqual(
+            result.ncu_kernels,
+            (
+                "<unnamed>::k1_impl",
+                "<unnamed>::k1_extra",
+                "<unnamed>::k2_impl",
+            ),
+        )
+        self.assertIn(
+            "NCU PROFILE — KERNEL 1: <unnamed>::k1_impl",
+            result.ncu_summary,
+        )
+        self.assertTrue(
+            any(
+                "also collected <unnamed>::k1_extra" in line
+                for line in logger.infos
+            )
+        )
+
     async def test_regex_candidate_with_a_profiled_kernel_is_skipped(self):
         profiler = FakeProfiler(
             {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
@@ -811,6 +866,39 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
 
+    async def test_missing_detail_is_warned_not_fatal(self):
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
+                "OPERATOR_TYPE: GEMM\n"
+                "REASON: DRAM bound"
+            ]
+        )
+        logger = CapturingLogger()
+        result = await diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=replace(
+                measurement(),
+                ncu_summary="",
+                evidence="- Route: kernel\n- e2e: 1.0 ms\n",
+            ),
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=logger,
+        )
+        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
+        self.assertIn("- NCU detail: unavailable", chat.prompts[0])
+        self.assertTrue(
+            any(
+                "NCU detail is unavailable" in line
+                for line in logger.warnings
+            )
+        )
+
     async def test_kernel_diagnosis_injects_the_lane_check(self):
         chat = FakeChat(
             [
@@ -864,22 +952,6 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.target_kernel, "k2")
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
-
-    async def test_kernel_diagnosis_requires_ncu_profile(self):
-        chat = FakeChat([])
-        with self.assertRaises(NcuError):
-            await diagnose(
-                kb=self.kb,
-                chat=chat,
-                measurement=replace(measurement(), ncu_summary=""),
-                code="code",
-                driver_code="driver",
-                gpu_info="gpu",
-                folder=self.folder,
-                step=1,
-                logger=DummyLogger(),
-            )
-        self.assertEqual(chat.calls, [])
 
     async def test_empty_answer_is_a_logged_fallback(self):
         chat = FakeChat([""])
