@@ -48,6 +48,14 @@ __global__ void __launch_bounds__(128, 2) k2() {}
 __global__ void k3() {}
 """
 
+# Minimal NCU CSV the duration probe accepts, so a test can reach the parse
+# stage while asserting on the command that was actually built.
+DURATION_CSV = (
+    '"ID","Process ID","Process Name","Host Name",'
+    '"Kernel Name","Metric Name","Metric Unit","Metric Value"\n'
+    '"0","1","bin","host","k1","gpu__time_duration.sum","usecond","10.0"\n'
+)
+
 
 class SymbolParsingTests(unittest.TestCase):
     def test_base_kernel_symbol_table(self):
@@ -151,7 +159,7 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
             source.write_text(KERNEL_SOURCE, encoding="utf-8")
             with patch(
                 "src.agents.profiling.find_kernel_names_ncu",
-                new=AsyncMock(return_value=["k1", "k2", "k3"]),
+                return_value=["k1", "k2", "k3"],
             ), patch(
                 "src.agents.profiling.run_gpu_executable",
                 new=AsyncMock(return_value=(stdout, "")),
@@ -161,6 +169,35 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("candidate -k names:", str(caught.exception))
         self.assertIn("k1", str(caught.exception))
         self.assertNotIn("Marker string not found", str(caught.exception))
+
+    async def test_binary_names_reach_the_ncu_command(self):
+        # Regression: find_kernel_names_ncu is synchronous. Awaiting it raised
+        # TypeError, the broad except swallowed it, and every run silently
+        # fell back to the source regex -- which is the bug this change fixes.
+        profiler = KernelProfiler(DummyLogger())
+        captured = {}
+
+        async def fake_run(binary, timeout, job_name="", prefix_command=""):
+            captured["cmd"] = prefix_command
+            return (DURATION_CSV, "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "bin"
+            binary.write_bytes(b"")
+            source = Path(tmp) / "step.cu"
+            source.write_text(KERNEL_SOURCE, encoding="utf-8")
+            with patch(
+                "src.agents.profiling.find_kernel_names_ncu",
+                return_value=["from_binary_kernel"],
+            ), patch(
+                "src.agents.profiling.run_gpu_executable", new=fake_run
+            ):
+                await profiler.profile_kernel_durations(binary, source)
+
+        self.assertIn("from_binary_kernel", captured["cmd"])
+        self.assertEqual(
+            profiler.last_kernel_names, ["from_binary_kernel"]
+        )
 
     async def test_ncu_error_does_not_consume_direction_failures(self):
         await self._initialize()

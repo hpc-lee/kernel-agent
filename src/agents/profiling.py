@@ -373,7 +373,7 @@ class KernelProfiler:
     ) -> dict:
         """Probe pass; failure is fatal (no code-only fallback)."""
         try:
-            kernel_names = await find_kernel_names_ncu(binary_path)
+            kernel_names = find_kernel_names_ncu(binary_path)
         except Exception as exc:
             self.logger.warning(
                 f"cuobjdump symbol scan failed for {binary_path} ({exc}); "
