@@ -83,4 +83,4 @@ C9. No numerically invalid implementations that only survive on the test distrib
 The implementation must be valid for the operator's full input-value range: no softmax/sum-of-exp without max-subtraction, no fp16/bf16/TF32 downgrade on an fp32 task, no structural fragment/element mapping error whose error only cancels on uniform inputs.
 
 RESPONSE FORMAT:
-Respond with ONLY one complete ```cuda code block — nothing else, no explanations.
+Respond with ONLY one complete ```cuda code block — nothing else, no explanations. Budget your analysis: settle on one implementation, write it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate alternative designs; keep the thinking short so the complete kernel fits the output limit.

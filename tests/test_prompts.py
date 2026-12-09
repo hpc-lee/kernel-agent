@@ -92,21 +92,87 @@ double bench(int64_t n) {
 """
     ENTRY = "void launch_gpu_implementation(void* o, void* a, void* b, int64_t n);"
 
-    def test_inputs_are_not_outputs_and_constants_are_complete(self):
+    def test_inputs_are_not_outputs_and_scaffolding_constants_are_dropped(self):
         contract = extract_harness_contract(self.ENTRY + self.DRIVER)
         input_section = contract.split("- Input construction", 1)[1].split(
-            "- Shape/constant setup", 1
+            "\n- ", 1
         )[0]
         self.assertIn("auto A = input", input_section)
         self.assertIn("auto B = input", input_section)
         self.assertNotIn("auto ref", input_section)
         self.assertNotIn("auto out", input_section)
+        # n_offsets appears in no tensor shape or entry parameter.
+        self.assertNotIn("n_offsets", contract)
+        self.assertIn("constexpr int kWarmup = 5;", contract)
+        self.assertIn("Kernel launches per timed call: 1", contract)
+
+    def test_conv_transpose_contract_keeps_weights_shapes_and_tolerance(self):
+        driver = """
+constexpr float kTol = 1e-2f;
+constexpr int kWarmup = 5;
+constexpr int kTrials = 10;
+constexpr int64_t kB = 4;
+constexpr int64_t kCin = 32;
+constexpr int64_t kD = 32;
+constexpr int64_t kH = 64;
+constexpr int64_t kW = 128;
+constexpr int64_t kCout = 32;
+const int64_t n_offsets = 2;
+bool verify(float offset) {
+    auto X = input({kB, kCin, kD, kH, kW}, offset);
+    auto Wt = kb_randn({kCin, kCout / 4, 3, 3, 3}, kOpts) * kWeightScale;
+    auto ref = torch::conv_transpose3d(X, Wt, torch::Tensor(), at::IntArrayRef({2, 2, 2}), at::IntArrayRef({1, 1, 1}), at::IntArrayRef({0, 0, 0}), 4, at::IntArrayRef({1, 1, 1}));
+    auto out = torch::empty_like(ref);
+    launch_gpu_implementation(out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kD, kH, kW, kCout);
+    return torch::allclose(out, ref, kTol, kTol);
+}
+double bench() {
+    auto X = input({kB, kCin, kD, kH, kW}, 0.0f);
+    return 1.0;
+}
+"""
+        entry = (
+            "void launch_gpu_implementation(void* out, void* X, void* Wt, "
+            "int64_t B, int64_t Cin, int64_t D, int64_t H, int64_t W, "
+            "int64_t Cout);"
+        )
+        contract = extract_harness_contract(entry + driver)
+        input_section = contract.split("- Input construction", 1)[1].split(
+            "\n- ", 1
+        )[0]
+        self.assertIn("auto Wt = kb_randn", input_section)
         self.assertIn(
-            "const int n_offsets = static_cast<int>(sizeof(kOffsets) / "
-            "sizeof(kOffsets[0]));",
+            "torch::conv_transpose3d(X, Wt, torch::Tensor(), "
+            "at::IntArrayRef({2, 2, 2}), at::IntArrayRef({1, 1, 1}), "
+            "at::IntArrayRef({0, 0, 0}), 4, at::IntArrayRef({1, 1, 1}))",
             contract,
         )
-        self.assertIn("Kernel launches per timed call: 1", contract)
+        self.assertIn("constexpr float kTol = 1e-2f;", contract)
+        for token in ("kCout = 32", "kD = 32", "kH = 64", "kW = 128"):
+            self.assertIn(token, contract)
+        self.assertNotIn("n_offsets", contract)
+
+    def test_selection_prompts_carry_a_reasoning_budget(self):
+        kb = KnowledgeBase.load()
+        technique = build_technique_prompt(
+            kb,
+            bottleneck="high_level_inefficiency",
+            operator_type="gemm",
+            code="code",
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            evidence=EVIDENCE,
+        )
+        self.assertIn("Budget your analysis", technique.text)
+        diagnosis = build_bottleneck_prompt(
+            kb,
+            code="code",
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            evidence=EVIDENCE,
+        )
+        self.assertIn("Budget your analysis", diagnosis.text)
 
 
 class PromptBoundaryTests(unittest.TestCase):

@@ -317,12 +317,27 @@ _DTYPE_RE = re.compile(r"\b(?:torch|at)::(k[A-Za-z0-9_]+)")
 _SHAPE_RE = re.compile(r"\{([^{}]+)\}")
 _CONST_STMT_RE = re.compile(
     r"(?m)^\s*(?:const\s+)?(?:constexpr\s+)?"
-    r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+\w+\s*=\s*[^;]+;"
+    r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+(?P<name>\w+)\s*="
+    r"\s*[^;]+;"
 )
 _REFERENCE_RE = re.compile(
     r"\b(?:torch|at)::(?:matmul|mm|bmm|add|sub|mul|div|softmax|"
     r"log_softmax|relu|sigmoid|tanh|norm|sum|mean|transpose|permute|"
-    r"conv1d|conv2d|conv3d|max_pool\w*|avg_pool\w*|layer_norm)\b"
+    r"conv1d|conv2d|conv3d|conv_transpose\w*|conv\w*_transpose\w*|"
+    r"max_pool\w*|avg_pool\w*|layer_norm)\b"
+)
+_REFERENCE_LHS_RE = re.compile(
+    r"^\s*(?:auto\s+)?(?:torch::Tensor\s+|at::Tensor\s+)?"
+    r"(?:ref|expected)\s*="
+)
+_CONSTRUCTION_RE = re.compile(r"^\s*auto\s+(?P<name>\w+)\s*=\s*(?P<rhs>.*);\s*$")
+_CONSTRUCTION_RHS_RE = re.compile(
+    r"\b(?:input\s*\(|kb_randn\s*\(|kb_rand\s*\(|"
+    r"torch::randn\s*\(|torch::rand\s*\(|"
+    r"torch::empty\w*|torch::zeros\w*|torch::ones\w*)"
+)
+_TOLERANCE_NUMERIC_RE = re.compile(
+    r"^\s*constexpr\s+(?:float|double)\s+(?:kTol|tol)\s*=\s*[^;]+;"
 )
 _TOLERANCE_RE = re.compile(r"\b(?:allclose|rtol|atol|maxdiff|tolerance)\b", re.I)
 _TIMING_RE = re.compile(
@@ -427,28 +442,78 @@ def extract_harness_contract(driver_code: str) -> str:
 
     verify_body = _function_body(text, "verify")
     bench_body = _function_body(text, "bench")
-    input_pattern = re.compile(
-        r"auto\s+\w+\s*=\s*[^;]*?"
-        r"\b(?:input\s*\(|torch::(?:randn|rand)\s*\()[^;]*;",
-        re.S,
-    )
-    inputs = [
-        re.sub(r"\s+", " ", match.group(0)).strip()
-        for match in input_pattern.finditer(verify_body)
-    ]
-    constants = [
-        re.sub(r"\s+", " ", match.group(0)).strip()
-        for match in _CONST_STMT_RE.finditer(text)
-        if not re.search(r"\bmid\b|\btimes\b|\bpassed\b", match.group(0))
-    ]
+
+    def constructions(*bodies) -> list[str]:
+        found: list[str] = []
+        seen: set[str] = set()
+        for body in bodies:
+            for line in body.splitlines():
+                match = _CONSTRUCTION_RE.match(line)
+                if not match or not _CONSTRUCTION_RHS_RE.search(
+                    match.group("rhs")
+                ):
+                    continue
+                statement = re.sub(r"\s+", " ", line).strip()
+                if statement not in seen:
+                    seen.add(statement)
+                    found.append(statement)
+        return found
+
+    raw_inputs = constructions(verify_body, bench_body)
     output_alloc = [line for line in lines if _OUTPUT_ALLOC_RE.search(line)]
-    reference = [line for line in lines if _REFERENCE_RE.search(line)]
-    tolerance = [line for line in lines if _TOLERANCE_RE.search(line)]
+    output_names = set()
+    for line in output_alloc:
+        match = re.match(r"\s*auto\s+(\w+)\s*=", line)
+        if match:
+            output_names.add(match.group(1))
+    inputs = [
+        statement
+        for statement in raw_inputs
+        if not (
+            (match := re.match(r"\s*auto\s+(\w+)\s*=", statement))
+            and match.group(1) in output_names
+        )
+    ]
+    all_constants: list[tuple[str, str]] = []
+    for match in _CONST_STMT_RE.finditer(text):
+        statement = re.sub(r"\s+", " ", match.group(0)).strip()
+        if re.search(r"\bmid\b|\btimes\b|\bpassed\b", statement):
+            continue
+        all_constants.append((match.group("name"), statement))
+    shape_text = " ".join(inputs) + " " + entry
+    constants = [
+        statement
+        for name, statement in all_constants
+        if re.search(rf"\b{re.escape(name)}\b", shape_text)
+    ]
+    reference_lhs = [
+        re.sub(r"\s+", " ", line).strip()
+        for line in lines
+        if _REFERENCE_LHS_RE.match(line)
+    ]
+    reference = reference_lhs or [
+        re.sub(r"\s+", " ", line).strip()
+        for line in lines
+        if _REFERENCE_RE.search(line)
+    ]
+    tolerance_numeric = [
+        re.sub(r"\s+", " ", line).strip()
+        for line in lines
+        if _TOLERANCE_NUMERIC_RE.match(line)
+    ]
+    tolerance = tolerance_numeric + [
+        re.sub(r"\s+", " ", line).strip()
+        for line in lines
+        if _TOLERANCE_RE.search(line)
+    ]
     if not tolerance:
-        tolerance = [line for line in constants if "kTol" in line]
+        tolerance = [
+            statement for _, statement in all_constants if "kTol" in statement
+        ]
     timing = [
-        line for line in constants
-        if re.search(r"\b(kWarmup|kTrials)\b", line)
+        statement
+        for _, statement in all_constants
+        if re.search(r"\b(kWarmup|kTrials)\b", statement)
     ]
     timed_launches = len(_distinct_launch_calls(bench_body))
     launch_count = timed_launches or max(
@@ -464,7 +529,7 @@ def extract_harness_contract(driver_code: str) -> str:
     inputs = _contract_lines(inputs, limit=6)
     if inputs:
         parts.append(
-            "- Input construction (in verify(); shapes and dtypes, not a "
+            "- Input construction (verify()/bench(); shapes and dtypes, not a "
             "value-range promise):\n" + _bullet_block(inputs)
         )
     constants = _contract_lines(constants)
@@ -633,7 +698,9 @@ def build_bottleneck_prompt(
             "PROPOSAL_REASON: <required if a proposal is given>\n"
             "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
             "Use exactly these keys, one per line; no markdown fences or "
-            "extra commentary.",
+            "extra commentary. Budget your analysis: this is one short "
+            "answer; decide from the evidence without enumerating every "
+            "alternative.",
         ),
     ]
     return _make_prompt("bottleneck_kernel", sections)
@@ -1052,7 +1119,9 @@ def build_technique_prompt(
             "PROPOSED_STRATEGY_DESCRIPTION: <required if a proposal is given>\n"
             "REASON: <2-4 sentences tying the choice to the evidence>\n"
             "Use exactly these keys, one per line; no markdown fences or "
-            "extra commentary.",
+            "extra commentary. Budget your analysis: this is one short "
+            "answer; decide from the evidence without enumerating every "
+            "alternative.",
         ),
     ]
     return _make_prompt("technique", sections)
@@ -1243,7 +1312,10 @@ def build_generation_prompt(
         _section(
             "RESPONSE FORMAT",
             "Respond with ONLY one complete ```cuda code block — nothing else, "
-            "no explanations.",
+            "no explanations. Budget your analysis: settle on one "
+            "implementation, write it, and answer. Do NOT hand-simulate every "
+            "thread/block interleaving or enumerate alternative designs; keep "
+            "the thinking short so the complete kernel fits the output limit.",
         ),
     ]
     return _make_prompt("generation", sections)
