@@ -113,6 +113,13 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             state.initial_e2e, self.agent.initial_e2e
         )
+        self.assertEqual(state.ncu_failures, self.agent.ncu_failures)
+        # An older checkpoint predates ncu_failures; it must still load.
+        path = self.folder / "state.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload.pop("ncu_failures")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        self.assertEqual(load_state(self.folder).ncu_failures, 0)
         # Steps 1-2 were correct but not committed: the baseline code is
         # still V0, the last committed version.
         v0 = self.folder / "V0" / "init.cu"

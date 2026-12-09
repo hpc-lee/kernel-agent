@@ -10,7 +10,7 @@ from pathlib import Path
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
-from .errors import NetworkError
+from .errors import NetworkError, NcuError
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -132,6 +132,8 @@ class KernelAgent:
         self.bottleneck_commits: dict[str, int] = {}
         self.last_bottleneck = None
         self.direction_failures = 0
+        # Consecutive NCU collection failures; instrumentation, not direction.
+        self.ncu_failures = 0
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
@@ -270,6 +272,7 @@ class KernelAgent:
             current_e2e=float(current_e2e),
             initial_e2e=float(self.initial_e2e),
             vacuous=bool(self.vacuous),
+            ncu_failures=self.ncu_failures,
         )
 
     def _save_state(self, next_step: int) -> None:
@@ -334,6 +337,7 @@ class KernelAgent:
         self.last_technique = history["last_technique"]
         self.last_bottleneck = history["last_bottleneck"]
         self.direction_failures = history["direction_failures"]
+        self.ncu_failures = state.ncu_failures
         self.vacuous = state.vacuous
 
         self._resumed = True
@@ -712,6 +716,46 @@ class KernelAgent:
                     )
                     self._save_state(self.step_count + 1)
                     continue
+                if isinstance(exc, NcuError):
+                    # NCU failing is an instrumentation problem: it says
+                    # nothing about whether the direction can help.
+                    self.direction_failures = 0
+                    self.ncu_failures += 1
+                    artifacts.log_error(
+                        self.folder,
+                        step=self.step_count,
+                        attempt=None,
+                        stage="direction_ncu",
+                        error_kind="ncu",
+                        error_type=selection.direction_error_type(exc),
+                        raw_error=str(exc),
+                        report=report,
+                        code=current_code,
+                    )
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: NCU collection failed "
+                        f"({self.ncu_failures}/"
+                        f"{selection.NCU_FAILURE_LIMIT}); instrumentation "
+                        "problem, not a direction fault."
+                    )
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=None,
+                        technique=None,
+                        success=False,
+                        outcome="failed",
+                        failure_kind="ncu",
+                        message=f"step {self.step_count}: {report}",
+                    )
+                    if self.ncu_failures >= selection.NCU_FAILURE_LIMIT:
+                        raise RuntimeError(
+                            f"NCU collection failed {self.ncu_failures} "
+                            "times in a row (instrumentation unavailable, "
+                            f"not a direction fault): {report}"
+                        ) from exc
+                    self._save_state(self.step_count + 1)
+                    continue
                 self.direction_failures += 1
                 artifacts.log_error(
                     self.folder,
@@ -746,6 +790,7 @@ class KernelAgent:
                 continue
 
             self.direction_failures = 0
+            self.ncu_failures = 0
             # A deterministic fallback (no usable LLM answer) must be visible
             # on this step's row, not only in error_events.jsonl.
             fallback_note = ""

@@ -24,7 +24,7 @@ import pandas as pd
 
 from .adapters import run_gpu_executable
 from .errors import ExecutionError, NcuError
-from .protocol import find_kernel_names
+from .protocol import find_kernel_names, find_kernel_names_ncu
 
 __all__ = [
     "NcuRunner",
@@ -301,6 +301,9 @@ class KernelProfiler:
 
     def __init__(self, logger):
         self.logger = logger
+        # Kernel entry symbols read from the last profiled binary; the detail
+        # pass reuses this list instead of re-parsing the source.
+        self.last_kernel_names: list[str] = []
 
     @staticmethod
     def _kernel_filter(kernel_names: list) -> str:
@@ -370,11 +373,22 @@ class KernelProfiler:
     ) -> dict:
         """Probe pass; failure is fatal (no code-only fallback)."""
         try:
-            kernel_names = find_kernel_names(filepath)
+            kernel_names = await find_kernel_names_ncu(binary_path)
         except Exception as exc:
-            message = f"failed to find kernel names in {filepath}: {exc}"
-            self.logger.error(message)
-            raise NcuError(message) from exc
+            self.logger.warning(
+                f"cuobjdump symbol scan failed for {binary_path} ({exc}); "
+                "falling back to the source-side kernel regex"
+            )
+            try:
+                kernel_names = find_kernel_names(filepath)
+            except Exception as source_exc:
+                message = (
+                    f"failed to find kernel names in {filepath}: "
+                    f"{source_exc}"
+                )
+                self.logger.error(message)
+                raise NcuError(message) from source_exc
+        self.last_kernel_names = list(kernel_names)
         self.logger.info(f"Collecting durations for {kernel_names}")
 
         command = self._probe_command(kernel_names)
@@ -390,9 +404,10 @@ class KernelProfiler:
             self.logger.error(message)
             raise NcuError(message) from exc
 
-        if "No Kernels were profiled" in stdout:
+        if "no kernels were profiled" in stdout.lower():
             message = (
                 f"NCU profiled no kernels for {filepath}\n"
+                f"candidate -k names: {kernel_names}\n"
                 f"stdout:\n{stdout[-4000:]}\nstderr:\n{stderr[-4000:]}"
             )
             self.logger.error(message)
@@ -486,9 +501,10 @@ class KernelProfiler:
         details_stdout, details_stderr = await self._run_detail_command(
             binary_path, filepath, kernel_names
         )
-        if "No Kernels were profiled" in details_stdout:
+        if "no kernels were profiled" in details_stdout.lower():
             message = (
                 f"NCU profiled no kernels for {filepath}\n"
+                f"candidate -k names: {kernel_names}\n"
                 f"stdout:\n{details_stdout[-4000:]}\n"
                 f"stderr:\n{details_stderr[-4000:]}"
             )

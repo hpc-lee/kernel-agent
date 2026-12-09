@@ -51,6 +51,7 @@ class RunState:
     current_e2e: float
     initial_e2e: float
     vacuous: bool
+    ncu_failures: int
 
 
 def save_state(folder: Path, state: RunState) -> None:
@@ -82,12 +83,16 @@ def load_state(folder: Path) -> RunState:
             f"supported (expected {SCHEMA})"
         )
     known = {field.name: field for field in fields(RunState)}
-    missing = sorted(set(known) - set(payload))
+    # ncu_failures is newer than schema 1: an older state.json without it
+    # resumes from a zero count instead of being rejected.
+    optional = {"ncu_failures"}
+    missing = sorted(set(known) - set(payload) - optional)
     if missing:
         raise ResumeError(
             f"resume state {path} is missing fields: {', '.join(missing)}"
         )
-    data = {name: payload[name] for name in known}
+    data = {name: payload[name] for name in known if name in payload}
+    data.setdefault("ncu_failures", 0)
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:
@@ -218,6 +223,7 @@ def replay_history(folder: Path) -> dict:
                     "initialization",
                     "probe",
                     "no_strategy",
+                    "ncu",
                 )
                 if failure_kind
                 else not _is_service_or_llm(message)

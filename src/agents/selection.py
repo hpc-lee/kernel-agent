@@ -83,6 +83,10 @@ TOP_K_COVERAGE_THRESHOLD = 0.80
 # A direction that fails to produce a valid candidate this many times in a row
 # is treated as a harness/selection fault, not a bad candidate.
 DIRECTION_FAILURE_LIMIT = 3
+# Consecutive NCU collection failures tolerated before the operator is
+# abandoned. NCU failing is an instrumentation problem, not a judgement on the
+# direction.
+NCU_FAILURE_LIMIT = 20
 # Identical consecutive error reports tolerated inside one repair loop.
 REPEAT_ERROR_LIMIT = 2
 EMPTY_RESPONSE_FALLBACK = "no LLM answer"
@@ -505,12 +509,18 @@ async def measure_and_route(
         else:
             route = Route.KERNEL
             top1 = top_sorted[0]
-            try:
-                source_names = find_kernel_names(step_input)
-            except Exception as exc:
-                raise NcuError(
-                    f"cannot parse source kernel names from {step_input}: {exc}"
-                ) from exc
+            # The binary-symbol list was already read for the probe; reuse it.
+            source_names = list(
+                getattr(profiler, "last_kernel_names", []) or []
+            )
+            if not source_names:
+                try:
+                    source_names = find_kernel_names(step_input)
+                except Exception as exc:
+                    raise NcuError(
+                        f"cannot parse source kernel names from "
+                        f"{step_input}: {exc}"
+                    ) from exc
 
             coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
             selected = (
