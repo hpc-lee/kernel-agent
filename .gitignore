@@ -30,3 +30,6 @@ Thumbs.db
 # Experiment outputs
 output/
 .claude/
+
+# Local working notes; never committed
+deepseek-do.md
