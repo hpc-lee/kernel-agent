@@ -13,6 +13,7 @@ from src.agents.errors import (
 )
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
+from src.agents.profiling import KernelProfiler
 from src.agents.selection import (
     _driver_dtype,
     direction_error_type,
@@ -24,9 +25,11 @@ from src.agents.selection import (
     TechniqueChoice,
     bare_launcher,
     choose_technique,
+    detail_filter_candidates,
     detail_kernel_names,
     diagnose,
     generate,
+    is_deterministic_ncu_failure,
     match_name,
     measure_and_route,
     repair_until_valid,
@@ -135,11 +138,21 @@ class FakeChat:
 
 
 class FakeProfiler:
-    def __init__(self, durations, summary="NCU", fail_detail=False):
+    def __init__(
+        self,
+        durations,
+        summary="NCU",
+        fail_detail=False,
+        detail_error=None,
+        matched=None,
+    ):
         self.durations = durations
         self.summary = summary
         self.fail_detail = fail_detail
+        self.detail_error = detail_error
+        self.matched = matched
         self.detail_calls = []
+        self.last_kernel_names = []
 
     async def profile_kernel_durations(self, binary_path, source):
         return self.durations
@@ -148,9 +161,25 @@ class FakeProfiler:
         self, binary_path, source, kernel_names=None, durations=None
     ):
         self.detail_calls.append(kernel_names)
-        if self.fail_detail:
-            raise NcuError("NCU detail failed with stderr details")
+        if self.fail_detail or self.detail_error is not None:
+            raise self.detail_error or NcuError(
+                "NCU detail failed with stderr details"
+            )
+        if self.matched is not None:
+            return self.summary, self.matched
         return self.summary, kernel_names or []
+
+
+class CapturingLogger(DummyLogger):
+    def __init__(self):
+        self.infos = []
+        self.warnings = []
+
+    def info(self, message, *args, **kwargs):
+        self.infos.append(str(message))
+
+    def warning(self, message, *args, **kwargs):
+        self.warnings.append(str(message))
 
 
 def measurement(route=Route.KERNEL):
@@ -269,6 +298,76 @@ class DetailFilterTests(unittest.TestCase):
             detail_kernel_names("void <unnamed>::x<", ["other_kernel"])
         )
         self.assertIsNone(detail_kernel_names("k", []))
+
+
+class DetailFilterCandidateTests(unittest.TestCase):
+    def test_051_real_duration_key_is_the_first_candidate(self):
+        key = "void <unnamed>::argmax_kernel_scalar<4, 256>"
+        candidates = detail_filter_candidates(
+            key,
+            ["argmax_kernel", "argmax_kernel_scalar"],
+            [key],
+        )
+        self.assertEqual(candidates[0], ["argmax_kernel_scalar"])
+        self.assertNotEqual(candidates[0], ["argmax_kernel"])
+
+    def test_086_real_duration_key_is_the_first_candidate(self):
+        key = "<unnamed>::dsconv2d_086_depthwise_kernel_vec4"
+        candidates = detail_filter_candidates(
+            key,
+            ["dsconv2d_086_depthwise_kernel_vec4"],
+            [key],
+        )
+        self.assertEqual(
+            candidates[0], ["dsconv2d_086_depthwise_kernel_vec4"]
+        )
+
+    def test_016_cutlass_falls_back_from_kernel_to_regex(self):
+        key = "void Kernel<Gemm<MmaMultistage<...>>>(Params)"
+        candidates = detail_filter_candidates(
+            key,
+            ["Kernel", "matmul_transposed_a_kernel"],
+            [key, "void matmul_transposed_a_kernel"],
+        )
+        self.assertEqual(candidates[0], ["Kernel"])
+        # The source mapping is Kernel too, so it collapses into the first
+        # candidate; the next fallback is every duration key as one regex.
+        self.assertEqual(
+            detail_kernel_names(key, ["Kernel"]), ["Kernel"]
+        )
+        self.assertEqual(
+            candidates[-1], ["Kernel", "matmul_transposed_a_kernel"]
+        )
+        self.assertTrue(
+            KernelProfiler._kernel_filter(candidates[-1]).startswith(
+                "-k 'regex:"
+            )
+        )
+
+
+class DeterministicNcuFailureTests(unittest.TestCase):
+    def test_matches_the_known_deterministic_texts(self):
+        self.assertTrue(
+            is_deterministic_ncu_failure(
+                "NCU profiled no kernels for step.cu\n"
+                "Available Kernels:\n1. distribution_elementwise_kernel"
+            )
+        )
+        self.assertTrue(
+            is_deterministic_ncu_failure(
+                "failed to parse NCU duration CSV for step.cu: "
+                "Marker string not found"
+            )
+        )
+
+    def test_transient_texts_are_not_deterministic(self):
+        for message in (
+            "NCU duration probe failed for step.cu: timeout",
+            "NCU detail command failed for step.cu: LaunchFailed",
+            "NCU detail command failed for step.cu: timed out",
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(is_deterministic_ncu_failure(message))
 
 
 class MeasureTests(unittest.IsolatedAsyncioTestCase):
@@ -405,6 +504,104 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
                     profiler=profiler,
                     logger=DummyLogger(),
                 )
+
+    async def test_all_detail_candidates_failing_keeps_the_step_alive(self):
+        key = "void <unnamed>::argmax_kernel_scalar<4, 256>"
+        profiler = FakeProfiler(
+            {key: 0.9, "void other_kernel": 0.1},
+            detail_error=NcuError(
+                "NCU profiled no kernels for step.cu\n"
+                "stdout:\n==WARNING== No kernels were profiled.\n"
+                "Available Kernels:\n"
+                "1. distribution_elementwise_grid_stride_kernel"
+            ),
+        )
+        profiler.last_kernel_names = ["argmax_kernel"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code="__global__ void argmax_kernel() {}\n",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        self.assertEqual(result.route, Route.KERNEL)
+        self.assertEqual(result.ncu_summary, "")
+        self.assertEqual(result.ncu_kernels, ())
+        self.assertEqual(
+            profiler.detail_calls,
+            [
+                ["argmax_kernel_scalar"],
+                ["argmax_kernel"],
+                ["argmax_kernel_scalar", "other_kernel"],
+            ],
+        )
+        warning = "\n".join(logger.warnings)
+        self.assertIn(key, warning)
+        self.assertIn("tried -k candidates", warning)
+        self.assertIn("Available Kernels", warning)
+        self.assertIn("top-1 kernel", result.evidence)
+
+    async def test_transient_detail_failure_still_raises(self):
+        profiler = FakeProfiler(
+            {"k": 0.9},
+            detail_error=NcuError(
+                "NCU detail command failed for step.cu: TimeoutError: "
+                "the NCU detail pass timed out"
+            ),
+        )
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            with self.assertRaises(NcuError):
+                await measure_and_route(
+                    current_code="__global__ void k() {}\n",
+                    current_e2e=1.0,
+                    folder=self.folder,
+                    driver_path=Path("driver.cpp"),
+                    ncu_driver_path=None,
+                    gpu_sm="sm_86",
+                    profiler=profiler,
+                    logger=DummyLogger(),
+                )
+
+    async def test_detail_log_line_reports_key_filter_and_matched(self):
+        key = "<unnamed>::dsconv2d_086_depthwise_kernel_vec4"
+        profiler = FakeProfiler({key: 0.9}, matched=[key])
+        profiler.last_kernel_names = ["dsconv2d_086_depthwise_kernel_vec4"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            await measure_and_route(
+                current_code=(
+                    "__global__ void dsconv2d_086_depthwise_kernel_vec4() "
+                    "{}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        self.assertIn(
+            "NCU detail: key="
+            "'<unnamed>::dsconv2d_086_depthwise_kernel_vec4'"
+            " -> -k dsconv2d_086_depthwise_kernel_vec4"
+            " -> matched <unnamed>::dsconv2d_086_depthwise_kernel_vec4",
+            logger.infos,
+        )
 
 
 class DiagnoseTests(unittest.IsolatedAsyncioTestCase):

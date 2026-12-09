@@ -492,7 +492,9 @@ class KernelProfiler:
     ) -> Tuple[str, list]:
         """Detail pass: SOL section + detail metrics for the selected kernel.
 
-        Failure is fatal; there is no code-only fallback.
+        Returns the rendered summary and the kernel name NCU actually
+        matched. Raises NcuError on failure; the caller decides whether
+        another ``-k`` candidate is worth trying.
         """
         if kernel_names is None:
             raise NcuError(f"detailed NCU requires a kernel name for {filepath}")
@@ -583,7 +585,9 @@ class KernelProfiler:
                 f"NCU returned {metric_lines}/{len(PROFILE_METRICS)} requested "
                 f"metric lines for {top}"
             )
-        return summary, kernel_names
+        # Return the kernel NCU actually matched, not the requested filter:
+        # callers log it to verify the detail pass hit the intended kernel.
+        return summary, [top]
 
     async def probe(self, binary_path: Path, source: Path) -> dict:
         """Protocol alias for the probe pass."""
