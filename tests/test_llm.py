@@ -433,7 +433,9 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(text, "partial answer rest of answer")
             second_prompt = mock.await_args_list[1].args[0][0]["content"]
             self.assertIn("partial answer", second_prompt)
-            self.assertIn("Continue the final answer", second_prompt)
+            self.assertIn(
+                "Continue from the last complete line above", second_prompt
+            )
             calls = [
                 json.loads(line)
                 for line in (root / "llm_calls.jsonl")

@@ -182,6 +182,174 @@ def _truncation_type(
     return "answer" if (response or "").strip() else "reasoning"
 
 
+_CONTINUE_INSTRUCTION = (
+    "The previous reply was cut off mid-token. Continue from the last "
+    "complete line above; do not repeat any line already written."
+)
+
+
+def _scan_splice(text: str) -> tuple[int, list[str]]:
+    """Last safe line end and any unclosed construct, in one scan.
+
+    Safe means: lexically normal, every bracket closed, and not a
+    backslash-continued line. Comments and literals never provide a safe point
+    until they close.
+    """
+    state = "normal"
+    paren = bracket = brace = 0
+    stack: list[tuple[str, int]] = []
+    issues: list[str] = []
+    literal_start = 1
+    raw_terminator = ""
+    last_safe = 0
+    line = 1
+    i = 0
+    n = len(text)
+
+    def continued(pos: int) -> bool:
+        j = pos - 1
+        while j >= 0 and text[j] in " \t\r":
+            j -= 1
+        return j >= 0 and text[j] == "\\"
+
+    while i < n:
+        ch = text[i]
+        if state == "normal":
+            if ch == "\n":
+                if paren == bracket == brace == 0 and not continued(i):
+                    last_safe = i + 1
+                line += 1
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "/":
+                state = "line_comment"
+                i += 2
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                state = "block_comment"
+                literal_start = line
+                i += 2
+                continue
+            if ch == '"':
+                state = "string"
+                literal_start = line
+                i += 1
+                continue
+            if ch == "'":
+                state = "char"
+                literal_start = line
+                i += 1
+                continue
+            if ch == "R" and i + 1 < n and text[i + 1] == '"':
+                j = i + 2
+                while j < n and text[j] not in "(\n" and j - (i + 2) <= 16:
+                    j += 1
+                if j < n and text[j] == "(":
+                    raw_terminator = ")" + text[i + 2 : j] + '"'
+                    state = "raw_string"
+                    literal_start = line
+                    i = j + 1
+                    continue
+            if ch == "(":
+                paren += 1
+                stack.append(("(", line))
+            elif ch == "[":
+                bracket += 1
+                stack.append(("[", line))
+            elif ch == "{":
+                brace += 1
+                stack.append(("{", line))
+            elif ch == ")":
+                paren = max(0, paren - 1)
+                if stack and stack[-1][0] == "(":
+                    stack.pop()
+                else:
+                    issues.append(f"unexpected ')' at line {line}")
+            elif ch == "]":
+                bracket = max(0, bracket - 1)
+                if stack and stack[-1][0] == "[":
+                    stack.pop()
+                else:
+                    issues.append(f"unexpected ']' at line {line}")
+            elif ch == "}":
+                brace = max(0, brace - 1)
+                if stack and stack[-1][0] == "{":
+                    stack.pop()
+                else:
+                    issues.append(f"unexpected '}}' at line {line}")
+            i += 1
+            continue
+
+        if state == "line_comment":
+            if ch == "\n":
+                if paren == bracket == brace == 0 and not continued(i):
+                    last_safe = i + 1
+                state = "normal"
+                line += 1
+            i += 1
+            continue
+
+        if state == "block_comment":
+            if ch == "*" and i + 1 < n and text[i + 1] == "/":
+                state = "normal"
+                i += 2
+                continue
+            if ch == "\n":
+                line += 1
+            i += 1
+            continue
+
+        if state in ("string", "char"):
+            quote = '"' if state == "string" else "'"
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    line += 1
+                i += 2
+                continue
+            if ch == quote:
+                state = "normal"
+                i += 1
+                continue
+            if ch == "\n":
+                line += 1
+            i += 1
+            continue
+
+        # raw_string: only the delimiter terminator closes it
+        if text.startswith(raw_terminator, i):
+            i += len(raw_terminator)
+            state = "normal"
+            continue
+        if ch == "\n":
+            line += 1
+        i += 1
+
+    if state == "string":
+        issues.append(f"unclosed string starting on line {literal_start}")
+    elif state == "char":
+        issues.append(f"unclosed char literal starting on line {literal_start}")
+    elif state == "block_comment":
+        issues.append(f"unclosed block comment starting on line {literal_start}")
+    elif state == "raw_string":
+        issues.append(f"unclosed raw string starting on line {literal_start}")
+    for symbol, opened_line in stack:
+        issues.append(f"unclosed '{symbol}' opened on line {opened_line}")
+    return last_safe, issues
+
+
+def trim_to_safe_splice(text: str) -> tuple[str, bool]:
+    """Back up to the last complete, structurally safe line.
+
+    Returns ``(safe_prefix, trimmed)``. When the whole text has no safe line
+    end, it is returned unchanged with ``trimmed=False`` so the caller can log
+    it instead of silently dropping content.
+    """
+    last_safe, _ = _scan_splice(text)
+    if 0 < last_safe < len(text):
+        return text[:last_safe], True
+    return text, False
+
+
 def _continuation_prompt(
     reasoning: str, response: str, truncation: str
 ) -> str:
@@ -260,6 +428,7 @@ class OpenAIChatModel:
         max_attempts = max(1, config.LLM_MAX_LENGTH_ATTEMPTS)
         continuation = ""
         answer_parts: list[str] = []
+        last_truncation: str | None = None
         for round_index in range(1, max_attempts + 1):
             call_id = base_call_id
             if round_index > 1:
@@ -355,6 +524,13 @@ class OpenAIChatModel:
                     raise _no_response_error(
                         f"LLM call {base_call_id} returned an empty answer"
                     )
+                _, issues = _scan_splice(answer)
+                if issues:
+                    self._warn(
+                        f"LLM call {base_call_id} (step {step}) final answer "
+                        f"is unbalanced after {last_truncation or 'no'} "
+                        "truncation: " + "; ".join(issues)
+                    )
                 return answer
 
             if round_index >= max_attempts:
@@ -369,12 +545,34 @@ class OpenAIChatModel:
 
             if truncation == "answer":
                 answer_parts.append(text)
-                carried = "".join(answer_parts)
+                joined = "".join(answer_parts)
+                safe, trimmed = trim_to_safe_splice(joined)
+                if trimmed:
+                    self._warn(
+                        f"LLM call {call_id}: trimmed the partial answer to "
+                        f"the last complete line ({len(joined) - len(safe)} "
+                        "characters dropped before continuing)"
+                    )
+                    carried = safe
+                else:
+                    carried = joined
+                    _, issues = _scan_splice(joined)
+                    if issues:
+                        self._warn(
+                            f"LLM call {call_id}: no safe splice point in "
+                            "the partial answer; continuing from the full "
+                            f"partial text ({'; '.join(issues)})"
+                        )
+                answer_parts = [carried]
+                continuation = (
+                    carried.rstrip() + "\n\n" + _CONTINUE_INSTRUCTION
+                )
             else:
                 carried = reasoning
-            continuation = _continuation_prompt(
-                reasoning, carried, truncation
-            )
+                continuation = _continuation_prompt(
+                    reasoning, carried, truncation
+                )
+            last_truncation = truncation
             self._warn(
                 f"LLM call {call_id} was truncated during {truncation} "
                 f"({finish_reason}); retrying "
