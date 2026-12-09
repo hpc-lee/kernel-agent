@@ -560,6 +560,7 @@ async def measure_and_route(
         top_sorted = sorted(durations, key=durations.get, reverse=True)
 
         top1 = None
+        primary_kernel: str | None = None
         ncu_summary = ""
         ncu_kernels: list[str] = []
         profiles: list[tuple[str, str]] = []
@@ -660,6 +661,8 @@ async def measure_and_route(
                     continue
                 summary, collected_names = profile
                 matched_name = collected_names[0]
+                if primary_kernel is None:
+                    primary_kernel = matched_name
                 ncu_kernels.append(matched_name)
                 wanted = clean_kernel_name(matched_name)
                 covered = sum(
@@ -686,16 +689,25 @@ async def measure_and_route(
             else:
                 ncu_summary = ""
 
+        top_kernel_name = (
+            primary_kernel if primary_kernel is not None else top1
+        )
         evidence = (
             f"- Route: {route.value}\n"
             f"- e2e: {current_e2e:.6f} ms\n"
             f"- kernel (NCU): {kernel_ms:.6f} ms\n"
             f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
         )
-        if top1 is not None:
-            coverage = durations[top1] / kernel_ms if kernel_ms else 0.0
+        if top_kernel_name is not None:
+            wanted = clean_kernel_name(top_kernel_name)
+            covered = sum(
+                max(0.0, value)
+                for key, value in durations.items()
+                if clean_kernel_name(key) == wanted
+            )
+            coverage = covered / kernel_ms if kernel_ms else 0.0
             evidence += (
-                f"- top-1 kernel: {top1} ({durations[top1]:.6f} ms, "
+                f"- top-1 kernel: {top_kernel_name} ({covered:.6f} ms, "
                 f"{coverage * 100:.1f}% of kernel time)\n"
             )
         if kernel_ms > 0:
@@ -720,7 +732,7 @@ async def measure_and_route(
         non_kernel_ms=non_kernel_ms,
         share=share,
         durations=durations,
-        top_kernel=top1,
+        top_kernel=top_kernel_name,
         route=route,
         ncu_summary=ncu_summary,
         probe_ok=True,

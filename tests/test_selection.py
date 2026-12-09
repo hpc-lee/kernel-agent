@@ -614,6 +614,8 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             "(kernel name filter matched nothing)",
             result.evidence,
         )
+        self.assertEqual(result.top_kernel, key)
+        self.assertIn(f"- top-1 kernel: {key} (", result.evidence)
 
     async def test_top2_is_tried_after_top1_detail_fails(self):
         profiler = FakeProfiler(
@@ -883,6 +885,57 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
                 "also collected <unnamed>::k2_extra" in line
                 for line in logger.infos
             )
+        )
+
+    async def test_regex_primary_is_used_consistently(self):
+        profiler = FakeProfiler(
+            {
+                "<unnamed>::a": 0.5,
+                "<unnamed>::b": 0.3,
+                "<unnamed>::c": 0.2,
+            },
+            matched_calls=[
+                ["void c<float>", "<unnamed>::a"],
+                ["<unnamed>::b"],
+            ],
+            fail_filters=[["a"]],
+        )
+        profiler.last_kernel_names = ["a", "b", "c"]
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void a() {}\n"
+                    "__global__ void b() {}\n"
+                    "__global__ void c() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(
+            profiler.detail_calls,
+            [["a"], ["a", "b", "c"], ["b"]],
+        )
+        # The regex pass matched c as the primary; top_kernel, the first
+        # profile header, and evidence must all name c, and the duration
+        # lookup must not index durations with the matched name.
+        self.assertEqual(result.top_kernel, "void c<float>")
+        self.assertIn(
+            "NCU PROFILE — KERNEL 1: void c<float> "
+            "(20.0% of kernel time)",
+            result.ncu_summary,
+        )
+        self.assertIn(
+            "- top-1 kernel: void c<float> "
+            "(0.200000 ms, 20.0% of kernel time)",
+            result.evidence,
         )
 
     async def test_regex_candidate_with_a_profiled_kernel_is_skipped(self):
