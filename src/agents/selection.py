@@ -587,6 +587,7 @@ async def measure_and_route(
                 if coverage < TOP_K_COVERAGE_THRESHOLD and len(top_sorted) > 1
                 else [top1]
             )
+            profiled_names: set[str] = set()
             for rank, name in enumerate(selected, 1):
                 candidates = detail_filter_candidates(
                     name, source_names, durations
@@ -595,13 +596,10 @@ async def measure_and_route(
                 tried: list[list[str]] = []
                 last_error: Exception | None = None
                 already_profiled = False
-                collected = {
-                    clean_kernel_name(value) for value in ncu_kernels
-                }
                 for candidate in candidates:
                     ncu_name = candidate[0]
                     if any(
-                        clean_kernel_name(value) in collected
+                        clean_kernel_name(value) in profiled_names
                         for value in candidate
                     ):
                         already_profiled = True
@@ -622,6 +620,10 @@ async def measure_and_route(
                             raise
                         break
                     collected_names = list(matched_names) or [ncu_name]
+                    profiled_names.update(
+                        clean_kernel_name(value)
+                        for value in collected_names
+                    )
                     matched = collected_names[0]
                     filter_text = (
                         candidate[0]
@@ -658,11 +660,15 @@ async def measure_and_route(
                     continue
                 summary, collected_names = profile
                 matched_name = collected_names[0]
-                for value in collected_names:
-                    if value not in ncu_kernels:
-                        ncu_kernels.append(value)
+                ncu_kernels.append(matched_name)
+                wanted = clean_kernel_name(matched_name)
+                covered = sum(
+                    max(0.0, value)
+                    for key, value in durations.items()
+                    if clean_kernel_name(key) == wanted
+                )
                 kernel_share = (
-                    100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
+                    100.0 * covered / kernel_ms if kernel_ms else 0.0
                 )
                 profiles.append(
                     (

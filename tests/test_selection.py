@@ -754,7 +754,7 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    async def test_all_collected_kernels_are_merged_and_logged(self):
+    async def test_multi_kernel_collection_keeps_only_the_primary(self):
         profiler = FakeProfiler(
             {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
             matched_calls=[
@@ -783,11 +783,7 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(
             result.ncu_kernels,
-            (
-                "<unnamed>::k1_impl",
-                "<unnamed>::k1_extra",
-                "<unnamed>::k2_impl",
-            ),
+            ("<unnamed>::k1_impl", "<unnamed>::k2_impl"),
         )
         self.assertIn(
             "NCU PROFILE — KERNEL 1: <unnamed>::k1_impl",
@@ -796,6 +792,95 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any(
                 "also collected <unnamed>::k1_extra" in line
+                for line in logger.infos
+            )
+        )
+
+    async def test_collected_secondary_kernel_is_still_skipped(self):
+        profiler = FakeProfiler(
+            {"<unnamed>::k1": 0.5, "<unnamed>::k1_extra": 0.4},
+            matched_calls=[
+                ["<unnamed>::k1", "<unnamed>::k1_extra"],
+            ],
+        )
+        profiler.last_kernel_names = ["k1", "k1_extra"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1() {}\n"
+                    "__global__ void k1_extra() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        # k1_extra was collected during k1's pass and is rank 2's only
+        # candidate; the dedupe set must skip it even though ncu_kernels
+        # holds only the primary k1.
+        self.assertEqual(profiler.detail_calls, [["k1"]])
+        self.assertEqual(result.ncu_kernels, ("<unnamed>::k1",))
+        self.assertTrue(
+            any(
+                "also collected <unnamed>::k1_extra" in line
+                for line in logger.infos
+            )
+        )
+
+    async def test_kernel_share_uses_the_actual_matched_kernel(self):
+        profiler = FakeProfiler(
+            {
+                "<unnamed>::k1": 0.5,
+                "<unnamed>::k2": 0.4,
+                "<unnamed>::k2_impl": 0.25,
+                "void k2_impl<float>": 0.25,
+            },
+            matched_calls=[
+                ["<unnamed>::k1"],
+                ["<unnamed>::k2_impl", "<unnamed>::k2_extra"],
+            ],
+        )
+        profiler.last_kernel_names = ["k1", "k2"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1() {}\n"
+                    "__global__ void k2() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        self.assertEqual(profiler.detail_calls, [["k1"], ["k2"]])
+        self.assertEqual(
+            result.ncu_kernels,
+            ("<unnamed>::k1", "<unnamed>::k2_impl"),
+        )
+        # k2_impl's cleaned-name total is 0.50/1.40 = 35.7%; the requested
+        # key k2 alone is 0.40/1.40 = 28.6%.
+        self.assertIn(
+            "NCU PROFILE — KERNEL 2: <unnamed>::k2_impl "
+            "(35.7% of kernel time)",
+            result.ncu_summary,
+        )
+        self.assertTrue(
+            any(
+                "also collected <unnamed>::k2_extra" in line
                 for line in logger.infos
             )
         )
