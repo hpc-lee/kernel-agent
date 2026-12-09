@@ -145,12 +145,18 @@ class FakeProfiler:
         fail_detail=False,
         detail_error=None,
         matched=None,
+        matched_calls=None,
+        fail_filters=(),
     ):
         self.durations = durations
         self.summary = summary
         self.fail_detail = fail_detail
         self.detail_error = detail_error
         self.matched = matched
+        self.matched_calls = [
+            list(value) for value in (matched_calls or [])
+        ]
+        self.fail_filters = [list(value) for value in fail_filters]
         self.detail_calls = []
         self.last_kernel_names = []
 
@@ -165,6 +171,10 @@ class FakeProfiler:
             raise self.detail_error or NcuError(
                 "NCU detail failed with stderr details"
             )
+        if kernel_names in self.fail_filters:
+            raise NcuError("NCU profiled no kernels for step.cu")
+        if self.matched_calls:
+            return self.summary, self.matched_calls.pop(0)
         if self.matched is not None:
             return self.summary, self.matched
         return self.summary, kernel_names or []
@@ -613,6 +623,92 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             " -> matched <unnamed>::dsconv2d_086_depthwise_kernel_vec4",
             logger.infos,
         )
+
+    async def test_header_and_kernels_use_the_matched_name(self):
+        profiler = FakeProfiler(
+            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
+            matched_calls=[
+                ["<unnamed>::k1_impl"],
+                ["<unnamed>::k2_impl"],
+            ],
+        )
+        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
+        logger = CapturingLogger()
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1_impl() {}\n"
+                    "__global__ void k2_impl() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=logger,
+            )
+        self.assertEqual(
+            result.ncu_kernels,
+            ("<unnamed>::k1_impl", "<unnamed>::k2_impl"),
+        )
+        self.assertIn(
+            "NCU PROFILE — KERNEL 1: <unnamed>::k1_impl",
+            result.ncu_summary,
+        )
+        self.assertIn(
+            "NCU PROFILE — KERNEL 2: <unnamed>::k2_impl",
+            result.ncu_summary,
+        )
+        matches = [
+            line for line in logger.infos if line.startswith("NCU detail:")
+        ]
+        self.assertTrue(
+            any(
+                line.endswith("-> matched <unnamed>::k1_impl")
+                for line in matches
+            )
+        )
+        self.assertTrue(
+            any(
+                line.endswith("-> matched <unnamed>::k2_impl")
+                for line in matches
+            )
+        )
+
+    async def test_regex_candidate_with_a_profiled_kernel_is_skipped(self):
+        profiler = FakeProfiler(
+            {"<unnamed>::k1_impl": 0.5, "<unnamed>::k2_impl": 0.4},
+            matched_calls=[["<unnamed>::k1_impl"]],
+            fail_filters=[["k2_impl"]],
+        )
+        profiler.last_kernel_names = ["k1_impl", "k2_impl"]
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1_impl() {}\n"
+                    "__global__ void k2_impl() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        # The all-key regex candidate ["k1_impl", "k2_impl"] contains the
+        # already profiled k1_impl, so it must not be sent to NCU again.
+        self.assertEqual(
+            profiler.detail_calls, [["k1_impl"], ["k2_impl"]]
+        )
+        self.assertEqual(result.ncu_kernels, ("<unnamed>::k1_impl",))
 
 
 class DiagnoseTests(unittest.IsolatedAsyncioTestCase):

@@ -591,9 +591,15 @@ async def measure_and_route(
                 tried: list[list[str]] = []
                 last_error: Exception | None = None
                 already_profiled = False
+                collected = {
+                    _clean_kernel_token(value) for value in ncu_kernels
+                }
                 for candidate in candidates:
                     ncu_name = candidate[0]
-                    if ncu_name in ncu_kernels:
+                    if any(
+                        _clean_kernel_token(value) in collected
+                        for value in candidate
+                    ):
                         already_profiled = True
                         break
                     try:
@@ -623,7 +629,7 @@ async def measure_and_route(
                         f"NCU detail: key={name!r} -> -k {filter_text} "
                         f"-> matched {matched}"
                     )
-                    profile = (summary, ncu_name)
+                    profile = (summary, matched)
                     break
                 if already_profiled:
                     continue
@@ -641,14 +647,14 @@ async def measure_and_route(
                         f"{last_error}; continuing with the primary kernel"
                     )
                     continue
-                summary, ncu_name = profile
-                ncu_kernels.append(ncu_name)
+                summary, matched_name = profile
+                ncu_kernels.append(matched_name)
                 kernel_share = (
                     100.0 * durations[name] / kernel_ms if kernel_ms else 0.0
                 )
                 profiles.append(
                     (
-                        f"NCU PROFILE — KERNEL {rank}: {ncu_name} "
+                        f"NCU PROFILE — KERNEL {rank}: {matched_name} "
                         f"({kernel_share:.1f}% of kernel time)",
                         summary,
                     )
