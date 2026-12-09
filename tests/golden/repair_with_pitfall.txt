@@ -55,4 +55,4 @@ Pitfall 1 - Variable-length arrays in __shared__ memory
   Correct: Use constexpr/#define/template tile sizes, or extern __shared__ with the byte size passed at launch.
 
 RESPONSE FORMAT:
-Respond with ONLY the corrected, complete init.cu code in one ```cuda code block — nothing else, no explanations. Keep comments minimal: at most one short line per non-obvious algorithm point; no file headers, no banner lines.
+Respond with exactly one closed ```cuda (or ```cu) code block: the complete code inside, nothing outside it, no other fence markers, no second block. Return the corrected init.cu code and keep comments minimal: at most one short line per non-obvious algorithm point; no file headers, no banner lines.

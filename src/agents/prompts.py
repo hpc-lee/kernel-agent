@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from .code_block import CODE_BLOCK_MARKER, code_block_rule
 from .knowledge import (
     Bottleneck,
     KnowledgeBase,
@@ -1260,8 +1261,7 @@ def build_generation_prompt(
             "HARD CONSTRAINTS:\n"
             "- Keep the exact launch_gpu_implementation signature and "
             "parameter types.\n"
-            "- Return the COMPLETE kernel file in one ```cuda code block, no "
-            "extra text.\n"
+            "- Return the COMPLETE kernel file; no extra text.\n"
             "- Do not modify the driver or the test harness.\n"
             "- Preserve the exact input/output dtype, accumulation precision, "
             "and tolerance defined by driver.cpp; do not assume fp32 or a "
@@ -1311,8 +1311,8 @@ def build_generation_prompt(
         _section("ANTI-CHEAT", cheating),
         _section(
             "RESPONSE FORMAT",
-            "Respond with ONLY one complete ```cuda code block — nothing else, "
-            "no explanations. Budget your analysis: settle on one "
+            code_block_rule()
+            + " No explanations. Budget your analysis: settle on one "
             "implementation, write it, and answer. Do NOT hand-simulate every "
             "thread/block interleaving or enumerate alternative designs; keep "
             "the thinking short so the complete kernel fits the output limit.",
@@ -1471,10 +1471,10 @@ def build_repair_prompt(
             ),
             _section(
                 "RESPONSE FORMAT",
-                "Respond with ONLY the corrected, complete init.cu code in one "
-                "```cuda code block — nothing else, no explanations. Keep "
-                "comments minimal: at most one short line per non-obvious "
-                "algorithm point; no file headers, no banner lines.",
+                code_block_rule()
+                + " Return the corrected init.cu code and keep comments "
+                "minimal: at most one short line per non-obvious algorithm "
+                "point; no file headers, no banner lines.",
             ),
         ]
     )
@@ -1503,9 +1503,9 @@ def build_reformat_prompt(
     """Ask for one complete code block; this is not a repair attempt."""
     intro = (
         "RESPONSE FORMAT RETRY: Your previous reply did not contain one "
-        "complete ```cuda code block. Nothing was compiled or validated; "
-        "there is no new error to fix. Preserve the optimization you already "
-        "applied."
+        f"complete {CODE_BLOCK_MARKER} code block. Nothing was compiled or "
+        "validated; there is no new error to fix. Preserve the optimization "
+        "you already applied."
     )
     sections = [
         _section("ROLE", intro),
@@ -1535,12 +1535,11 @@ def build_reformat_prompt(
         ),
         _section(
             "RESPONSE FORMAT",
-            "Return the COMPLETE kernel code in exactly one ```cuda code "
-            "block — nothing else, no explanations. Use the previous response "
-            "as the intended code when possible; do not discard the "
-            "optimization you already applied. Keep the "
-            "launch_gpu_implementation signature byte-for-byte identical to "
-            "the harness contract.",
+            code_block_rule()
+            + " No explanations. Use the previous response as the intended "
+            "code when possible; do not discard the optimization you already "
+            "applied. Keep the launch_gpu_implementation signature "
+            "byte-for-byte identical to the harness contract.",
         ),
     ]
     return _make_prompt("reformat", sections)

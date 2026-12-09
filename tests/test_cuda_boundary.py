@@ -87,13 +87,18 @@ class CudaBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ParseError, "no fenced code block"):
             parse_code_fence("no code here")
 
-    def test_tilde_fences_are_recognized(self):
+    def test_tilde_fence_is_rejected_instead_of_backticks(self):
         text = f"~~~cuda\n{CODE}~~~"
         analysis = analyze_cuda_boundary(text)
-        self.assertTrue(analysis["found"])
-        self.assertTrue(analysis["closed"])
-        self.assertEqual(analysis["blocks"], 1)
-        self.assertEqual(parse_code_fence(text), CODE)
+        self.assertEqual(analysis["marker"], "~~~")
+        self.assertIn(
+            "fenced with ~~~ instead of ```cuda", analysis["issues"]
+        )
+        with self.assertRaises(ParseError) as ctx:
+            parse_code_fence(text)
+        self.assertEqual(
+            str(ctx.exception), "fenced with ~~~ instead of ```cuda"
+        )
 
     def test_think_segment_is_ignored(self):
         text = (

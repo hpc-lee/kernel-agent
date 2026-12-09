@@ -20,6 +20,7 @@ from loguru import logger
 
 from ..config import config
 from . import artifacts
+from .code_block import CODE_BLOCK_MARKER, CODE_BLOCK_TAGS
 
 __all__ = [
     "ChatModel",
@@ -30,7 +31,6 @@ __all__ = [
     "llm_request",
     "llm_request_openai",
     "llm_request_retry",
-    "extract_code_from_response",
     "parse_field",
     "parse_block",
     "parse_code_fence",
@@ -684,11 +684,14 @@ def to_dict_recursive(obj):
 
 
 _FENCE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-_CODE_TAGS = ("cuda", "cu")
 
 
 def _scan_cuda_fences(text: str) -> tuple[str, list[dict], int]:
-    """Strip think segments and locate every ```/~~~ fenced block."""
+    """Strip think segments and locate every fenced block.
+
+    Tilde fences are recorded so the boundary check can reject them; only
+    backtick fences are accepted as the reply format.
+    """
     cleaned = re.sub(r".*?</think>", "", text or "", flags=re.DOTALL)
     lines = cleaned.splitlines(keepends=True)
     blocks: list[dict] = []
@@ -759,6 +762,7 @@ def analyze_cuda_boundary(text: str) -> dict:
     )
     tag = first["tag"] if first is not None else None
     closed = bool(first["closed"]) if first is not None else False
+    marker = first["char"] * first["length"] if first is not None else None
     entry_found = "launch_gpu_implementation" in code
 
     issues: list[str] = []
@@ -777,7 +781,11 @@ def analyze_cuda_boundary(text: str) -> dict:
             issues.append(
                 f"{outside_chars} characters outside the code block"
             )
-        if tag not in _CODE_TAGS:
+        if marker is not None and marker.startswith("~"):
+            issues.append(
+                f"fenced with {marker} instead of {CODE_BLOCK_MARKER}"
+            )
+        if tag not in CODE_BLOCK_TAGS:
             issues.append(f"code block tagged '{tag}'")
         if not entry_found:
             issues.append("launch_gpu_implementation not found in the block")
@@ -786,24 +794,13 @@ def analyze_cuda_boundary(text: str) -> dict:
         "found": found,
         "tag": tag,
         "closed": closed,
+        "marker": marker,
         "blocks": len(blocks),
         "code_chars": len(code),
         "outside_chars": outside_chars,
         "entry_found": entry_found,
         "issues": issues,
     }
-
-
-def extract_code_from_response(response_text, tags=("cuda", "cu", "cpp")) -> str | None:
-    # First remove any content inside <think></think> tags if they exist
-    # to avoid picking up any code content within the reasoning process.
-    cleaned_text = re.sub(r".*?</think>", "", response_text or "", flags=re.DOTALL)
-    # Accept cuda / cu / cpp code fences, in order of preference.
-    for tag in tags:
-        code_blocks = re.findall(f"```{tag}\n(.*?)```", cleaned_text, re.DOTALL)
-        if code_blocks:
-            return code_blocks[0]
-    return None
 
 
 @dataclass
@@ -1106,15 +1103,19 @@ def parse_block(text: str, field: str) -> str | None:
 
 
 def parse_code_fence(text: str, *, require_entry: bool = True) -> str:
-    """Validate and extract the first cuda/cu/cpp code block.
+    """Validate and extract one closed backtick-fenced cuda/cu code block.
 
-    Exactly one closed ``cuda``/``cu`` block is required, with no
-    non-whitespace text outside it. ``require_entry`` rejects a block without
-    the ``launch_gpu_implementation`` entry point.
+    Exactly one closed block tagged ``cuda`` or ``cu`` is required, with no
+    non-whitespace text outside it. Tilde fences are rejected. ``require_entry``
+    rejects a block without the ``launch_gpu_implementation`` entry point.
     """
     boundary = analyze_cuda_boundary(text)
     if not boundary["found"]:
         raise ParseError("no fenced code block")
+    if boundary["marker"].startswith("~"):
+        raise ParseError(
+            f"fenced with {boundary['marker']} instead of {CODE_BLOCK_MARKER}"
+        )
     if not boundary["closed"]:
         raise ParseError(
             "code fence opened but never closed (reply truncated?)"
@@ -1123,9 +1124,10 @@ def parse_code_fence(text: str, *, require_entry: bool = True) -> str:
         raise ParseError(
             f"{boundary['blocks']} code blocks; exactly one is required"
         )
-    if boundary["tag"] not in _CODE_TAGS:
+    if boundary["tag"] not in CODE_BLOCK_TAGS:
         raise ParseError(
-            f"code block tagged '{boundary['tag']}' is not cuda/cu"
+            f"code block tagged '{boundary['tag']}' is not "
+            + "/".join(CODE_BLOCK_TAGS)
         )
     code = _first_block_code(text)
     if not code.strip():
