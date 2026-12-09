@@ -682,6 +682,8 @@ class OpenAIChatModel:
             ),
             "error": str(error) if error is not None else None,
         }
+        if response and ("generate" in call_id or "repair" in call_id):
+            record["boundary"] = analyze_cuda_boundary(response)
         try:
             artifacts.append_jsonl(self.trace_dir / "llm_calls.jsonl", record)
         except Exception as exc:
@@ -744,6 +746,105 @@ def to_dict_recursive(obj):
     for k, v in obj.items():
         obj[k] = to_dict_recursive(v) if hasattr(v, "__dict__") else v
     return obj
+
+
+_FENCE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+_CODE_TAGS = ("cuda", "cu", "cpp")
+
+
+def analyze_cuda_boundary(text: str) -> dict:
+    """Check whether a reply follows the one-fenced-CUDA-block convention.
+
+    Think segments are removed first. The result is diagnostic only: the
+    extraction path still takes the first cuda/cu/cpp block and never rejects
+    a reply for extra prose outside the fence.
+    """
+    cleaned = re.sub(r".*?</think>", "", text or "", flags=re.DOTALL)
+    lines = cleaned.splitlines(keepends=True)
+    blocks: list[dict] = []
+    outside: list[str] = []
+    in_block = False
+    current: dict | None = None
+    offset = 0
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        match = _FENCE_RE.match(line)
+        if not in_block:
+            if match:
+                fence = match.group("fence")
+                info = match.group("info").strip()
+                tag = info.split()[0] if info else ""
+                current = {
+                    "char": fence[0],
+                    "length": len(fence),
+                    "tag": tag,
+                    "content_start": offset + len(raw_line),
+                    "content_end": len(cleaned),
+                    "closed": False,
+                }
+                in_block = True
+            else:
+                outside.append(raw_line)
+        elif (
+            match
+            and match.group("fence")[0] == current["char"]
+            and len(match.group("fence")) >= current["length"]
+            and not match.group("info").strip()
+        ):
+            current["content_end"] = offset
+            current["closed"] = True
+            blocks.append(current)
+            in_block = False
+            current = None
+        offset += len(raw_line)
+    if in_block and current is not None:
+        blocks.append(current)
+
+    found = bool(blocks)
+    first = blocks[0] if blocks else None
+    code = (
+        cleaned[first["content_start"]: first["content_end"]]
+        if first is not None
+        else ""
+    )
+    tag = first["tag"] if first is not None else None
+    closed = bool(first["closed"]) if first is not None else False
+    outside_chars = sum(
+        1 for line in outside for ch in line if not ch.isspace()
+    )
+    entry_found = "launch_gpu_implementation" in code
+
+    issues: list[str] = []
+    if not found:
+        issues.append("no fenced code block")
+    else:
+        if not closed:
+            issues.append(
+                "code fence opened but never closed (reply truncated?)"
+            )
+        if len(blocks) > 1:
+            issues.append(
+                f"{len(blocks)} code blocks; only the first is used"
+            )
+        if outside_chars:
+            issues.append(
+                f"{outside_chars} characters outside the code block"
+            )
+        if tag not in _CODE_TAGS:
+            issues.append(f"code block tagged '{tag}'")
+        if not entry_found:
+            issues.append("launch_gpu_implementation not found in the block")
+
+    return {
+        "found": found,
+        "tag": tag,
+        "closed": closed,
+        "blocks": len(blocks),
+        "code_chars": len(code),
+        "outside_chars": outside_chars,
+        "entry_found": entry_found,
+        "issues": issues,
+    }
 
 
 def extract_code_from_response(response_text, tags=("cuda", "cu", "cpp")) -> str | None:
@@ -1059,10 +1160,18 @@ def parse_block(text: str, field: str) -> str | None:
 
 def parse_code_fence(text: str) -> str:
     """Extract the first cuda/cu/cpp code block, or raise ``ParseError``."""
+    boundary = analyze_cuda_boundary(text)
+    if boundary["found"] and not boundary["closed"]:
+        raise ParseError(
+            "code fence opened but never closed (reply truncated?)"
+        )
     code = extract_code_from_response(text)
     if code is None:
+        details = "; ".join(boundary["issues"])
+        suffix = f" ({details})" if details else ""
         raise ParseError(
-            "The response did not contain a ```cuda/```cu/```cpp code block."
+            "The response did not contain a ```cuda/```cu/```cpp code "
+            f"block.{suffix}"
         )
     return code
 

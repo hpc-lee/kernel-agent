@@ -325,6 +325,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                     "usage_source",
                     "elapsed_s",
                     "error",
+                    "boundary",
                 },
             )
             self.assertEqual(record["step"], 1)
