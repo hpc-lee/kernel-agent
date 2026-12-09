@@ -5,38 +5,35 @@ from src.agents.llm import trim_to_safe_splice
 
 class SafeSpliceTests(unittest.TestCase):
     def test_truncated_inside_string_falls_back_before_the_line(self):
-        text = 'int a = 1;\nconst char* s = "abc\ndef'
+        text = 'int main(){\n  const char* s = "abc\ndef'
         safe, trimmed = trim_to_safe_splice(text)
         self.assertTrue(trimmed)
-        self.assertEqual(safe, "int a = 1;\n")
+        self.assertEqual(safe, "int main(){\n")
 
     def test_truncated_inside_line_comment_falls_back_before_the_line(self):
-        text = "int a = 1;\n// unfinished comment"
+        text = "int main(){\n  // unfinished comment"
         safe, trimmed = trim_to_safe_splice(text)
         self.assertTrue(trimmed)
-        self.assertEqual(safe, "int a = 1;\n")
+        self.assertEqual(safe, "int main(){\n")
 
     def test_truncated_inside_block_comment_falls_back_before_the_block(self):
-        text = "int a = 1;\n/* unfinished\ncomment"
+        text = "int main(){\n  /* unfinished\ncomment"
         safe, trimmed = trim_to_safe_splice(text)
         self.assertTrue(trimmed)
-        self.assertEqual(safe, "int a = 1;\n")
+        self.assertEqual(safe, "int main(){\n")
 
-    def test_unclosed_brace_falls_back_to_the_last_balanced_line(self):
+    def test_unclosed_brace_does_not_trim(self):
         text = "int a = 1;\nvoid f() {\n    int b = 2;\n"
         safe, trimmed = trim_to_safe_splice(text)
-        self.assertTrue(trimmed)
-        self.assertEqual(safe, "int a = 1;\n")
+        self.assertFalse(trimmed)
+        self.assertEqual(safe, text)
 
     def test_asm_string_truncation_does_not_leave_a_half_quote(self):
-        text = (
-            "#include <cuda_runtime.h>\n"
-            "__global__ void k() {\n"
-            '    asm volatile("mov.u32 %0, %%laneid;\n'
-        )
+        text = 'int main(){\n  asm volatile("mov.u32 %0, %1;'
         safe, trimmed = trim_to_safe_splice(text)
         self.assertTrue(trimmed)
-        self.assertEqual(safe, "#include <cuda_runtime.h>\n")
+        self.assertEqual(safe, "int main(){\n")
+        self.assertTrue(safe.endswith("int main(){\n"))
         self.assertNotIn('"', safe)
         self.assertNotIn("asm volatile", safe)
 

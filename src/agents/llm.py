@@ -188,18 +188,22 @@ _CONTINUE_INSTRUCTION = (
 )
 
 
-def _scan_splice(text: str) -> tuple[int, list[str]]:
-    """Last safe line end and any unclosed construct, in one scan.
+def _scan_splice(text: str) -> tuple[int, int | None, list[str]]:
+    """Last safe line end, an unclosed-literal line start, and any issues.
 
     Safe means: lexically normal, every bracket closed, and not a
     backslash-continued line. Comments and literals never provide a safe point
-    until they close.
+    until they close. ``fallback`` is the start offset of the line containing
+    an unterminated comment/literal; brackets alone do not set it because
+    continuing inside a function body is normal.
     """
     state = "normal"
     paren = bracket = brace = 0
     stack: list[tuple[str, int]] = []
     issues: list[str] = []
     literal_start = 1
+    literal_line_start = 0
+    line_start = 0
     raw_terminator = ""
     last_safe = 0
     line = 1
@@ -219,25 +223,30 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
                 if paren == bracket == brace == 0 and not continued(i):
                     last_safe = i + 1
                 line += 1
+                line_start = i + 1
                 i += 1
                 continue
             if ch == "/" and i + 1 < n and text[i + 1] == "/":
                 state = "line_comment"
+                literal_line_start = line_start
                 i += 2
                 continue
             if ch == "/" and i + 1 < n and text[i + 1] == "*":
                 state = "block_comment"
                 literal_start = line
+                literal_line_start = line_start
                 i += 2
                 continue
             if ch == '"':
                 state = "string"
                 literal_start = line
+                literal_line_start = line_start
                 i += 1
                 continue
             if ch == "'":
                 state = "char"
                 literal_start = line
+                literal_line_start = line_start
                 i += 1
                 continue
             if ch == "R" and i + 1 < n and text[i + 1] == '"':
@@ -248,6 +257,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
                     raw_terminator = ")" + text[i + 2 : j] + '"'
                     state = "raw_string"
                     literal_start = line
+                    literal_line_start = line_start
                     i = j + 1
                     continue
             if ch == "(":
@@ -286,6 +296,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
                     last_safe = i + 1
                 state = "normal"
                 line += 1
+                line_start = i + 1
             i += 1
             continue
 
@@ -296,6 +307,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
                 continue
             if ch == "\n":
                 line += 1
+                line_start = i + 1
             i += 1
             continue
 
@@ -304,6 +316,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
             if ch == "\\" and i + 1 < n:
                 if text[i + 1] == "\n":
                     line += 1
+                    line_start = i + 2
                 i += 2
                 continue
             if ch == quote:
@@ -312,6 +325,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
                 continue
             if ch == "\n":
                 line += 1
+                line_start = i + 1
             i += 1
             continue
 
@@ -322,6 +336,7 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
             continue
         if ch == "\n":
             line += 1
+            line_start = i + 1
         i += 1
 
     if state == "string":
@@ -334,7 +349,12 @@ def _scan_splice(text: str) -> tuple[int, list[str]]:
         issues.append(f"unclosed raw string starting on line {literal_start}")
     for symbol, opened_line in stack:
         issues.append(f"unclosed '{symbol}' opened on line {opened_line}")
-    return last_safe, issues
+    fallback = (
+        literal_line_start
+        if state in ("line_comment", "block_comment", "string", "char", "raw_string")
+        else None
+    )
+    return last_safe, fallback, issues
 
 
 def trim_to_safe_splice(text: str) -> tuple[str, bool]:
@@ -344,7 +364,15 @@ def trim_to_safe_splice(text: str) -> tuple[str, bool]:
     end, it is returned unchanged with ``trimmed=False`` so the caller can log
     it instead of silently dropping content.
     """
-    last_safe, _ = _scan_splice(text)
+    last_safe, literal_start, issues = _scan_splice(text)
+    if literal_start is not None:
+        # Drop the line whose literal/comment was cut mid-token, even inside
+        # a function body where the bracket depth never returns to zero.
+        return text[:literal_start], True
+    if issues:
+        # Within a function body, continuing with open braces is normal; only
+        # a broken literal/comment justifies backing up.
+        return text, False
     if 0 < last_safe < len(text):
         return text[:last_safe], True
     return text, False
@@ -524,7 +552,7 @@ class OpenAIChatModel:
                     raise _no_response_error(
                         f"LLM call {base_call_id} returned an empty answer"
                     )
-                _, issues = _scan_splice(answer)
+                _, _, issues = _scan_splice(answer)
                 if issues:
                     self._warn(
                         f"LLM call {base_call_id} (step {step}) final answer "
@@ -556,7 +584,7 @@ class OpenAIChatModel:
                     carried = safe
                 else:
                     carried = joined
-                    _, issues = _scan_splice(joined)
+                    _, _, issues = _scan_splice(joined)
                     if issues:
                         self._warn(
                             f"LLM call {call_id}: no safe splice point in "
