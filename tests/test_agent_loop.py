@@ -1,7 +1,5 @@
-import asyncio
 import json
 import tempfile
-import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
-    _StepLLMClock,
 )
 from src.agents.errors import FeedbackError, NetworkError
 from src.agents.knowledge import KnowledgeBase, Route
@@ -22,7 +19,6 @@ from src.agents.selection import (
     TechniqueChoice,
     Validation,
 )
-from src.config import config
 
 
 class DummyLogger:
@@ -159,73 +155,15 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(self.agent.initial_e2e, 1.5)
 
-    def test_step_llm_clock_starts_at_the_first_call(self):
-        with patch(
-            "src.agents.agent.time.monotonic",
-            side_effect=[100.0, 999.0],
-        ) as now:
-            clock = _StepLLMClock(30.0)
-            self.assertEqual(clock(), 130.0)
-            self.assertEqual(clock(), 130.0)
-        self.assertEqual(now.call_count, 1)
-
-    def test_step_llm_clock_without_a_budget_never_expires(self):
-        clock = _StepLLMClock(0)
-        self.assertIsNone(clock())
-        self.assertIsNone(clock())
-
-    async def test_initialize_gives_the_repair_loop_a_double_budget(self):
-        with patch.object(config, "STEP_LLM_BUDGET_S", 30.0), patch(
-            "src.agents.selection.repair_until_valid",
-            new=AsyncMock(return_value=validation("candidate", 1.0)),
-        ) as repair:
-            before = time.monotonic()
-            await self.agent.initialize()
-            after = time.monotonic()
-        deadline = repair.await_args.kwargs["deadline"]
-        self.assertGreaterEqual(deadline, before + 60.0)
-        self.assertLessEqual(deadline, after + 60.0)
-
-    async def test_initialize_timeout_reports_the_budget_reason(self):
+    async def test_initialize_timeout_reports_the_request_timeout_reason(self):
         timeout = NoResponseError("seed repair did not finish")
-        timeout.kb_stop = "step-budget"
+        timeout.kb_stop = "request-timeout"
         with patch(
             "src.agents.selection.repair_until_valid",
             new=AsyncMock(side_effect=timeout),
         ):
-            with self.assertRaisesRegex(RuntimeError, "LLM time budget"):
+            with self.assertRaisesRegex(RuntimeError, "LLM request timed out"):
                 await self.agent.initialize()
-
-    async def test_step_budget_starts_after_gpu_work(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        observed = {}
-
-        async def measure(*args, **kwargs):
-            await asyncio.sleep(0.05)  # stand-in for GPU/NCU work
-            return measurement()
-
-        async def diagnose(*args, **kwargs):
-            observed["deadline"] = kwargs["deadline"]
-            return diagnosis()
-
-        started = time.monotonic()
-        with patch.object(config, "STEP_LLM_BUDGET_S", 60.0), patch(
-            "src.agents.selection.measure_and_route", new=measure
-        ), patch("src.agents.selection.diagnose", new=diagnose), patch(
-            "src.agents.selection.choose_technique",
-            new=AsyncMock(return_value=choice()),
-        ), patch(
-            "src.agents.selection.generate",
-            new=AsyncMock(return_value="candidate"),
-        ), patch(
-            "src.agents.selection.repair_until_valid",
-            new=AsyncMock(return_value=validation("candidate", 0.5)),
-        ):
-            await self.agent.run()
-
-        # An eager clock would start at `started` and expire 50 ms sooner.
-        self.assertGreaterEqual(observed["deadline"], started + 60.0 + 0.04)
 
     def test_harness_is_frozen_without_recording_hashes(self):
         frozen_driver = self.folder / "harness" / "driver.cpp"
@@ -662,16 +600,16 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["stage"], "generate_llm")
         self.assertEqual(self.agent.version_count, 2)
 
-    async def test_step_budget_fault_ends_the_step_but_continues(self):
+    async def test_request_timeout_fault_ends_the_step_but_continues(self):
         await self._initialize()
         self.agent.num_iterations = 2
-        budget = NoResponseError("step budget")
-        budget.kb_stop = "step-budget"
+        timeout = NoResponseError("request timeout")
+        timeout.kb_stop = "request-timeout"
         patches = self._loop_patches(
             AsyncMock(return_value=choice()),
             [validation("candidate", 0.5)],
         )
-        generate = AsyncMock(side_effect=[budget, "candidate"])
+        generate = AsyncMock(side_effect=[timeout, "candidate"])
         with patches[0], patches[1], patches[2], patch(
             "src.agents.selection.generate", new=generate
         ), patches[4]:
@@ -684,19 +622,19 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .splitlines()
             if json.loads(line)["step"] == 1
         ][-1]
-        self.assertIn("LLM time budget", first_step["message"])
+        self.assertIn("LLM request timed out", first_step["message"])
         self.assertEqual(self.agent.version_count, 2)
 
-    async def test_direction_budget_fault_does_not_trip_the_limit(self):
+    async def test_direction_request_timeout_does_not_trip_the_limit(self):
         await self._initialize()
         self.agent.num_iterations = 2
-        budget = NoResponseError("step budget")
-        budget.kb_stop = "step-budget"
+        timeout = NoResponseError("request timeout")
+        timeout.kb_stop = "request-timeout"
         patches = self._loop_patches(
             AsyncMock(return_value=choice()),
             [validation("candidate", 0.5)],
         )
-        diagnose = AsyncMock(side_effect=[budget, diagnosis()])
+        diagnose = AsyncMock(side_effect=[timeout, diagnosis()])
         with patches[0], patch(
             "src.agents.selection.diagnose", new=diagnose
         ), patches[2], patches[3], patches[4]:

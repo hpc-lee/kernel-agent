@@ -60,11 +60,6 @@ class SystemConfig:
     LLM_MAX_LENGTH_ATTEMPTS = int(
         os.getenv("LLM_MAX_LENGTH_ATTEMPTS", "10")
     )
-    # Wall-clock budget for all LLM calls in one optimization step, measured
-    # from the step's first LLM call (GPU/compile time before it does not
-    # count). When it expires the step ends as an LLM fault (not a technique
-    # failure) and the loop continues. Zero or negative disables the budget.
-    STEP_LLM_BUDGET_S = float(os.getenv("STEP_LLM_BUDGET_S", "1800"))
     # A candidate is committed only when it is at least this much faster on
     # the driver's single-shape end-to-end time.
     COMMIT_SPEEDUP_THRESHOLD = float(

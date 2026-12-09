@@ -345,7 +345,7 @@ _REPAIR_STOP_TEXT = {
     "repeated-error": "it kept failing with the same error",
     "llm-error": "the repair request itself failed",
     "empty-response": "the repair reply was empty",
-    "step-budget": "the step's LLM time budget was exhausted",
+    "request-timeout": "the LLM request timed out",
     "parse-error": "the repair reply contained no code block",
     "network-error": "the lint/compile service failed before judging the candidate",
 }
@@ -373,7 +373,7 @@ def stopped_on_llm_fault(exc: BaseException) -> bool:
         "llm-error",
         "parse-error",
         "empty-response",
-        "step-budget",
+        "request-timeout",
         "network-error",
     )
 
@@ -385,10 +385,10 @@ def direction_error_type(exc: BaseException) -> str:
     classifier would label an LLM timeout as a compilation error.
     """
     stop = getattr(exc, "kb_stop", "")
-    if stop == "step-budget":
+    if stop == "request-timeout":
         return (
             "LLM DIRECTION REQUEST TIMED OUT "
-            "(the step's LLM budget was exhausted)"
+            "(the request exceeded its time limit)"
         )
     if stop == "empty-response":
         return "LLM DIRECTION REQUEST RETURNED NO ANSWER"
@@ -405,21 +405,18 @@ def repair_stop_text(exc: BaseException, phase: str = "repair") -> str:
     """
     if phase == "direction":
         stop = getattr(exc, "kb_stop", "")
-        if stop == "step-budget":
-            return (
-                "no direction chosen: the step's LLM time budget was "
-                "exhausted"
-            )
+        if stop == "request-timeout":
+            return "no direction chosen: the LLM request timed out"
         if stop == "empty-response":
             return "no direction chosen: the LLM answer was empty"
         if stop in ("llm-error", "parse-error"):
             return "no direction chosen: the LLM direction request failed"
         return "no direction chosen: the direction request failed"
     if phase == "generate":
-        if getattr(exc, "kb_stop", "") == "step-budget":
+        if getattr(exc, "kb_stop", "") == "request-timeout":
             return (
-                "the step's LLM time budget was exhausted before any "
-                "candidate was validated"
+                "the LLM request timed out before any candidate was "
+                "validated"
             )
         return "generation failed before any candidate was validated"
     attempts = getattr(exc, "kb_attempts", None)
@@ -776,7 +773,6 @@ async def diagnose(
     model: str = "",
     history: str = "",
     verification_warning: str = "",
-    deadline: float | None = None,
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
@@ -841,8 +837,7 @@ async def diagnose(
     )
     try:
         text = await chat.complete(
-            prompt.text, step=step, purpose="diagnose", deadline=deadline
-        )
+            prompt.text, step=step, purpose="diagnose"        )
         _require_answer(text, "diagnosis")
     except Exception as exc:
         logger.warning(f"LLM bottleneck selection failed: {exc}")
@@ -978,7 +973,6 @@ async def choose_technique(
     history=None,
     tried_on_version=(),
     verification_warning: str = "",
-    deadline: float | None = None,
     family: str = "",
     failure_notes: str = "",
 ) -> Optional[TechniqueChoice]:
@@ -1020,8 +1014,7 @@ async def choose_technique(
     fallback = ""
     try:
         text = await chat.complete(
-            prompt.text, step=step, purpose="technique", deadline=deadline
-        )
+            prompt.text, step=step, purpose="technique"        )
         _require_answer(text, "technique")
     except Exception as exc:
         logger.warning(f"LLM technique selection failed: {exc}")
@@ -1148,7 +1141,6 @@ async def generate(
     logger,
     commit_rule: str = "",
     verification_warning: str = "",
-    deadline: float | None = None,
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1170,8 +1162,7 @@ async def generate(
         commit_rule=commit_rule,
     )
     text = await chat.complete(
-        prompt.text, step=step, purpose="generate", deadline=deadline
-    )
+        prompt.text, step=step, purpose="generate"    )
     _require_answer(text, "generation")
     try:
         return parse_code_fence(text)
@@ -1193,7 +1184,6 @@ async def generate(
         reformat.text,
         step=step,
         purpose="reformat",
-        deadline=deadline,
         format_issue=format_issue,
     )
     _require_answer(text, "reformat")
@@ -1221,7 +1211,6 @@ async def repair_until_valid(
     route: str = "",
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
-    deadline: float | None = None,
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure.
 
@@ -1421,7 +1410,6 @@ async def repair_until_valid(
                     step=step,
                     purpose="repair",
                     attempt=attempt,
-                    deadline=deadline,
                 )
             except Exception as repair_exc:
                 artifacts.log_error(
@@ -1466,7 +1454,6 @@ async def repair_until_valid(
                     step=step,
                     purpose="reformat",
                     attempt=attempt,
-                    deadline=deadline,
                     format_issue=str(parse_exc),
                 )
                 try:

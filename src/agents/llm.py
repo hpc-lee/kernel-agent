@@ -38,9 +38,10 @@ __all__ = [
     "to_dict_recursive",
 ]
 
-# Per-call LLM timeout. Max-effort thinking with long strategy prompts can
-# take several minutes; a hung request still fails in time for the retry logic.
-TIMEOUT = 900
+# Per-request LLM timeout, from sending the initial request to the end of the
+# streamed output, including the retry loop. A continuation after max_tokens
+# is a new request with a fresh limit; there is no per-step budget.
+TIMEOUT = 1800
 
 oai_client = None
 if config.API_KEY and config.LLM_BASE_URL:
@@ -64,7 +65,6 @@ class ChatModel(Protocol):
         step: int,
         purpose: str = "",
         attempt: int | None = None,
-        deadline: float | None = None,
         format_issue: str = "",
     ) -> str: ...
 
@@ -389,7 +389,6 @@ class OpenAIChatModel:
         step: int,
         purpose: str = "",
         attempt: int | None = None,
-        deadline: float | None = None,
         format_issue: str = "",
     ) -> str:
         base_call_id = f"step{step}_{self._purpose_slug(purpose)}"
@@ -415,18 +414,6 @@ class OpenAIChatModel:
                     request_prompt,
                 )
 
-            remaining = (
-                None
-                if deadline is None
-                else deadline - time.monotonic()
-            )
-            if remaining is not None and remaining <= 0:
-                self._warn(
-                    f"LLM call {base_call_id} skipped: the step's LLM time "
-                    "budget is already exhausted"
-                )
-                raise _budget_error(base_call_id)
-
             start = time.monotonic()
             try:
                 request = llm_request_retry(
@@ -436,12 +423,9 @@ class OpenAIChatModel:
                     max_retries=self.max_retries,
                     max_tokens=config.LLM_MAX_TOKENS,
                 )
-                if remaining is None:
-                    response = await request
-                else:
-                    # The retry loop and its backoff also live inside this
-                    # deadline: a hung gateway cannot outlast the step.
-                    response = await asyncio.wait_for(request, timeout=remaining)
+                # This round's limit covers the request and its retries. A
+                # continuation after max_tokens starts a new round and limit.
+                response = await asyncio.wait_for(request, timeout=TIMEOUT)
             except asyncio.TimeoutError as exc:
                 elapsed_s = time.monotonic() - start
                 self._record_call(
@@ -454,9 +438,10 @@ class OpenAIChatModel:
                     format_issue=format_issue,
                 )
                 self._warn(
-                    f"LLM call {base_call_id} hit the step's LLM time budget"
+                    f"LLM call {base_call_id} exceeded the {TIMEOUT} s "
+                    "request time limit"
                 )
-                raise _budget_error(base_call_id) from exc
+                raise _request_timeout_error(base_call_id) from exc
             except Exception as exc:
                 elapsed_s = time.monotonic() - start
                 self._record_call(
@@ -644,12 +629,12 @@ def _no_response_error(message: str) -> NoResponseError:
     return exc
 
 
-def _budget_error(call_id: str) -> NoResponseError:
-    """The step's LLM wall-clock budget expired."""
+def _request_timeout_error(call_id: str) -> NoResponseError:
+    """One LLM request exceeded its wall-clock limit."""
     exc = NoResponseError(
-        f"LLM call {call_id} exceeded the step's LLM time budget"
+        f"LLM call {call_id} exceeded the {TIMEOUT} s request time limit"
     )
-    exc.kb_stop = "step-budget"
+    exc.kb_stop = "request-timeout"
     return exc
 
 

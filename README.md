@@ -67,7 +67,11 @@ All settings are environment variables (loaded from `.env` by
 | `NUM_ITERATIONS` | maximum optimization steps (the only stop condition) |
 | `RESUME` | `true` (default): continue from `state.json` when present; `false`: start over |
 | `COMMIT_SPEEDUP_THRESHOLD` | commit gate, default `1.05` |
-| `STEP_LLM_BUDGET_S` | wall-clock LLM budget per step (0 disables) |
+
+Each LLM request has an 1800 s wall-clock limit, measured from sending the
+request to the end of its streamed output and covering its internal retries.
+A continuation after hitting the max-token limit is a new request with its own
+limit; there is no per-step budget.
 
 ## Run
 

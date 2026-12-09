@@ -116,7 +116,6 @@ class FakeChat:
         self.calls = []
         self.steps = []
         self.prompts = []
-        self.deadlines = []
         self.format_issues = []
 
     async def complete(
@@ -126,13 +125,11 @@ class FakeChat:
         step=None,
         purpose="",
         attempt=None,
-        deadline=None,
         format_issue="",
     ):
         self.calls.append(purpose)
         self.steps.append((step, purpose, attempt))
         self.prompts.append(prompt)
-        self.deadlines.append(deadline)
         self.format_issues.append(format_issue)
         return self.responses.pop(0)
 
@@ -2020,10 +2017,12 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("repair", text)
         self.assertNotIn("COMPILATION", direction_error_type(empty))
 
-        budget = NoResponseError("budget")
-        budget.kb_stop = "step-budget"
-        self.assertIn("budget", repair_stop_text(budget, phase="direction"))
-        self.assertIn("TIMED OUT", direction_error_type(budget))
+        timeout = NoResponseError("timeout")
+        timeout.kb_stop = "request-timeout"
+        self.assertIn(
+            "timed out", repair_stop_text(timeout, phase="direction")
+        )
+        self.assertIn("TIMED OUT", direction_error_type(timeout))
 
         # A non-LLM direction error (for example a failed NCU profile) must
         # not inherit the candidate compiler wording either.

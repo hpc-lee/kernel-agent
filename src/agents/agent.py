@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import time
 from pathlib import Path
 
 from ..config import config
@@ -40,25 +39,6 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-class _StepLLMClock:
-    """Start the step's LLM budget at the first LLM call, not at step start.
-
-    GPU/NCU/compile time between LLM calls still elapses while the deadline
-    runs, but time before the first call (measuring the seed) does not.
-    """
-
-    def __init__(self, budget_s: float):
-        self._budget_s = budget_s
-        self._deadline: float | None = None
-
-    def __call__(self) -> float | None:
-        if self._budget_s <= 0:
-            return None
-        if self._deadline is None:
-            self._deadline = time.monotonic() + self._budget_s
-        return self._deadline
 
 
 class KernelAgent:
@@ -352,12 +332,6 @@ class KernelAgent:
             self._save_state(self.step_count + 1)
             return
         original = self.init_code
-        # The seed may need several repair rounds; allow twice the per-step
-        # LLM budget so initialization stays bounded.
-        init_budget = config.STEP_LLM_BUDGET_S
-        init_deadline = (
-            time.monotonic() + 2 * init_budget if init_budget > 0 else None
-        )
         try:
             validation = await selection.repair_until_valid(
                 evaluator=self.evaluator,
@@ -373,7 +347,6 @@ class KernelAgent:
                 bottleneck=None,
                 technique=None,
                 logger=self.agent_logger,
-                deadline=init_deadline,
             )
         except Exception as exc:
             report = extract_error_report(exc)
@@ -549,11 +522,6 @@ class KernelAgent:
                 f"=== Step {self.step_count}/{self.num_iterations} "
                 f"(current e2e: {current_e2e} ms) ==="
             )
-            # Cap the LLM wall clock for this step; a hung gateway must not
-            # stall the whole operator. The clock starts at the step's first
-            # LLM call, so measuring/profiling the seed does not use budget.
-            llm_clock = _StepLLMClock(config.STEP_LLM_BUDGET_S)
-
             async def measure(force_kernel: bool = False):
                 # Key on the current code at call time, not on a snapshot from
                 # the start of the step: after a commit this closure must
@@ -601,7 +569,6 @@ class KernelAgent:
                     model=self.model,
                     history=self._diagnosis_history(),
                     verification_warning=self._verification_warning(),
-                    deadline=llm_clock(),
                 )
                 if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
                     self.agent_logger.info(
@@ -621,7 +588,6 @@ class KernelAgent:
                         model=self.model,
                         history=self._diagnosis_history(),
                         verification_warning=self._verification_warning(),
-                        deadline=llm_clock(),
                     )
                 choice = await selection.choose_technique(
                     kb=self.knowledge,
@@ -640,7 +606,6 @@ class KernelAgent:
                     history=self._technique_history(),
                     tried_on_version=frozenset(self.tried_on_version),
                     verification_warning=self._verification_warning(),
-                    deadline=llm_clock(),
                     family=self.operator_family,
                     failure_notes=self._failure_notes(),
                 )
@@ -860,7 +825,6 @@ class KernelAgent:
                     logger=self.agent_logger,
                     commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
-                    deadline=llm_clock(),
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -879,7 +843,6 @@ class KernelAgent:
                     logger=self.agent_logger,
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
-                    deadline=llm_clock(),
                 )
             except Exception as exc:
                 report = extract_error_report(exc)

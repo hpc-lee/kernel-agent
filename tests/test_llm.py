@@ -1,6 +1,6 @@
+import asyncio
 import json
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,7 +83,6 @@ class FakeChat:
         step: int,
         purpose: str = "",
         attempt: int | None = None,
-        deadline: float | None = None,
     ) -> str:
         return "ok"
 
@@ -521,21 +520,36 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[1]["finish"], "completed")
             self.assertIsNone(calls[1]["truncation"])
 
-    async def test_expired_step_deadline_skips_the_request(self):
+    async def test_request_timeout_covers_the_retry_loop(self):
+        async def slow(*args, **kwargs):
+            await asyncio.sleep(0.05)
+
         chat = OpenAIChatModel(model="m")
-        mock = AsyncMock()
-        with patch("src.agents.llm.llm_request_retry", new=mock):
+        with patch("src.agents.llm.llm_request_retry", new=slow), patch(
+            "src.agents.llm.TIMEOUT", 0.01
+        ):
             with self.assertRaises(NoResponseError) as ctx:
-                await chat.complete(
-                    "prompt",
-                    step=1,
-                    purpose="generate",
-                    deadline=time.monotonic() - 1,
-                )
+                await chat.complete("prompt", step=1, purpose="generate")
         self.assertEqual(
-            getattr(ctx.exception, "kb_stop", ""), "step-budget"
+            getattr(ctx.exception, "kb_stop", ""), "request-timeout"
         )
-        mock.assert_not_awaited()
+
+    async def test_each_continuation_gets_a_fresh_time_limit(self):
+        responses = [
+            self._response("partial answer ", "thought", "length"),
+            self._response("final answer", "", "stop"),
+        ]
+
+        async def request(*args, **kwargs):
+            await asyncio.sleep(0.03)
+            return responses.pop(0)
+
+        chat = OpenAIChatModel(model="m")
+        with patch("src.agents.llm.llm_request_retry", new=request), patch(
+            "src.agents.llm.TIMEOUT", 0.05
+        ):
+            text = await chat.complete("prompt", step=1, purpose="generate")
+        self.assertEqual(text, "final answer")
 
     async def test_empty_answer_with_a_normal_finish_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
