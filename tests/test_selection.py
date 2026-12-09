@@ -328,7 +328,7 @@ class DetailFilterCandidateTests(unittest.TestCase):
         candidates = detail_filter_candidates(
             key,
             ["argmax_kernel", "argmax_kernel_scalar"],
-            [key],
+            {key: 1.0},
         )
         self.assertEqual(candidates[0], ["argmax_kernel_scalar"])
         self.assertNotEqual(candidates[0], ["argmax_kernel"])
@@ -338,7 +338,7 @@ class DetailFilterCandidateTests(unittest.TestCase):
         candidates = detail_filter_candidates(
             key,
             ["dsconv2d_086_depthwise_kernel_vec4"],
-            [key],
+            {key: 1.0},
         )
         self.assertEqual(
             candidates[0], ["dsconv2d_086_depthwise_kernel_vec4"]
@@ -349,11 +349,12 @@ class DetailFilterCandidateTests(unittest.TestCase):
         candidates = detail_filter_candidates(
             key,
             ["Kernel", "matmul_transposed_a_kernel"],
-            [key, "void matmul_transposed_a_kernel"],
+            {key: 0.7, "void matmul_transposed_a_kernel": 0.3},
         )
         self.assertEqual(candidates[0], ["Kernel"])
         # The source mapping is Kernel too, so it collapses into the first
-        # candidate; the next fallback is every duration key as one regex.
+        # candidate; the next fallback is the shared duration keys as one
+        # regex.
         self.assertEqual(
             detail_kernel_names(key, ["Kernel"]), ["Kernel"]
         )
@@ -364,6 +365,36 @@ class DetailFilterCandidateTests(unittest.TestCase):
             KernelProfiler._kernel_filter(candidates[-1]).startswith(
                 "-k 'regex:"
             )
+        )
+
+    def test_all_key_regex_keeps_only_kernels_above_one_percent(self):
+        key = "void top_kernel"
+        candidates = detail_filter_candidates(
+            key,
+            [],
+            {
+                key: 0.98,
+                "void mid_kernel": 0.015,
+                "void tiny_kernel": 0.005,
+            },
+        )
+        self.assertEqual(
+            candidates[-1], ["top_kernel", "mid_kernel"]
+        )
+
+    def test_all_key_regex_falls_back_to_the_top_three(self):
+        candidates = detail_filter_candidates(
+            "void top_kernel",
+            [],
+            {
+                "void top_kernel": 0.998,
+                "void tiny_a": 0.001,
+                "void tiny_b": 0.001,
+                "void tiny_c": 0.0,
+            },
+        )
+        self.assertEqual(
+            candidates[-1], ["top_kernel", "tiny_a", "tiny_b"]
         )
 
 
@@ -569,6 +600,41 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tried -k candidates", warning)
         self.assertIn("Available Kernels", warning)
         self.assertIn("top-1 kernel", result.evidence)
+        self.assertIn(
+            "- NCU detail: unavailable "
+            "(kernel name filter matched nothing)",
+            result.evidence,
+        )
+
+    async def test_top2_is_tried_after_top1_detail_fails(self):
+        profiler = FakeProfiler(
+            {"k1": 0.5, "k2": 0.4},
+            fail_filters=[["k1"], ["k1", "k2"]],
+        )
+        profiler.last_kernel_names = ["k1", "k2"]
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void k1() {}\n"
+                    "__global__ void k2() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(
+            profiler.detail_calls,
+            [["k1"], ["k1", "k2"], ["k2"]],
+        )
+        self.assertEqual(result.ncu_kernels, ("k2",))
+        self.assertEqual(result.ncu_summary, "NCU")
 
     async def test_transient_detail_failure_still_raises(self):
         profiler = FakeProfiler(

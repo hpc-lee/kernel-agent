@@ -484,13 +484,15 @@ def is_deterministic_ncu_failure(message: str) -> bool:
 
 
 def detail_filter_candidates(
-    duration_key: str, source_names: list[str], all_keys: list[str]
+    duration_key: str, source_names: list[str], durations: dict
 ) -> list[list[str]]:
     """``-k`` candidate lists for one duration key, most reliable first.
 
     The duration key names the kernel the device actually executed; the
     source mapping covers symbols the source scan can name (e.g. CUTLASS);
-    cleaning every duration key is the last-resort ``regex:`` filter.
+    the last-resort ``regex:`` filter covers every key holding at least 1%
+    of the total duration, so one detail pass does not mix in tiny kernels.
+    When fewer than two keys reach 1%, the top three keys are used instead.
     Identical candidate lists are dropped so a failure is not retried.
     """
     candidates: list[list[str]] = []
@@ -500,13 +502,26 @@ def detail_filter_candidates(
     mapped = detail_kernel_names(duration_key, source_names)
     if mapped:
         candidates.append(list(mapped))
-    all_cleaned: list[str] = []
-    for key in all_keys:
-        value = _clean_kernel_token(key)
-        if value and value not in all_cleaned:
-            all_cleaned.append(value)
-    if all_cleaned:
-        candidates.append(all_cleaned)
+    ordered = sorted(durations, key=durations.get, reverse=True)
+    if ordered:
+        total = sum(max(0.0, value) for value in durations.values())
+        shared = (
+            [
+                key
+                for key in ordered
+                if max(0.0, durations[key]) / total >= 0.01
+            ]
+            if total > 0
+            else []
+        )
+        selected_keys = shared if len(shared) >= 2 else ordered[:3]
+        all_cleaned: list[str] = []
+        for key in selected_keys:
+            value = _clean_kernel_token(key)
+            if value and value not in all_cleaned:
+                all_cleaned.append(value)
+        if all_cleaned:
+            candidates.append(all_cleaned)
     unique: list[list[str]] = []
     for candidate in candidates:
         if candidate not in unique:
@@ -558,6 +573,7 @@ async def measure_and_route(
         top1 = None
         ncu_summary = ""
         ncu_kernels: list[str] = []
+        profiles: list[tuple[str, str]] = []
         if share > LAUNCHER_ROUTE_SHARE and not force_kernel:
             route = Route.LAUNCHER
         else:
@@ -582,10 +598,9 @@ async def measure_and_route(
                 if coverage < TOP_K_COVERAGE_THRESHOLD and len(top_sorted) > 1
                 else [top1]
             )
-            profiles: list[tuple[str, str]] = []
             for rank, name in enumerate(selected, 1):
                 candidates = detail_filter_candidates(
-                    name, source_names, top_sorted
+                    name, source_names, durations
                 )
                 profile: tuple[str, str] | None = None
                 tried: list[list[str]] = []
@@ -638,14 +653,15 @@ async def measure_and_route(
                         logger.warning(
                             f"NCU detail unavailable for kernel {name!r} in "
                             f"{step_input}; tried -k candidates {tried!r}; "
-                            "continuing without NCU detail "
+                            "trying the next selected kernel if any "
                             f"({last_error})"
                         )
-                        break
-                    logger.warning(
-                        f"NCU detail failed for secondary kernel {name!r}: "
-                        f"{last_error}; continuing with the primary kernel"
-                    )
+                    else:
+                        logger.warning(
+                            f"NCU detail failed for secondary kernel "
+                            f"{name!r}: {last_error}; continuing with the "
+                            "primary kernel"
+                        )
                     continue
                 summary, matched_name = profile
                 ncu_kernels.append(matched_name)
@@ -688,6 +704,11 @@ async def measure_and_route(
                     f"  - {name}: {durations[name]:.6f} ms "
                     f"({pct:.1f}% of kernel time)\n"
                 )
+        if route == Route.KERNEL and not profiles:
+            evidence += (
+                "- NCU detail: unavailable "
+                "(kernel name filter matched nothing)\n"
+            )
     finally:
         Path(binary_path).unlink(missing_ok=True)
 
