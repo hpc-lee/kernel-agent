@@ -1292,8 +1292,39 @@ async def repair_until_valid(
                     report=str(parse_exc),
                     code=code,
                 )
-                error = FeedbackError(str(parse_exc))
-                tag_repair_stop(error, attempt, "parse-error")
-                raise error from parse_exc
+                reformat = build_reformat_prompt(
+                    code=code,
+                    previous_response=text,
+                    technique_name=technique,
+                    target_kernel=target_kernel,
+                    driver_code=driver_code,
+                )
+                text = await chat.complete(
+                    reformat.text,
+                    step=step,
+                    purpose="reformat",
+                    attempt=attempt,
+                    deadline=deadline,
+                )
+                try:
+                    code = parse_code_fence(text, require_entry=False)
+                except ParseError as retry_exc:
+                    artifacts.log_error(
+                        folder,
+                        step=step,
+                        attempt=attempt,
+                        stage="repair_parse_retry",
+                        error_kind="llm",
+                        error_type=(
+                            "LLM repair response missing code block after "
+                            "one format retry"
+                        ),
+                        raw_error=text,
+                        report=str(retry_exc),
+                        code=code,
+                    )
+                    error = FeedbackError(str(retry_exc))
+                    tag_repair_stop(error, attempt, "parse-error")
+                    raise error from retry_exc
     raise RuntimeError("unreachable")
 

@@ -23,7 +23,7 @@ class CudaBoundaryTests(unittest.TestCase):
         self.assertTrue(analysis["entry_found"])
         self.assertEqual(analysis["issues"], [])
 
-    def test_prose_outside_the_block_is_reported_not_rejected(self):
+    def test_prose_outside_the_block_is_rejected(self):
         text = f"Here is the kernel:\n```cuda\n{CODE}```\nIt should pass."
         analysis = analyze_cuda_boundary(text)
         self.assertGreater(analysis["outside_chars"], 0)
@@ -31,16 +31,22 @@ class CudaBoundaryTests(unittest.TestCase):
             f"{analysis['outside_chars']} characters outside the code block",
             analysis["issues"],
         )
-        self.assertEqual(parse_code_fence(text), CODE)
+        with self.assertRaisesRegex(
+            ParseError, "characters outside the code block"
+        ):
+            parse_code_fence(text)
 
-    def test_two_blocks_report_only_the_first_is_used(self):
+    def test_two_blocks_are_rejected(self):
         text = f"```cuda\n{CODE}```\n```cuda\n{CODE}```"
         analysis = analyze_cuda_boundary(text)
         self.assertEqual(analysis["blocks"], 2)
         self.assertIn(
-            "2 code blocks; only the first is used", analysis["issues"]
+            "2 code blocks; exactly one is required", analysis["issues"]
         )
-        self.assertEqual(parse_code_fence(text), CODE)
+        with self.assertRaisesRegex(
+            ParseError, "exactly one is required"
+        ):
+            parse_code_fence(text)
 
     def test_unclosed_fence_is_reported_as_truncation(self):
         text = "```cuda\nvoid launch_gpu_implementation() {"
@@ -59,6 +65,10 @@ class CudaBoundaryTests(unittest.TestCase):
         self.assertIn("code block tagged 'python'", analysis["issues"])
         with self.assertRaisesRegex(ParseError, "tagged 'python'"):
             parse_code_fence("```python\nprint(1)\n```")
+
+    def test_cpp_tag_is_rejected(self):
+        with self.assertRaisesRegex(ParseError, "tagged 'cpp'"):
+            parse_code_fence(f"```cpp\n{CODE}```")
 
     def test_empty_block_is_rejected(self):
         with self.assertRaisesRegex(ParseError, "code block is empty"):

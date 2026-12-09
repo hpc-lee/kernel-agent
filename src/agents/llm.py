@@ -615,7 +615,9 @@ class OpenAIChatModel:
             "dropped_answer_chars": dropped_answer_chars,
             "carried_reasoning_chars": carried_reasoning_chars,
         }
-        if response and ("generate" in call_id or "repair" in call_id):
+        if response and any(
+            part in call_id for part in ("generate", "repair", "reformat")
+        ):
             record["boundary"] = analyze_cuda_boundary(response)
         try:
             artifacts.append_jsonl(self.trace_dir / "llm_calls.jsonl", record)
@@ -682,7 +684,7 @@ def to_dict_recursive(obj):
 
 
 _FENCE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-_CODE_TAGS = ("cuda", "cu", "cpp")
+_CODE_TAGS = ("cuda", "cu")
 
 
 def _scan_cuda_fences(text: str) -> tuple[str, list[dict], int]:
@@ -744,9 +746,8 @@ def _first_block_code(text: str) -> str:
 def analyze_cuda_boundary(text: str) -> dict:
     """Check whether a reply follows the one-fenced-CUDA-block convention.
 
-    Think segments are removed first. The result is diagnostic only: the
-    extraction path still takes the first cuda/cu/cpp block and never rejects
-    a reply for extra prose outside the fence.
+    Think segments are removed first. This function only reports; the
+    acceptance rules live in ``parse_code_fence``.
     """
     cleaned, blocks, outside_chars = _scan_cuda_fences(text)
     found = bool(blocks)
@@ -768,9 +769,9 @@ def analyze_cuda_boundary(text: str) -> dict:
             issues.append(
                 "code fence opened but never closed (reply truncated?)"
             )
-        if len(blocks) > 1:
+        if len(blocks) != 1:
             issues.append(
-                f"{len(blocks)} code blocks; only the first is used"
+                f"{len(blocks)} code blocks; exactly one is required"
             )
         if outside_chars:
             issues.append(
@@ -1107,10 +1108,9 @@ def parse_block(text: str, field: str) -> str | None:
 def parse_code_fence(text: str, *, require_entry: bool = True) -> str:
     """Validate and extract the first cuda/cu/cpp code block.
 
-    No fence, an unclosed fence, a wrong tag or an empty block is a
-    ``ParseError``. Multiple blocks and prose outside the fence are accepted
-    with a warning. ``require_entry`` rejects a block without the
-    ``launch_gpu_implementation`` entry point.
+    Exactly one closed ``cuda``/``cu`` block is required, with no
+    non-whitespace text outside it. ``require_entry`` rejects a block without
+    the ``launch_gpu_implementation`` entry point.
     """
     boundary = analyze_cuda_boundary(text)
     if not boundary["found"]:
@@ -1119,20 +1119,25 @@ def parse_code_fence(text: str, *, require_entry: bool = True) -> str:
         raise ParseError(
             "code fence opened but never closed (reply truncated?)"
         )
+    if boundary["blocks"] != 1:
+        raise ParseError(
+            f"{boundary['blocks']} code blocks; exactly one is required"
+        )
     if boundary["tag"] not in _CODE_TAGS:
         raise ParseError(
-            f"code block tagged '{boundary['tag']}' is not cuda/cu/cpp"
+            f"code block tagged '{boundary['tag']}' is not cuda/cu"
         )
     code = _first_block_code(text)
     if not code.strip():
         raise ParseError("code block is empty")
+    if boundary["outside_chars"]:
+        raise ParseError(
+            f"{boundary['outside_chars']} characters outside the code block"
+        )
     if require_entry and "launch_gpu_implementation" not in code:
         raise ParseError(
             "launch_gpu_implementation not found in the code block"
         )
-    for issue in boundary["issues"]:
-        if "code blocks" in issue or "outside the code block" in issue:
-            logger.warning(f"LLM code boundary: {issue}")
     return code
 
 

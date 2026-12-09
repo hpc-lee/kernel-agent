@@ -976,9 +976,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         """
         from tests.test_selection import FakeChat, FakeEvaluator
 
-        # the repair reply has no code block (also what a truncated reply yields)
+        # Neither the repair reply nor its one format retry has a code block.
         fails = await self._one_real_repair_step(
-            FakeEvaluator(fail_times=99), FakeChat(["sorry, no code"])
+            FakeEvaluator(fail_times=99),
+            FakeChat(["sorry, no code", "still no code"]),
         )
         self.assertEqual(fails, {})
 

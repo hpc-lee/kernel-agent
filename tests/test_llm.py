@@ -59,7 +59,7 @@ class ParseTests(unittest.TestCase):
 
     def test_parse_code_fence(self):
         text = (
-            "prefix\n```cuda\n"
+            "```cuda\n"
             "void launch_gpu_implementation() {}\n```\n"
         )
         self.assertEqual(

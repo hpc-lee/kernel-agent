@@ -5,7 +5,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from src.agents.errors import CompileError, LintError, NcuError
+from src.agents.errors import (
+    CompileError,
+    FeedbackError,
+    LintError,
+    NcuError,
+)
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
@@ -1066,6 +1071,50 @@ class GenerateTests(unittest.IsolatedAsyncioTestCase):
             [(1, "generate", None), (1, "reformat", None)],
         )
 
+    async def test_outside_text_triggers_one_format_retry(self):
+        generated = "void launch_gpu_implementation() {}\n"
+        dirty = f"Here it is:\n```cuda\n{generated}```\nDone."
+        chat = FakeChat([dirty, f"```cuda\n{generated}```"])
+        code = await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=diagnosis(),
+            measurement=measurement(),
+            choice=TechniqueChoice(
+                "algorithmic_changes", "single", "", "do it"
+            ),
+            code="old",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=DummyLogger(),
+        )
+        self.assertEqual(code, generated)
+        self.assertEqual(chat.calls, ["generate", "reformat"])
+
+    async def test_outside_text_after_retry_is_rejected(self):
+        generated = "void launch_gpu_implementation() {}\n"
+        dirty = f"Here it is:\n```cuda\n{generated}```\nDone."
+        chat = FakeChat([dirty, dirty])
+        with self.assertRaises(FeedbackError):
+            await generate(
+                kb=self.kb,
+                chat=chat,
+                diagnosis=diagnosis(),
+                measurement=measurement(),
+                choice=TechniqueChoice(
+                    "algorithmic_changes", "single", "", "do it"
+                ),
+                code="old",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(chat.calls, ["generate", "reformat"])
+
 
 class FakeEvaluator:
     def __init__(self, fail_times=0, e2e=0.8, same_error=False):
@@ -1289,10 +1338,39 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_repair_reply_without_a_code_block_is_tagged(self):
         exc = await self._fail_until_stop(
-            FakeEvaluator(fail_times=1), chat=FakeChat(["no code block here"])
+            FakeEvaluator(fail_times=1),
+            chat=FakeChat(["no code block here", "still no code"]),
         )
         self.assertEqual(exc.kb_stop, "parse-error")
         self.assertIn("no code block", repair_stop_text(exc))
+
+    async def test_repair_outside_text_triggers_a_repair_retry(self):
+        clean = "```cuda\nfixed;\n```"
+        dirty = f"Here it is:\n{clean}\nDone."
+        chat = FakeChat([dirty, clean])
+        evaluator = FakeEvaluator(fail_times=1, e2e=0.8)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code="broken",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                bottleneck="b",
+                technique="t",
+                logger=DummyLogger(),
+                max_attempts=4,
+            )
+        self.assertEqual(validation.e2e_ms, 0.8)
+        self.assertEqual(validation.attempt, 2)
+        self.assertEqual(
+            chat.steps, [(1, "repair", 1), (1, "reformat", 1)]
+        )
 
     def test_generation_phase_text_does_not_claim_repairs(self):
         text = repair_stop_text(Exception("boom"), phase="generate")
