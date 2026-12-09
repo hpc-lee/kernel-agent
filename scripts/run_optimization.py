@@ -117,9 +117,7 @@ async def process_problem(
                     knowledge=knowledge,
                 )
 
-                # Attach run.log AFTER the (possible) directory wipe + recreate:
-                # an earlier add would open the file, rmtree would unlink it, and
-                # the operator would lose its log for the whole run.
+                # Attach run.log after the wipe/recreate so rmtree cannot unlink it.
                 job_logger_id = job_logger.add(
                     folder / "run.log",
                     level=config.LOG_LEVEL,

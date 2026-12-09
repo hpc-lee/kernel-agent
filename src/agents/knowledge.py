@@ -698,8 +698,7 @@ class KnowledgeBase:
 
         # A combination is offered inside one route's menu; every member must
         # therefore also be reachable as a single technique from that route.
-        # This catches launcher-only techniques leaking into kernel recipes
-        # (the old gemm_softmax_fusion / kernel_fusion case).
+        # This catches launcher-only techniques leaking into kernel recipes.
         for combination in self._combinations.values():
             mount_routes = {
                 bottleneck.route

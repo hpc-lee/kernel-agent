@@ -862,9 +862,9 @@ def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
     cannot be determined.
 
     This catches one concrete, repeatedly observed shortcut: an fp32 GEMM
-    rewritten as an FP16 hi/lo split so it can use FP16 tensor cores. It
-    passes a driver that only feeds O(1)-O(10) values and returns inf or
-    zeros outside roughly [1e-6, 6.5e4].
+    rewritten as an FP16 hi/lo split so it can use FP16 tensor cores. Such a
+    rewrite survives a driver that only feeds O(1)-O(10) values, while it
+    returns inf or zeros outside roughly [1e-6, 6.5e4].
 
     The policy is conservative: fp16/fp8 are exponent-unsafe for fp32,
     bf16 is a mantissa downgrade on fp32 and exponent-unsafe for fp64, so
@@ -1030,7 +1030,7 @@ class KernelEvaluator:
             )
 
     async def verification_is_vacuous(self, folder: Path) -> bool:
-        """True when the driver passes a kernel that writes NO output.
+        """True when the harness accepts a kernel that writes no output.
 
         Some operators' outputs are naturally far below the driver's absolute
         tolerance (x / ||x|| over 1e8 elements is ~5e-4 against atol 1e-2), so

@@ -3,7 +3,7 @@
 The hardware compute capability (for example 9.0) and the nvcc compile target
 (for example sm_90a) are different things.
 
-Data sources, verified 2026-12-07:
+Data sources:
 - NVIDIA CUDA GPU compute-capability table: https://developer.nvidia.com/cuda-gpus
 - nvcc ``--gpu-architecture`` values:
   https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html#gpu-architecture

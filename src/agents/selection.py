@@ -828,8 +828,9 @@ async def choose_technique(
     family: str = "",
     failure_notes: str = "",
 ) -> Optional[TechniqueChoice]:
-    """Pick one technique or combination; None means the menu is empty.
+    """Pick one technique or combination.
 
+    None means no entry under this bottleneck survives the GPU filter.
     ``history`` and ``tried_on_version`` are usage statistics passed to the
     prompt as soft guidance; no entry is filtered for having been tried.
     ``family`` selects an optional operator-family playbook for the prompt.

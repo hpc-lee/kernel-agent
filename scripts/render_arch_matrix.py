@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Render docs/knowledge-base-arch-matrix.md from the knowledge base.
 
-The matrix is generated from each document's ``Applicable SM`` whitelist,
-not hand-maintained: a test compares the rendered text with the checked-in
-file, so the two cannot drift.
+The matrix is generated from each document's ``Target architecture``
+whitelist, not hand-maintained: a test compares the rendered text with the
+checked-in file, so the two cannot drift.
 """
 import sys
 from pathlib import Path

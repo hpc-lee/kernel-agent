@@ -286,7 +286,7 @@ def render_combination_menu(
 
 
 def render_strong_signatures(kb: KnowledgeBase) -> str:
-    """Compact historical NCU signatures, with trust tiers."""
+    """Compact historical NCU signatures with the mechanism/threshold note."""
     rules = kb.bind_rules()
     if not rules:
         return ""

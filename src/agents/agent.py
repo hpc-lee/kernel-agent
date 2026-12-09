@@ -45,7 +45,7 @@ def _sha256_file(path: Path) -> str:
 class _StepLLMClock:
     """Start the step's LLM budget at the first LLM call, not at step start.
 
-    GPU/NCU/compile time between LLM calls still passes while the deadline
+    GPU/NCU/compile time between LLM calls still elapses while the deadline
     runs, but time before the first call (measuring the seed) does not.
     """
 
@@ -94,8 +94,7 @@ class KernelAgent:
         self.gpu_form_factor = gpu_form_factor
 
         self.test_code_path = Path(test_code_path)
-        # The operator directory name is part of the resume identity; keep it
-        # before _freeze_harness() points test_code_path at harness/.
+        # Operator task directory name; identifies this run for resume and family lookup.
         self.operator_dir = self.test_code_path.parent.name
         candidate = self.test_code_path.parent / "ncu_driver.cpp"
         self.ncu_driver_path = candidate if candidate.exists() else None
@@ -106,9 +105,7 @@ class KernelAgent:
 
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
-        # Optional operator-family playbook, keyed by the task directory name.
-        # test_code_path now points at folder/harness/, so use the operator
-        # directory captured before the harness was frozen.
+        # Playbook family is keyed by the operator task directory name.
         self.operator_family = self.knowledge.family_for(self.operator_dir)
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
@@ -124,7 +121,7 @@ class KernelAgent:
         self.version_count = 0
         self.step_count = 0
         self.last_technique = None
-        # Per-operator outcome record: techniques and bottlenecks already tried.
+        # Per-operator counters shown to the model; they never filter the menu.
         self.technique_attempts: dict[str, int] = {}
         self.technique_commits: dict[str, int] = {}
         self.technique_fails: dict[str, int] = {}
@@ -146,12 +143,7 @@ class KernelAgent:
         self._harness_changed_warned = False
 
     def _freeze_harness(self) -> None:
-        """Copy the driver into the run folder and use only that copy.
-
-        The source directory can be edited while a run is in progress (it was
-        during the 2026-12-06 regression); compiling from disk would then mix
-        two harness versions inside one run.
-        """
+        """Freeze the driver copy so every compile uses one harness version."""
         harness_dir = self.folder / "harness"
         harness_dir.mkdir(parents=True, exist_ok=True)
         source_driver = self.test_code_path
@@ -484,7 +476,8 @@ class KernelAgent:
         Keys are names, not (bottleneck, name): a technique name is the
         implementation idea, so the same code change failed regardless of
         which diagnosis proposed it. A name shared by several bottlenecks
-        therefore shares one history and one blacklist entry on purpose.
+        shares one counter set; these counters are shown to the model and
+        never filter the menu.
         """
         names = (
             set(self.technique_attempts)
@@ -503,9 +496,8 @@ class KernelAgent:
     def _failure_notes(self, limit: int = 8) -> str:
         """Why recent attempts on this operator produced nothing runnable.
 
-        The selection prompt used to omit these: ``lessons`` only reached the
-        diagnosis prompt, so a technique could be picked again without any
-        sight of the error that stopped it last time.
+        These notes are shown in the selection prompt so a technique is not
+        picked again without sight of the error that stopped it last time.
         """
         notes = [
             lesson
@@ -584,10 +576,8 @@ class KernelAgent:
                     measurement.route == selection.Route.LAUNCHER
                     and selection.bare_launcher(current_code)
                 ):
-                    # One bare launch with no host work: the non-kernel share
-                    # is fixed harness overhead and no launcher fix exists.
-                    # Do this before the exhaustion check: the kernel route
-                    # may still have untried strategies.
+                    # One bare launch means no launcher fix exists; diagnose
+                    # the kernel instead.
                     self.agent_logger.info(
                         "Launcher route with a bare single launch; "
                         "diagnosing the kernel instead."
@@ -813,7 +803,8 @@ class KernelAgent:
                 else ""
             )
             if choice is None:
-                # The architecture-filtered menu is empty for this category.
+                # No entry under this bottleneck survives the GPU filter;
+                # re-diagnose.
                 self.agent_logger.info(
                     f"No selectable strategy under {diagnosis.bottleneck}; "
                     "re-diagnosing."
@@ -908,9 +899,10 @@ class KernelAgent:
                 ):
                     # A generation/format failure is an LLM fault, not a
                     # strike against the technique's validity, and so is a
-                    # repair cut short by a failed or code-less reply. Only a
-                    # candidate that got its repairs and still failed
-                    # validation counts toward the blacklist.
+                    # repair cut short by a failed or code-less reply. A
+                    # candidate that used its repairs and still failed
+                    # validation counts as an implementation failure for that
+                    # technique.
                     self.technique_fails[choice.name] = (
                         self.technique_fails.get(choice.name, 0) + 1
                     )
@@ -949,10 +941,10 @@ class KernelAgent:
 
             # Nothing re-runs the candidate binary after validation.
             Path(validation.binary_path).unlink(missing_ok=True)
-            # A validated candidate consumes this version's slot for the
-            # technique and counts as an implemented try.  Both records are
-            # written only after validation, so a compile or numerics failure
-            # leaves the entry selectable on this code version.
+            # A validated candidate counts as an implemented try for this
+            # technique on this code version; the entry stays selectable.
+            # Both records are written only after validation, so a compile or
+            # numerics failure leaves the entry selectable on this version.
             self.tried_on_version.add(choice.name)
             self.technique_attempts[choice.name] = (
                 self.technique_attempts.get(choice.name, 0) + 1

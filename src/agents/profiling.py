@@ -1,7 +1,8 @@
 """NCU collection: a one-metric probe pass, then a detail-metric pass.
 
-Both passes run against the dedicated ``ncu_driver.cpp`` (one launch per
-kernel, no validation loop), so NCU replay does not time out. The probe
+Both collection passes (duration probe, detail profile) run against the
+dedicated ``ncu_driver.cpp`` (one launch per kernel, no validation loop), so
+NCU replay does not time out. The probe
 covers every kernel and selects the top-1 by duration; the detail pass
 profiles only that kernel. If the probe fails, the detail pass runs without
 ``-k`` and re-selects the top-1 from its own CSV.
