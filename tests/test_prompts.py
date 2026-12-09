@@ -163,7 +163,7 @@ double bench() {
             gpu_info=GPU,
             evidence=EVIDENCE,
         )
-        self.assertIn("Budget your analysis", technique.text)
+        self.assertIn("This is a selection task", technique.text)
         diagnosis = build_bottleneck_prompt(
             kb,
             code="code",
@@ -172,7 +172,7 @@ double bench() {
             ncu_summary=NCU,
             evidence=EVIDENCE,
         )
-        self.assertIn("Budget your analysis", diagnosis.text)
+        self.assertIn("This is a selection task", diagnosis.text)
 
 
 class PromptBoundaryTests(unittest.TestCase):

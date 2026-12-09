@@ -698,9 +698,9 @@ def build_bottleneck_prompt(
             "PROPOSAL_REASON: <required if a proposal is given>\n"
             "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
             "Use exactly these keys, one per line; no markdown fences or "
-            "extra commentary. Budget your analysis: this is one short "
-            "answer; decide from the evidence without enumerating every "
-            "alternative.",
+            "extra commentary. This is a selection task: weigh the evidence "
+            "briefly and answer with one name; do not simulate kernels or "
+            "enumerate designs.",
         ),
     ]
     return _make_prompt("bottleneck_kernel", sections)
@@ -1119,9 +1119,9 @@ def build_technique_prompt(
             "PROPOSED_STRATEGY_DESCRIPTION: <required if a proposal is given>\n"
             "REASON: <2-4 sentences tying the choice to the evidence>\n"
             "Use exactly these keys, one per line; no markdown fences or "
-            "extra commentary. Budget your analysis: this is one short "
-            "answer; decide from the evidence without enumerating every "
-            "alternative.",
+            "extra commentary. This is a selection task: weigh the evidence "
+            "briefly and answer with one name; do not simulate kernels or "
+            "enumerate designs.",
         ),
     ]
     return _make_prompt("technique", sections)
