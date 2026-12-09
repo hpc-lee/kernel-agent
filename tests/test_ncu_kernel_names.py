@@ -171,9 +171,9 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Marker string not found", str(caught.exception))
 
     async def test_binary_names_reach_the_ncu_command(self):
-        # Regression: find_kernel_names_ncu is synchronous. Awaiting it raised
-        # TypeError, the broad except swallowed it, and every run silently
-        # fell back to the source regex -- which is the bug this change fixes.
+        # find_kernel_names_ncu is synchronous. Awaiting it would raise
+        # TypeError, the broad except would swallow it, and every run would
+        # silently fall back to the source regex.
         profiler = KernelProfiler(DummyLogger())
         captured = {}
 

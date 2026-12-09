@@ -292,7 +292,7 @@ class RepairGuidanceTests(unittest.TestCase):
         self.assertIn("maxdiff min=1553.16 max=5.16486e+07", text)
 
     def test_numerics_diagnostics_all_wrong_is_not_reported_as_none(self):
-        """`failed: 0/1` used to be echoed as "0/1 checks failed" - the inverse."""
+        """`failed: 0/1` means the single check passed; label both counts."""
         text = numerics_diagnostics("FAIL x maxdiff=1e9\nfailed: 0/1 checks")
         self.assertIn("0/1 checks passed, 1 failed", text)
         self.assertNotIn("0/1 checks failed", text)
@@ -419,7 +419,7 @@ class NarrowFloatTests(unittest.TestCase):
     FP64 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat64));"
     FP16 = "auto t = torch::randn({8}, torch::TensorOptions().dtype(torch::kFloat16));"
 
-    # The committed shortcut this check exists for (001 V2, run l1-30step-1206-v2).
+    # The shortcut this check targets: an fp16 hi/lo split on an fp32 harness.
     FP16_SPLIT = (
         "__shared__ __half As_hi[2][64][20];\n"
         "const __half h0 = __float2half_rn(v.x);\n"
@@ -472,9 +472,10 @@ class NarrowFloatTests(unittest.TestCase):
         self.assertEqual(narrow_float_tokens(code, self.FP32), [])
 
     def test_variable_named_half_is_not_a_half_precision_type(self):
-        """Regression: 050 step 7 of run l1-30step-1206-v3 was rejected for this.
+        """A loop variable named `half` is not a half-precision type.
 
-        The candidate was a pure fp32 kernel whose K loop was split in two.
+        Only type positions count; an fp32 kernel may name a split K index
+        `half` without tripping the check.
         """
         code = (
             "for (int half = 0; half < 2; ++half) {\n"

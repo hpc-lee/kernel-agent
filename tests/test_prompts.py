@@ -519,9 +519,9 @@ class PromptBoundaryTests(unittest.TestCase):
     def test_generation_demands_full_value_range_for_every_strategy(self):
         """The range rule is a correctness contract, not an audit finding.
 
-        It must reach strategies with no anti-cheat mapping too: the fp16
-        hi/lo GEMM that overflowed on large inputs was generated under
-        tensor_core_utilization, which has none.
+        It must reach strategies with no anti-cheat mapping too:
+        tensor_core_utilization has none, yet an fp16 hi/lo GEMM can overflow
+        there on large inputs.
         """
         for technique in ("tensor_core_utilization", "vectorized_memory_access"):
             with self.subTest(technique=technique):

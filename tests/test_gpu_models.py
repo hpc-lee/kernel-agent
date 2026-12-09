@@ -90,8 +90,8 @@ class ComputeCapTests(unittest.TestCase):
         self.assertEqual(GPU_CAPABILITIES["a40"]["target"], "sm_86")
 
 
-# Verified against the NVIDIA compute-capability table and nvcc's
-# --gpu-architecture values on 2026-12-07 (see the module docstring).
+# Checked against the public NVIDIA capability table and nvcc
+# --gpu-architecture values (see the module docstring).
 _EXPECTED_TABLE = {
     "a100": ("8.0", "sm_80"),
     "a800": ("8.0", "sm_80"),

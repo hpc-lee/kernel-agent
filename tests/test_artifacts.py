@@ -93,8 +93,7 @@ class ArtifactTests(unittest.TestCase):
             )
             for key in removed:
                 self.assertNotIn(key, entry)
-                # Old artifacts may still contain the key; readers must
-                # treat it as optional.
+                # The key is optional; readers must tolerate its absence.
                 self.assertIsNone(entry.get(key))
         log_entry = json.loads(
             (self.folder / "optimization_log.jsonl").read_text(encoding="utf-8")

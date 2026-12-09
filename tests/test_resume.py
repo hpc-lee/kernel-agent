@@ -114,7 +114,7 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             state.initial_e2e, self.agent.initial_e2e
         )
         self.assertEqual(state.ncu_failures, self.agent.ncu_failures)
-        # An older checkpoint predates ncu_failures; it must still load.
+        # A checkpoint without ncu_failures must still load.
         path = self.folder / "state.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload.pop("ncu_failures")

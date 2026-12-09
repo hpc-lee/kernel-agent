@@ -403,7 +403,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         await self._initialize()
         self.assertFalse(self.agent.vacuous)
         self.assertEqual(self.agent.version_count, 1)
-        # Verification is no longer recorded on artifact rows.
+        # Artifact rows do not record verification.
         v0 = json.loads(
             (self.folder / "versions.jsonl")
             .read_text(encoding="utf-8")
@@ -547,9 +547,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_failure_is_not_logged_as_exhausted_repairs(self):
         """A missing code block is not ten failed repairs.
 
-        Regression: every generate/repair failure wrote "repair attempts
-        exhausted (10)", even when generation never produced a candidate or the
-        loop stopped after three identical errors.
+        A generation failure or a loop that stops on repeated errors must not
+        be reported as ten exhausted repair attempts.
         """
         await self._initialize()
         self.agent.num_iterations = 1
@@ -575,7 +574,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.lessons[-1].count("generation failed"), 1)
         self.assertNotIn("never passed validation", self.agent.lessons[-1])
         # C5: a failed generation is not a technique attempt and must not
-        # consume this version's slot for the strategy.
+        # mark the strategy as tried on this code version.
         self.assertEqual(self.agent.technique_attempts, {})
         self.assertEqual(self.agent.tried_on_version, set())
 
@@ -813,7 +812,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_tried_entries_are_reported_not_excluded(self):
+    async def test_tried_entries_are_reported_not_filtered(self):
         """Usage on the current version is prompt information, not a filter."""
         await self._initialize()
         self.agent.num_iterations = 3
@@ -885,10 +884,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_faster_but_below_gate_is_not_labelled_a_failure(self):
         """A correct, faster candidate under the gate is progress, not a dead end.
 
-        Regression: every uncommitted candidate was listed under "Failed
-        candidates ... (do not repeat)". With the gate at 1.05x that also
-        covered real 2-5% gains and steered the model away from a direction
-        that was working.
+        An uncommitted candidate under the gate must not be listed as a failed
+        direction: a real 2-5% gain is progress, not a dead end.
         """
         # incumbent e2e is 1.0: 0.97 -> 1.03x faster, below the 1.05x gate
         history = await self._lessons_after([0.97])
@@ -974,8 +971,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_repair_interrupted_by_the_llm_is_not_a_technique_failure(self):
         """An LLM fault during repair says nothing about the technique.
 
-        Two gateway hiccups would otherwise blacklist a technique whose
-        candidate was validated once and never properly repaired.
+        Two gateway hiccups must not be recorded as technique failures for a
+        candidate that was validated once and never properly repaired.
         """
         from tests.test_selection import FakeChat, FakeEvaluator
 
@@ -1029,8 +1026,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_commit_clears_per_version_state_but_keeps_failure_streaks(self):
         """A commit starts a new code version, not a new operator.
 
-        Experiments (tried_on_version) and lessons belong to the old code and
-        are dropped. A technique's validation-failure streak belongs to the
+        Experiments (tried_on_version) and lessons belong to the previous code
+        version and are dropped. A technique's validation-failure streak belongs to the
         operator: another technique committing says nothing about whether this
         one can produce a valid kernel here.
         """
@@ -1165,7 +1162,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 1)
         self.assertEqual(measure.await_count, 1)
 
-    async def test_generation_failure_does_not_consume_the_tried_slot(self):
+    async def test_generation_failure_does_not_mark_the_technique_tried(self):
         await self._initialize()
         self.agent.num_iterations = 2
         choose = AsyncMock(
@@ -1191,7 +1188,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tried[0], set())
         self.assertNotIn("algorithmic_changes", tried[1])
 
-    async def test_failed_validation_does_not_consume_the_version_slot(self):
+    async def test_failed_validation_does_not_mark_the_technique_tried(self):
         await self._initialize()
         self.agent.num_iterations = 2
         choose = AsyncMock(

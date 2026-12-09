@@ -68,8 +68,7 @@ def candidates_section(rendered: str) -> str:
 
 class ProfileDigestTests(unittest.TestCase):
     def test_render_is_a_digest_not_a_verdict(self):
-        # Anti-regression: the old saturation/ceiling verdict language is
-        # gone for every kind of profile.
+        # The render carries no verdict language for any kind of profile.
         for summary, dtype, operator in (
             (ncu_summary(tensor=0.0, fma=92.0, stall=30.0, **CLEAR),
              "fp32", "gemm"),

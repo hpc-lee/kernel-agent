@@ -826,7 +826,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sm90_gemm_tma_warpspecialized", prompts[0])
         self.assertIn("  - tensor_core_utilization:", prompts[0])
 
-    async def test_tried_entry_is_demoted_not_blacklisted(self):
+    async def test_tried_entry_remains_selectable(self):
         chat = FakeChat(
             ["SELECTED_OPTIMIZATION: algorithmic_changes\nREASON: retry"]
         )
@@ -843,8 +843,7 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             logger=DummyLogger(),
             history={"algorithmic_changes": (2, 0, 2)},
         )
-        # A correct kernel was produced twice, so the entry is TIER_TRIED and
-        # stays selectable despite its failures.
+        # The entry stays selectable despite its failures.
         self.assertEqual(choice.name, "algorithmic_changes")
 
     async def test_failure_notes_are_forwarded_to_the_technique_prompt(self):
@@ -910,8 +909,8 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
                 for c in self.kb.combinations_for(bottleneck, "sm_86")
             ],
         )
-        # Usage history is no longer an input: a committed entry and one that
-        # failed ten implementations are both still in the list.
+        # Usage history is not an input: a committed entry and one that failed
+        # ten implementations both stay in the list.
         self.assertIn("algorithmic_changes", expected_techniques)
         self.assertIn("fused_operations", expected_techniques)
 
