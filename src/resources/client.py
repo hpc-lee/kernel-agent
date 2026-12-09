@@ -3,9 +3,7 @@ import aiohttp
 # The compile server is uvicorn with its default timeout_keep_alive of 5 s.
 # An LLM generation can leave this session idle for minutes; an idle pooled
 # connection would then be dead when the next /lint or /compile reuses it.
-# Discard idle connections before the server does. Requests still pass their
-# own business timeout (lint 120 s, compile 600 s) to session.post(), so
-# there is no shorter session-wide ClientTimeout to mismatch.
+# Discard idle connections before the server does.
 KEEPALIVE_TIMEOUT_S = 4.0
 
 

@@ -7,7 +7,7 @@ def get_log_config(log_filepath: str = None):
     base_config["formatters"]["default"]["fmt"] = log_format
     if log_filepath is not None:
         base_config["handlers"]["file"] = {
-            "formatter": "file",  # Use a custom formatter without colors
+            "formatter": "file",  # File formatter defined below.
             "class": "logging.FileHandler",
             "filename": log_filepath,
             "mode": "a",

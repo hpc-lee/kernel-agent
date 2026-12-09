@@ -1,17 +1,9 @@
 """Deterministic repairs for front-end nvcc rejections.
 
-``/lint`` is advisory: it only runs the CUDA front end (``nvcc -ptx``, no
-ptxas, no host code) and must never cost an LLM repair call. The caller
-applies the mechanical fixes below, re-lints, and keeps a fix only when the
-number of undefined-identifier diagnostics strictly drops; otherwise the
-candidate is rolled back and ``/compile`` reports the authoritative error.
-
-Rules (aligned with kernel-opt):
-- H: missing ``#include`` - map an undefined symbol to its CUDA header.
-- R1: near-miss spellings in the tensor-map API family
-  (``CU_TENSOR_MAP_*`` / ``*TensorMap*``).
-- R2: duplicated cast keywords (``static_cast_cast``).
-- R3: barrier primitives missing the ``__`` prefix (``mbarrier_t``).
+``/lint`` is advisory (front end only, no ptxas, no host code) and must not
+cost an LLM repair call. Apply the mechanical fixes, re-lint, and keep a fix
+only when the undefined-identifier count strictly drops; otherwise roll back
+and let ``/compile`` report the authoritative error.
 """
 from __future__ import annotations
 

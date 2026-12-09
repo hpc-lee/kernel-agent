@@ -347,8 +347,8 @@ class KernelAgent:
             self._save_state(self.step_count + 1)
             return
         original = self.init_code
-        # The seed may need several repair rounds. Allow twice the per-step
-        # LLM budget; without this, initialize() had no LLM bound at all.
+        # The seed may need several repair rounds; allow twice the per-step
+        # LLM budget so initialization stays bounded.
         init_budget = config.STEP_LLM_BUDGET_S
         init_deadline = (
             time.monotonic() + 2 * init_budget if init_budget > 0 else None

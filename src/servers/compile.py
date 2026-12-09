@@ -143,10 +143,9 @@ def split_files_for_compilation(
 
     main_file_text = main_file_text.replace(header_decl, "")
 
-    # The kernel translation unit includes this header too. torch/torch.h costs
-    # ~45 s of nvcc host compilation per candidate, and a raw-pointer entry
-    # (every generated kernel) does not need it - only include it when the
-    # declaration itself uses a torch/at type.
+    # The kernel TU includes this header too. torch/torch.h costs ~45 s of
+    # nvcc host compilation per candidate; include it only when the declaration
+    # itself uses a torch/at type (generated kernels use raw pointers).
     torch_include = (
         "#include <torch/torch.h>\n"
         if re.search(r"\b(?:torch|at|c10)::", header_decl)

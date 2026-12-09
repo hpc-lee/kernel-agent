@@ -40,7 +40,6 @@ def get_temp_dir():
     return WORKING_DIR
 
 
-# Start worker tasks in the background
 @asynccontextmanager
 async def lifespan(app):
     global logger, env, GPU_IDS
@@ -66,7 +65,6 @@ async def lifespan(app):
     )
     await load_gpu_inventory()
 
-    # Print the current user (whoami) at server startup
     logger.info(f"GPU Server running as user: {os.getuid()}")
     logger.info(f"GPU Server running as user: {os.geteuid()}")
 
@@ -76,12 +74,9 @@ async def lifespan(app):
     stdout, stderr = await exec_command("groups")
     logger.info(f"User groups: {stdout}\n{stderr}")
     
-    # Print nvidia-smi information before starting the server
     await print_nvidia_smi(logger)
 
-    # Check for pre-existing GPU processes
     await check_gpu_processes()
-    # Start worker tasks on startup (one per GPU id)
     for wid in range(len(GPU_IDS)):
         _ = asyncio.create_task(gpu_worker(wid))
     yield
@@ -180,7 +175,6 @@ async def exec_command(
     n_runs: Optional[int] = 1,
 ) -> tuple[list[str], list[str]] | tuple[str, str]:
     """Execute a shell command (str) or an argv list without a shell."""
-    # Prepare environment
     process_env = env.copy() if env else os.environ.copy()
     if env_vars:
         process_env.update(env_vars)
@@ -211,7 +205,6 @@ async def exec_command(
                 cwd=working_dir,
             )
         try:
-            # Wait for the process with timeout
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             stdout_list.append(stdout.decode())
             stderr_list.append(stderr.decode())
@@ -220,7 +213,6 @@ async def exec_command(
                     f"stdout:\n{stdout.decode()}\nstderr:\n{stderr.decode()}"
                 )
         except asyncio.TimeoutError:
-            # Kill the process if it times out
             logger.error(f"TIMEOUT: {cmd}")
             await safe_kill_process(proc, logger)
             raise GpuCommandError(
@@ -308,24 +300,20 @@ async def exec_binary(
     prefix_command: Optional[str] = None,
     n_runs: Optional[int] = 1,
 ) -> tuple[list[str], list[str]] | tuple[str, str]:
-    """Execute a binary file with optional arguments, environment variables, and prefix command"""
+    """Execute a binary with optional args, env vars, and a prefix command."""
     cmd = binary_argv(binary_path, args, prefix_command)
     return await exec_command(cmd, timeout, env_vars, n_runs)
 
 
 def save_binary_to_temp(binary_data: bytes, filename: str = "gpu_executable") -> str:
     """Save binary data to a temporary file and make it executable"""
-    # Use common temp directory
     temp_dir = get_temp_dir()
-    # IMPORTANT: never write to a path derived solely from the client-provided filename.
-    # We can receive concurrent requests (and clients may retry the same request),
-    # which would otherwise cause:
-    # - [Errno 26] Text file busy (overwrite while executing)
-    # - "does not exist" (another worker cleans up the shared path)
+    # Never derive the path from the client filename: concurrent or retried
+    # requests would collide (Errno 26 "Text file busy" on overwrite, or
+    # "does not exist" after another worker cleans the shared path).
     safe_name = os.path.basename(filename) if filename else "gpu_executable"
     fd, binary_path = tempfile.mkstemp(prefix=f"{safe_name}_", dir=temp_dir)
 
-    # Write binary data
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(binary_data)
@@ -339,7 +327,6 @@ def save_binary_to_temp(binary_data: bytes, filename: str = "gpu_executable") ->
         cleanup_temp_file(binary_path)
         raise
 
-    # Make executable
     os.chmod(
         binary_path,
         stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH,
@@ -365,12 +352,12 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
 
         try:
             if len(queue_item) == 7:
-                # Binary execution with prefix: (binary_path, args, env_vars, prefix_command, n_runs, timeout, completion_future)
+                # path, args, env, prefix, n_runs, timeout, future
                 binary_path, args, env_vars, prefix_command, n_runs, timeout, _ = queue_item
             elif len(queue_item) == 6:
-                # Backward compatibility: (binary_path, args, env_vars, prefix_command, n_runs, completion_future)
+                # Legacy tuple without timeout: the default applies.
                 binary_path, args, env_vars, prefix_command, n_runs, _ = queue_item
-                timeout = 3600  # Default timeout
+                timeout = 3600
             else:
                 raise ValueError(f"Invalid queue item format: {len(queue_item)} items")
 
@@ -404,7 +391,6 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
                 f"[Worker {worker_id}]: Successfully executed binary on CUDA_VISIBLE_DEVICES={gpu_visible}: {f'{prefix_command} ' if prefix_command else ''}{binary_path} with {n_runs} runs"
             )
 
-            # Clean up temporary binary file
             cleanup_temp_file(binary_path)
 
             completion_future.set_result(
@@ -488,7 +474,6 @@ async def execute_gpu_binary(
     )
 
     try:
-        # Read binary data
         binary_data = await binary.read()
         if not binary_data:
             raise HTTPException(status_code=400, detail="Empty binary file provided")
@@ -508,7 +493,6 @@ async def execute_gpu_binary(
                     detail="args must be a JSON array of strings",
                 )
 
-        # Parse environment variables if provided
         parsed_env_vars = None
         if env_vars:
             try:
@@ -521,15 +505,13 @@ async def execute_gpu_binary(
                     detail=f"Invalid environment variables JSON: {str(e)}",
                 )
 
-        # Save binary to temporary location
         binary_path = save_binary_to_temp(
             binary_data, binary.filename or "gpu_executable"
         )
 
-        # Create a future to track completion
         completion_future = asyncio.Future()
 
-        # Add to execution queue (7-item tuple format: binary_path, args, env_vars, prefix_command, n_runs, timeout, completion_future)
+        # Enqueue the full 7-item request tuple.
         await QUEUE.put(
             (
                 binary_path,
@@ -542,7 +524,6 @@ async def execute_gpu_binary(
             )
         )
 
-        # Wait for completion
         await completion_future
         return completion_future.result()
 
@@ -556,14 +537,13 @@ async def execute_gpu_binary(
 
 def run_server(host: str, port: int, log_filepath: str = None):
     """
-    Run the compilation server with REST API
+    Run the GPU execution server with REST API
 
     Args:
         host: Host to bind the server to
         port: Port to bind the server to
         log_filepath: Optional path to log file for uvicorn logging
     """
-    # Run the FastAPI server
     log_config = get_log_config(log_filepath=log_filepath)
     uvicorn.run(
         APP, host=host, port=port, log_config=log_config, timeout_graceful_shutdown=0.1
@@ -577,7 +557,6 @@ def main(args):
         if log_dir:
             log_dir.mkdir(parents=True, exist_ok=True)
     
-    # Run the REST API compilation server
     run_server(
         args.host,
         args.port,

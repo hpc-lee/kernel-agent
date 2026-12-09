@@ -190,7 +190,6 @@ async def async_main():
     resume = config.RESUME
     prepare_experiment_dir(OUT_DIR, resume, any_state)
 
-    # configure loggers
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     log_file = OUT_DIR / "run.log"
     logger.configure(
@@ -232,11 +231,9 @@ async def async_main():
     # Load and validate the knowledge base once; all agents share it.
     knowledge = KnowledgeBase.load()
 
-    # Operator-level concurrency and a separate initialize concurrency.
     semaphore = asyncio.Semaphore(args.concurrency)
     init_semaphore = asyncio.Semaphore(INIT_CONCURRENCY)
 
-    # Create a list to hold all the tasks
     tasks = []
 
     logger.info(
@@ -247,7 +244,6 @@ async def async_main():
         problem_id = entry["id"]
         folder = OUT_DIR / problem_id
 
-        # Create a task for this problem
         task = asyncio.create_task(
             process_problem(
                 entry,

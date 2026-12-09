@@ -83,7 +83,7 @@ def load_state(folder: Path) -> RunState:
             f"supported (expected {SCHEMA})"
         )
     known = {field.name: field for field in fields(RunState)}
-    # ncu_failures is newer than schema 1: an older state.json without it
+    # Optional for backward compatibility: a state.json without ncu_failures
     # resumes from a zero count instead of being rejected.
     optional = {"ncu_failures"}
     missing = sorted(set(known) - set(payload) - optional)
@@ -173,7 +173,7 @@ def replay_history(folder: Path) -> dict:
             success = outcome in ("committed", "no_commit")
             committed = outcome == "committed"
         else:
-            # Older log rows have no structured outcome; fall back to prose.
+            # Rows without a structured outcome fall back to prose.
             success = any(row.get("success") for row in group)
             committed = "committed V" in str(group[-1].get("message") or "")
         technique = next(
