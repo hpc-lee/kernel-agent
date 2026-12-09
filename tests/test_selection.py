@@ -933,10 +933,56 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             result.ncu_summary,
         )
         self.assertIn(
-            "- top-1 kernel: void c<float> "
+            "- top-1 kernel (duration): <unnamed>::a "
+            "(0.500000 ms, 50.0% of kernel time)",
+            result.evidence,
+        )
+        self.assertIn(
+            "- profiled kernel (detail): void c<float> "
             "(0.200000 ms, 20.0% of kernel time)",
             result.evidence,
         )
+
+    async def test_secondary_rank_profile_is_not_labelled_top1(self):
+        profiler = FakeProfiler(
+            {"<unnamed>::a": 0.5, "<unnamed>::b": 0.4},
+            matched_calls=[["<unnamed>::b"]],
+            fail_filters=[["a"], ["a", "b"]],
+        )
+        profiler.last_kernel_names = ["a", "b"]
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value="/tmp/bin"),
+        ):
+            result = await measure_and_route(
+                current_code=(
+                    "__global__ void a() {}\n"
+                    "__global__ void b() {}\n"
+                ),
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=profiler,
+                logger=DummyLogger(),
+            )
+        self.assertEqual(
+            profiler.detail_calls,
+            [["a"], ["a", "b"], ["b"]],
+        )
+        self.assertEqual(result.top_kernel, "<unnamed>::b")
+        self.assertIn(
+            "- top-1 kernel (duration): <unnamed>::a "
+            "(0.500000 ms, 55.6% of kernel time)",
+            result.evidence,
+        )
+        self.assertIn(
+            "- profiled kernel (detail): <unnamed>::b "
+            "(0.400000 ms, 44.4% of kernel time)",
+            result.evidence,
+        )
+        self.assertNotIn("- top-1 kernel: ", result.evidence)
 
     async def test_regex_candidate_with_a_profiled_kernel_is_skipped(self):
         profiler = FakeProfiler(

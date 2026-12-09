@@ -689,6 +689,14 @@ async def measure_and_route(
             else:
                 ncu_summary = ""
 
+        def _covered_ms(kernel: str) -> float:
+            wanted = clean_kernel_name(kernel)
+            return sum(
+                max(0.0, value)
+                for key, value in durations.items()
+                if clean_kernel_name(key) == wanted
+            )
+
         top_kernel_name = (
             primary_kernel if primary_kernel is not None else top1
         )
@@ -699,17 +707,30 @@ async def measure_and_route(
             f"- non-kernel: {non_kernel_ms:.6f} ms ({share * 100:.1f}% of e2e)\n"
         )
         if top_kernel_name is not None:
-            wanted = clean_kernel_name(top_kernel_name)
-            covered = sum(
-                max(0.0, value)
-                for key, value in durations.items()
-                if clean_kernel_name(key) == wanted
+            matched_ms = _covered_ms(top_kernel_name)
+            matched_pct = (
+                100.0 * matched_ms / kernel_ms if kernel_ms else 0.0
             )
-            coverage = covered / kernel_ms if kernel_ms else 0.0
-            evidence += (
-                f"- top-1 kernel: {top_kernel_name} ({covered:.6f} ms, "
-                f"{coverage * 100:.1f}% of kernel time)\n"
-            )
+            if (
+                top1 is not None
+                and clean_kernel_name(top_kernel_name)
+                != clean_kernel_name(top1)
+            ):
+                top1_ms = _covered_ms(top1)
+                top1_pct = 100.0 * top1_ms / kernel_ms if kernel_ms else 0.0
+                evidence += (
+                    f"- top-1 kernel (duration): {top1} "
+                    f"({top1_ms:.6f} ms, {top1_pct:.1f}% of kernel time)\n"
+                    f"- profiled kernel (detail): {top_kernel_name} "
+                    f"({matched_ms:.6f} ms, {matched_pct:.1f}% of kernel "
+                    "time)\n"
+                )
+            else:
+                evidence += (
+                    f"- top-1 kernel: {top_kernel_name} "
+                    f"({matched_ms:.6f} ms, {matched_pct:.1f}% of kernel "
+                    "time)\n"
+                )
         if kernel_ms > 0:
             evidence += "- kernel duration split:\n"
             for name in top_sorted:
