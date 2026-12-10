@@ -73,7 +73,7 @@ class FakeNcu:
         return {}
 
     async def detail(self, binary_path, source):
-        return [], []
+        return [], [], []
 
 
 class NcuProtocolTests(unittest.TestCase):
@@ -147,7 +147,7 @@ class NcuDetailMatchTests(unittest.IsolatedAsyncioTestCase):
             "_run_detail_command",
             new=AsyncMock(return_value=(csv, "")),
         ):
-            summaries, collected = await profiler.profile_details(
+            summaries, collected, hidden = await profiler.profile_details(
                 Path("/tmp/bin"), Path("current.cu")
             )
         self.assertEqual(
@@ -160,6 +160,50 @@ class NcuDetailMatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             summaries[0][1].startswith("Kernel: kernel_slow(float*)")
         )
+        self.assertEqual(
+            hidden, [("kernel_fast(float*)", 0.001)]
+        )
+
+    async def test_three_kernel_csv_exposes_hidden_durations(self):
+        csv = (
+            '"ID","Process ID","Process Name","Host Name",'
+            '"Kernel Name","Section Name","Metric Name","Metric Unit",'
+            '"Metric Value"\n'
+            '"0","1","bin","host","main(float*)",'
+            '"GPU Speed Of Light Throughput","gpu__time_duration.sum",'
+            '"usecond","998"\n'
+            '"1","1","bin","host","tiny_a(float*)",'
+            '"GPU Speed Of Light Throughput","gpu__time_duration.sum",'
+            '"usecond","0.9"\n'
+            '"2","1","bin","host","tiny_b(float*)",'
+            '"GPU Speed Of Light Throughput","gpu__time_duration.sum",'
+            '"usecond","0.9"\n'
+        )
+        profiler = KernelProfiler(_DummyLogger())
+        with patch.object(
+            profiler,
+            "_run_detail_command",
+            new=AsyncMock(return_value=(csv, "")),
+        ):
+            summaries, collected, hidden = await profiler.profile_details(
+                Path("/tmp/bin"), Path("current.cu")
+            )
+        self.assertEqual(
+            [name for name, _ in summaries],
+            ["main(float*)", "tiny_a(float*)"],
+        )
+        self.assertEqual(
+            collected,
+            ["main(float*)", "tiny_a(float*)", "tiny_b(float*)"],
+        )
+        # The second summary can still be dropped by selection, so every
+        # non-primary kernel carries its CSV duration.
+        self.assertEqual(
+            [name for name, _ in hidden],
+            ["tiny_a(float*)", "tiny_b(float*)"],
+        )
+        for _, duration_ms in hidden:
+            self.assertAlmostEqual(duration_ms, 0.0009)
 
     def test_coverage_note_uses_exact_kernel_keys(self):
         durations = {

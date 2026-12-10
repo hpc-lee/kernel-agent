@@ -133,13 +133,32 @@ class FakeChat:
 
 
 class FakeProfiler:
-    def __init__(self, durations, summaries=None, detail_error=None):
+    def __init__(
+        self,
+        durations,
+        summaries=None,
+        detail_order=None,
+        hidden=None,
+        detail_error=None,
+    ):
         self.durations = durations
         self.summaries = (
             list(summaries)
             if summaries is not None
             else [(name, f"NCU {name}") for name in durations]
         )
+        self.detail_order = (
+            list(detail_order)
+            if detail_order is not None
+            else [name for name, _ in self.summaries]
+        )
+        if hidden is not None:
+            self.hidden = list(hidden)
+        else:
+            self.hidden = [
+                (name, durations.get(name, 0.0))
+                for name in self.detail_order[1:]
+            ]
         self.detail_error = detail_error
         self.detail_calls = 0
 
@@ -150,7 +169,7 @@ class FakeProfiler:
         self.detail_calls += 1
         if self.detail_error is not None:
             raise self.detail_error
-        return self.summaries, [name for name, _ in self.summaries]
+        return self.summaries, self.detail_order, self.hidden
 
 
 class CapturingLogger(DummyLogger):
@@ -341,7 +360,7 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(profiler.detail_calls, 0)
 
     async def test_low_coverage_profiles_top_two(self):
-        profiler = FakeProfiler({"k1": 0.5, "k2": 0.4})
+        profiler = FakeProfiler({"k1": 0.6, "k2": 0.4})
         code = "__global__ void k1() {}\n__global__ void k2() {}\n"
         result = await self._measure(profiler, code=code)
         self.assertEqual(result.route, Route.KERNEL)
@@ -351,13 +370,73 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(profiler.detail_calls, 1)
         self.assertIn("kernel duration split", result.evidence)
+        self.assertNotIn("metrics not detailed", result.evidence)
 
     async def test_high_coverage_keeps_only_the_primary(self):
-        profiler = FakeProfiler({"k1": 0.9, "k2": 0.05})
+        # The second kernel is below the 1% floor (a reset kernel).
+        profiler = FakeProfiler({"k1": 0.9, "k2": 0.005})
         result = await self._measure(profiler)
         self.assertEqual(result.ncu_kernels, ("k1",))
         self.assertEqual(result.ncu_summary, "NCU k1")
         self.assertEqual(profiler.detail_calls, 1)
+        self.assertIn("metrics not detailed: k2", result.evidence)
+
+    async def test_two_kernel_launch_shows_both_summaries(self):
+        names = ["<unnamed>::main", "<unnamed>::depthwise"]
+        durations = {names[0]: 0.955, names[1]: 0.045}
+        profiler = FakeProfiler(
+            durations,
+            summaries=[(names[0], "NCU main"), (names[1], "NCU depthwise")],
+            detail_order=names,
+            hidden=[(names[1], durations[names[1]])],
+        )
+        result = await self._measure(profiler)
+        self.assertEqual(result.ncu_kernels, tuple(names))
+        self.assertIn(
+            "NCU PROFILE — KERNEL 2: <unnamed>::depthwise",
+            result.ncu_summary,
+        )
+        self.assertNotIn("metrics not detailed", result.evidence)
+
+    async def test_three_kernel_launch_reports_hidden_without_details(self):
+        names = [
+            "<unnamed>::main",
+            "<unnamed>::tiny_a",
+            "<unnamed>::tiny_b",
+        ]
+        durations = {
+            names[0]: 0.998,
+            names[1]: 0.0009,
+            names[2]: 0.0009,
+        }
+        profiler = FakeProfiler(
+            durations,
+            summaries=[(names[0], "NCU main"), (names[1], "NCU tiny_a")],
+            detail_order=names,
+            hidden=[
+                (names[1], durations[names[1]]),
+                (names[2], durations[names[2]]),
+            ],
+        )
+        result = await self._measure(profiler)
+        self.assertEqual(result.ncu_kernels, (names[0],))
+        self.assertEqual(result.ncu_summary, "NCU main")
+        hidden_lines = [
+            line
+            for line in result.evidence.splitlines()
+            if "metrics not detailed" in line
+        ]
+        self.assertEqual(len(hidden_lines), 2)
+        self.assertIn(
+            f"metrics not detailed: {names[1]} "
+            "(0.000900 ms, 0.1% of kernel time)",
+            result.evidence,
+        )
+        self.assertIn(
+            f"metrics not detailed: {names[2]} "
+            "(0.000900 ms, 0.1% of kernel time)",
+            result.evidence,
+        )
 
     async def test_force_kernel_collects_detail(self):
         profiler = FakeProfiler({"k": 0.5})

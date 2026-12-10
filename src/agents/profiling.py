@@ -265,7 +265,9 @@ class NcuRunner(Protocol):
 
     async def detail(
         self, binary_path: Path, source: Path
-    ) -> Tuple[list[Tuple[str, str]], list[str]]: ...
+    ) -> Tuple[
+        list[Tuple[str, str]], list[str], list[Tuple[str, float]]
+    ]: ...
 
 
 def clean_kernel_name(name: str) -> str:
@@ -440,12 +442,16 @@ class KernelProfiler:
 
     async def profile_details(
         self, binary_path: Path, filepath: Path
-    ) -> Tuple[list[Tuple[str, str]], list[str]]:
+    ) -> Tuple[
+        list[Tuple[str, str]], list[str], list[Tuple[str, float]]
+    ]:
         """Detail pass: SOL section + metrics for the heaviest kernels.
 
-        Returns ``(summaries, collected)``: up to two ``(kernel_name,
-        summary)`` pairs, heaviest first, and every kernel NCU collected in
-        the profiling range. Raises NcuError on failure.
+        Returns ``(summaries, collected, hidden)``: up to two ``(kernel_name,
+        summary)`` pairs, heaviest first; every kernel NCU collected in the
+        profiling range; and every non-primary kernel with its CSV duration,
+        so the caller can report the ones it does not display. Raises
+        NcuError on failure.
         """
         self.logger.info(f"Collecting NCU details for {filepath}")
 
@@ -531,7 +537,13 @@ class KernelProfiler:
                 "NCU details: also collected "
                 + ", ".join(ordered[len(summaries):])
             )
-        return summaries, ordered
+        # Every kernel except the primary, with the duration this pass
+        # measured. The second summary may still be dropped by selection, so
+        # it is included here and the caller filters what it displays.
+        hidden = [
+            (name, csv_durations[name]) for name in ordered[1:]
+        ]
+        return summaries, ordered, hidden
 
     async def probe(self, binary_path: Path, source: Path) -> dict:
         """Protocol alias for the probe pass."""
@@ -539,7 +551,9 @@ class KernelProfiler:
 
     async def detail(
         self, binary_path: Path, source: Path
-    ) -> Tuple[list[Tuple[str, str]], list[str]]:
+    ) -> Tuple[
+        list[Tuple[str, str]], list[str], list[Tuple[str, float]]
+    ]:
         """Protocol alias for the detail pass."""
         return await self.profile_details(binary_path, source)
 

@@ -54,6 +54,7 @@ __all__ = [
     "MAX_REPAIR_CALLS",
     "NO_LAUNCHER_BOTTLENECK",
     "TOP_K_COVERAGE_THRESHOLD",
+    "SECOND_KERNEL_MIN_SHARE",
     "Measurement",
     "Diagnosis",
     "TechniqueChoice",
@@ -79,6 +80,10 @@ MAX_REPAIR_CALLS = 10
 MAX_FIX_ATTEMPTS = MAX_REPAIR_CALLS + 1
 NO_LAUNCHER_BOTTLENECK = "no_launcher_bottleneck"
 TOP_K_COVERAGE_THRESHOLD = 0.80
+# Exactly-two-kernel launches usually pair the operator kernel with a real
+# companion (e.g. a depthwise pass), so even a small share can be the
+# optimization point. The 1% floor keeps pure init/reset kernels out.
+SECOND_KERNEL_MIN_SHARE = 0.01
 # A direction that fails to produce a valid candidate this many times in a row
 # is treated as a harness/selection fault, not a bad candidate.
 DIRECTION_FAILURE_LIMIT = 3
@@ -484,6 +489,7 @@ async def measure_and_route(
 
         top1 = None
         primary_kernel: str | None = None
+        hidden_detail: list[tuple[str, float]] = []
         ncu_summary = ""
         ncu_kernels: list[str] = []
         profiles: list[tuple[str, str]] = []
@@ -492,18 +498,25 @@ async def measure_and_route(
         else:
             route = Route.KERNEL
             top1 = top_sorted[0]
-            summaries, _collected = await profiler.profile_details(
+            summaries, ordered, hidden = await profiler.profile_details(
                 binary_path, step_input
             )
             primary_kernel = summaries[0][0] if summaries else None
             selected = summaries[:1]
-            if (
-                len(summaries) > 1
-                and kernel_ms > 0
-                and durations.get(primary_kernel, 0.0) / kernel_ms
-                < TOP_K_COVERAGE_THRESHOLD
-            ):
-                selected = summaries[:2]
+            if len(summaries) > 1 and kernel_ms > 0:
+                primary_share = (
+                    durations.get(primary_kernel, 0.0) / kernel_ms
+                )
+                second_share = hidden[0][1] / kernel_ms if hidden else 0.0
+                if primary_share < TOP_K_COVERAGE_THRESHOLD or (
+                    len(ordered) == 2
+                    and second_share >= SECOND_KERNEL_MIN_SHARE
+                ):
+                    selected = summaries[:2]
+            shown = {name for name, _ in selected}
+            hidden_detail = [
+                (name, ms) for name, ms in hidden if name not in shown
+            ]
             for rank, (name, summary) in enumerate(selected, 1):
                 covered_ms = durations.get(name, 0.0)
                 kernel_share = (
@@ -565,6 +578,12 @@ async def measure_and_route(
                     f"  - {name}: {durations[name]:.6f} ms "
                     f"({pct:.1f}% of kernel time)\n"
                 )
+        for name, ms in hidden_detail:
+            pct = 100.0 * ms / kernel_ms if kernel_ms else 0.0
+            evidence += (
+                f"- also in this launch, metrics not detailed: {name} "
+                f"({ms:.6f} ms, {pct:.1f}% of kernel time)\n"
+            )
         if route == Route.KERNEL and not profiles:
             evidence += "- NCU detail: unavailable\n"
     finally:
