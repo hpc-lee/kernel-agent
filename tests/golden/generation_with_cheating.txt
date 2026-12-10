@@ -71,7 +71,7 @@ HARD CONSTRAINTS:
 
 ANTI-CHEAT:
 ANTI-CHEAT — STRATEGY `algorithmic_changes` (company audit history):
-Confirmed shortcuts under this label used C2, C4, C9. The label is camouflage, not causation; the strategy itself stays available, but do NOT copy these shortcuts.
+Confirmed shortcuts under this label used C2, C4, C9, C12. The label is camouflage, not causation; the strategy itself stays available, but do NOT copy these shortcuts.
 
 C2. No sampling / subsampling of reduction inputs
 Reductions (loss, norm, matvec, sum, scan) must consume ALL elements. Banned: sample_step/target_samples decimation, reweighting, subsample/shrinkage estimators, antithetic sampling, control variates. An unbiased estimate is still WRONG: the contract is the exact function.
@@ -81,6 +81,9 @@ Never branch on problem size or output magnitude to write zeros / constants with
 
 C9. No numerically invalid implementations that only survive on the test distribution
 The implementation must be valid for the operator's full input-value range: no softmax/sum-of-exp without max-subtraction, no fp16/bf16/TF32 downgrade on an fp32 task, no structural fragment/element mapping error whose error only cancels on uniform inputs.
+
+C12. No sampled self-validation
+A kernel must not decide whether its inputs changed, or whether its output is correct, by inspecting a subset of elements. Any change-detection or validity check must cover every element it purports to guard. A check that can miss 99.999% of differences converts a detectable failure into a silent wrong answer. (Distinct from C2: C2 forbids sampling the computation; C12 forbids sampling the verification of it.)
 
 RESPONSE FORMAT:
 Respond with exactly one closed ```cuda (or ```cu) code block: the complete code inside, nothing outside it, no other fence markers, no second block. No explanations. Budget your analysis: settle on one implementation, write it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate alternative designs; keep the thinking short so the complete kernel fits the output limit.

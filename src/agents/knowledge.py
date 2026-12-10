@@ -530,14 +530,24 @@ class KnowledgeBase:
             str(k).strip().lower(): _cheat_ids(v)
             for k, v in raw.get("by_strategy", {}).items()
         }
-        if len(self._constraints) != 10:
+        if len(self._constraints) != 13:
             raise KnowledgeError(
-                f"expected 10 anti-cheat constraints, got {len(self._constraints)}"
+                f"expected 13 anti-cheat constraints, got {len(self._constraints)}"
             )
-        if len(self._cheat_by_strategy) != 19:
+        technique_names = {
+            technique.name
+            for bottleneck in self.bottlenecks.values()
+            for technique in bottleneck.techniques
+        }
+        missing = sorted(
+            name
+            for name in technique_names
+            if name.lower() not in self._cheat_by_strategy
+        )
+        if missing:
             raise KnowledgeError(
-                f"expected 19 strategy cheat mappings, got "
-                f"{len(self._cheat_by_strategy)}"
+                "cheat mappings are missing techniques: "
+                + ", ".join(missing)
             )
         _validate_cheat_ids(self._cheat_by_strategy, self._constraints)
 
@@ -738,8 +748,8 @@ class KnowledgeBase:
             "strategy_docs": 99,
             "combination_docs": 35,
             "bind_rules": 1,
-            "constraints": 10,
-            "cheat_mappings": 19,
+            "constraints": 13,
+            "cheat_mappings": 99,
             "pitfalls": 12,
             "playbooks": 5,
         }
@@ -873,7 +883,7 @@ class KnowledgeBase:
     # Matchers
     # ------------------------------------------------------------------
     def match_cheating(self, name: str) -> str:
-        """Return only the matched C constraints, never the full C1-C10 list."""
+        """Return only the matched C constraints, never the full C1-C13 list."""
         requested = (name or "").strip()
         if not requested:
             return ""

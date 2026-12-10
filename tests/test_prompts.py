@@ -594,11 +594,12 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("C2.", injected.text)
         self.assertIn("C4.", injected.text)
         self.assertIn("C9.", injected.text)
+        self.assertIn("C12.", injected.text)
         self.assertNotIn("C1.", injected.text)
         self.assertIn("Do NOT include torch/ATen headers", injected.text)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
 
-        clean = build_generation_prompt(
+        narrow = build_generation_prompt(
             self.kb,
             bottleneck="memory_bandwidth_saturated",
             route="kernel",
@@ -610,14 +611,17 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
             ncu_summary=NCU,
         )
-        self.assertNotIn("ANTI-CHEAT", self.names(clean))
+        self.assertIn("ANTI-CHEAT", self.names(narrow))
+        self.assertIn("C2.", narrow.text)
+        self.assertNotIn("C4.", narrow.text)
+        self.assertNotIn("C9.", narrow.text)
 
     def test_generation_demands_full_value_range_for_every_strategy(self):
         """The range rule is a correctness contract, not an audit finding.
 
-        It must reach strategies with no anti-cheat mapping too:
-        tensor_core_utilization has none, yet an fp16 hi/lo GEMM can overflow
-        there on large inputs.
+        It must reach every strategy, including ones whose anti-cheat mapping
+        is narrow: tensor_core_utilization can still overflow an fp16 hi/lo
+        GEMM on large inputs.
         """
         for technique in ("tensor_core_utilization", "vectorized_memory_access"):
             with self.subTest(technique=technique):
@@ -633,7 +637,6 @@ class PromptBoundaryTests(unittest.TestCase):
                     gpu_info=GPU,
                     ncu_summary=NCU,
                 )
-                self.assertNotIn("ANTI-CHEAT", self.names(prompt))
                 self.assertIn("FULL value range", prompt.text)
                 self.assertIn("Do not infer an input range", prompt.text)
                 self.assertIn("fp16/fp8 have a narrower exponent", prompt.text)

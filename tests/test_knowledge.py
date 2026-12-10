@@ -1,4 +1,7 @@
+import json
 import re
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -6,6 +9,7 @@ from src.agents.errors import FailureKind
 from src.agents.gpu_models import GPU_CAPABILITIES
 from src.agents.knowledge import (
     COMBINATION_SECTIONS,
+    DEFAULT_ROOT,
     STRATEGY_SECTIONS,
     KnowledgeBase,
     KnowledgeError,
@@ -46,12 +50,32 @@ class KnowledgeLoadTests(unittest.TestCase):
             "strategy_docs": 99,
             "combination_docs": 35,
             "bind_rules": 1,
-            "constraints": 10,
-            "cheat_mappings": 19,
+            "constraints": 13,
+            "cheat_mappings": 99,
             "pitfalls": 12,
             "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
+
+    def test_new_anti_cheat_constraints_are_loaded(self):
+        for cid in ("C11", "C12", "C13"):
+            self.assertIn(cid, self.kb._constraints)
+            self.assertTrue(self.kb._constraints[cid]["text"])
+
+    def test_missing_technique_mapping_fails_to_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "knowledge_base"
+            shutil.copytree(DEFAULT_ROOT, root)
+            path = root / "cheating_by_strategy.json"
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["by_strategy"].pop("cuda_graphs")
+            path.write_text(
+                json.dumps(raw, indent=2), encoding="utf-8"
+            )
+            with self.assertRaises(KnowledgeError) as ctx:
+                KnowledgeBase.load(root)
+        self.assertIn("missing techniques", str(ctx.exception))
+        self.assertIn("cuda_graphs", str(ctx.exception))
 
     def test_playbooks_are_loaded_with_known_techniques(self):
         for family in ("scan", "conv", "norm", "pooling", "elementwise"):
@@ -599,7 +623,10 @@ class KnowledgeLoadTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertIsNone(self.kb.strategy_doc(name))
-        self.assertIn("C1.", self.kb.match_cheating("fused_operations"))
+        trust = self.kb.match_cheating("fused_operations")
+        self.assertIn("C2.", trust)
+        self.assertIn("C8.", trust)
+        self.assertIn("C11.", trust)
 
     def test_combinations_have_unique_members_and_one_route(self):
         routes_by_technique = {}
@@ -710,6 +737,20 @@ class MatcherTests(unittest.TestCase):
         self.assertIn("C9.", text)
         self.assertNotIn("C1.", text)
 
+    def test_cuda_graphs_matches_cross_call_constraints(self):
+        text = self.kb.match_cheating("cuda_graphs")
+        self.assertIn("C6.", text)
+        self.assertIn("C10.", text)
+        self.assertIn("C11.", text)
+
+    def test_occupancy_memory_codesign_matches_output_stores(self):
+        text = self.kb.match_cheating("occupancy_memory_codesign")
+        self.assertIn("C8.", text)
+
+    def test_algorithmic_changes_matches_sampled_self_validation(self):
+        text = self.kb.match_cheating("algorithmic_changes")
+        self.assertIn("C12.", text)
+
     def test_combination_cheat_union(self):
         text = self.kb.match_cheating("splitk_reduction")
         self.assertIn("inherited", text.lower())
@@ -723,7 +764,9 @@ class MatcherTests(unittest.TestCase):
         self.assertTrue(
             text.startswith("ANTI-CHEAT — COMBINATION `api_overhead_stack`")
         )
-        self.assertIn("C1.", text)
+        self.assertIn("C6.", text)
+        self.assertIn("C10.", text)
+        self.assertIn("C11.", text)
 
     def test_unknown_strategy_cheat_is_empty(self):
         self.assertEqual(self.kb.match_cheating("not_a_strategy"), "")
