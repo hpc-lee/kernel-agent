@@ -1132,6 +1132,58 @@ class PromptBoundaryTests(unittest.TestCase):
             "These are the exact declarations", section.text
         )
 
+    def _budget_prompt(self, card="", example="", excerpt="Use wgmma."):
+        return build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt=excerpt,
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            cute_card=card,
+            cute_example=example,
+            cute_example_provenance=(
+                "examples/x.cu:1-2" if example else ""
+            ),
+        )
+
+    def test_generation_budget_trims_card_then_anchor_then_document(self):
+        card_dropped = self._budget_prompt(
+            card="C" * 20000, example="E" * 100
+        )
+        names = [section.name for section in card_dropped.sections]
+        self.assertNotIn("CUTE API CARD", names)
+        self.assertTrue(
+            any(name.startswith("REFERENCE USAGE") for name in names)
+        )
+        self.assertLessEqual(card_dropped.char_count, 24000)
+
+        both_dropped = self._budget_prompt(
+            card="C" * 20000, example="E" * 20000
+        )
+        names = [section.name for section in both_dropped.sections]
+        self.assertNotIn("CUTE API CARD", names)
+        self.assertFalse(
+            any(name.startswith("REFERENCE USAGE") for name in names)
+        )
+        self.assertLessEqual(both_dropped.char_count, 24000)
+
+        clipped = self._budget_prompt(
+            card="C" * 20000,
+            example="E" * 20000,
+            excerpt="D" * 40000,
+        )
+        names = [section.name for section in clipped.sections]
+        self.assertNotIn("CUTE API CARD", names)
+        self.assertFalse(
+            any(name.startswith("REFERENCE USAGE") for name in names)
+        )
+        self.assertIn("... (truncated) ...", clipped.text)
+        self.assertLessEqual(clipped.char_count, 24000)
+
     def test_generation_injects_reference_usage_with_provenance(self):
         common = dict(
             kb=self.kb,

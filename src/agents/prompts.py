@@ -40,6 +40,9 @@ __all__ = [
 # Shared by the generation, repair and reformat prompts: CUTLASS/CuTe are
 # header-only building blocks, not a finished operator. Keep all three
 # copies identical so the model sees one contract.
+# Generation prompts are capped; the trim order is card -> anchor -> doc.
+_MAX_GENERATION_CHARS = 24000
+
 CUTLASS_RULES = (
     "- CUTLASS and CuTe ARE allowed as header-only building blocks (layout "
     "algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished "
@@ -1374,7 +1377,46 @@ def build_generation_prompt(
             "the thinking short so the complete kernel fits the output limit.",
         ),
     ]
-    return _make_prompt("generation", sections)
+    return _fit_generation_budget(_make_prompt("generation", sections))
+
+
+def _fit_generation_budget(prompt: Prompt) -> Prompt:
+    """Enforce the generation cap: drop card, then anchor, then clip docs."""
+    if prompt.char_count <= _MAX_GENERATION_CHARS:
+        return prompt
+    sections = [
+        section
+        for section in prompt.sections
+        if section.name != "CUTE API CARD"
+    ]
+    prompt = _make_prompt("generation", sections)
+    if prompt.char_count <= _MAX_GENERATION_CHARS:
+        return prompt
+    sections = [
+        section
+        for section in sections
+        if not section.name.startswith("REFERENCE USAGE")
+    ]
+    prompt = _make_prompt("generation", sections)
+    if prompt.char_count <= _MAX_GENERATION_CHARS:
+        return prompt
+    for index, section in enumerate(sections):
+        if section.name != "APPLY THIS TECHNIQUE":
+            continue
+        excess = prompt.char_count - _MAX_GENERATION_CHARS
+        target = max(80, len(section.text) - excess - 64)
+        if target < len(section.text):
+            sections[index] = PromptSection(
+                section.name, _clip_text(section.text, target)
+            )
+        break
+    prompt = _make_prompt("generation", sections)
+    if prompt.char_count <= _MAX_GENERATION_CHARS:
+        return prompt
+    # The remaining sections alone exceed the cap; clip the rendered text as
+    # the last resort so the budget is never violated.
+    text = _clip_text(prompt.text, _MAX_GENERATION_CHARS)
+    return Prompt(prompt.name, prompt.sections, text, len(text))
 
 
 def _repair_scope(route: str, target_kernel: str) -> str:

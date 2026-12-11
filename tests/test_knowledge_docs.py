@@ -212,6 +212,28 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
                 f"{name}: expected at least two arch families, got {families}",
             )
 
+    def test_mapping_documents_describe_stages_not_copyable_calls(self):
+        forbidden = (
+            "gemm(tiled_mma",
+            "partition_fragment_A(",
+            "partition_fragment_B(",
+            "partition_fragment_C(",
+            "make_fragment_A(",
+            "make_fragment_B(",
+            "cp_async_wait<",
+            "make_tiled_mma(",
+            "make_tma_atom(",
+            "make_tiled_copy(",
+            "partition_A(",
+            "partition_B(",
+        )
+        for name in sorted(SCOPED_DOCS):
+            text = self.docs[name]
+            for pattern in forbidden:
+                self.assertNotIn(
+                    pattern, text, f"{name}: {pattern}"
+                )
+
     def test_mapping_has_a_fallback_bullet(self):
         for name, text in self.docs.items():
             bounds = self.mapping_bounds(text)
