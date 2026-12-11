@@ -1184,6 +1184,32 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("... (truncated) ...", clipped.text)
         self.assertLessEqual(clipped.char_count, 24000)
 
+    def test_generation_injects_fragment_api_and_contract(self):
+        common = dict(
+            kb=self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="Use wgmma.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+        )
+        prompt = build_generation_prompt(
+            **common, fragment_api="KA API TEXT"
+        )
+        names = self.names(prompt)
+        self.assertIn("FRAGMENT API", names)
+        self.assertIn("FRAGMENT CONTRACT", names)
+        self.assertIn("KA API TEXT", prompt.text)
+        self.assertIn(
+            "Do NOT write CuTe calls yourself", prompt.text
+        )
+        self.assertIn("ka::launch<ka::Cfg<...>>", prompt.text)
+        without = build_generation_prompt(**common)
+        self.assertNotIn("FRAGMENT API", self.names(without))
+
     def test_generation_injects_reference_usage_with_provenance(self):
         common = dict(
             kb=self.kb,

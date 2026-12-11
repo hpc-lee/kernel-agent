@@ -43,6 +43,13 @@ __all__ = [
 # Generation prompts are capped; the trim order is card -> anchor -> doc.
 _MAX_GENERATION_CHARS = 24000
 
+FRAGMENT_CONTRACT = (
+    "Do NOT write CuTe calls yourself. Include <ka/ka_cute.hpp>, choose "
+    "the fragment and its Cfg parameters, and call "
+    "ka::launch<ka::Cfg<...>>(...). If the fragment is unavailable on this "
+    "target, fall back to the PTX path."
+)
+
 CUTLASS_RULES = (
     "- CUTLASS and CuTe ARE allowed as header-only building blocks (layout "
     "algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished "
@@ -1174,6 +1181,7 @@ def build_generation_prompt(
     cute_card: str = "",
     cute_example: str = "",
     cute_example_provenance: str = "",
+    fragment_api: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1251,6 +1259,11 @@ def build_generation_prompt(
             )
             if cute_example
             else "",
+        ),
+        _section("FRAGMENT API", fragment_api),
+        _section(
+            "FRAGMENT CONTRACT",
+            FRAGMENT_CONTRACT if fragment_api else "",
         ),
         _section(
             "PREVIOUS ATTEMPT ON THIS TECHNIQUE",

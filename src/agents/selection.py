@@ -996,6 +996,7 @@ async def generate(
     attempt_diff: str = "",
     cute_example: str = "",
     cute_example_provenance: str = "",
+    fragment_api: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1019,6 +1020,7 @@ async def generate(
         attempt_diff=attempt_diff,
         cute_example=cute_example,
         cute_example_provenance=cute_example_provenance,
+        fragment_api=fragment_api,
     )
     text = await chat.complete(
         prompt.text, step=step, purpose="generate"    )

@@ -14,6 +14,7 @@ from src.agents import (
     artifacts,
     cute_api,
     cute_examples,
+    cute_fragment,
     cute_index,
     cute_probe,
 )
@@ -145,8 +146,20 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
             return_value=False
         )
+        # Keep the pre-fragment card/example path in the existing tests.
+        # Fragment-specific tests override this inner patch.
+        self.fragment_patch = patch.object(
+            cute_fragment,
+            "usable",
+            return_value={
+                "ka_gemm_stage1": "unavailable in tests",
+                "ka_gemm_pipeline": "unavailable in tests",
+            },
+        )
+        self.fragment_patch.start()
 
     def tearDown(self):
+        self.fragment_patch.stop()
         self.tmp.cleanup()
 
     async def _initialize(self, code="__global__ void k(){}\n", e2e=1.0):
@@ -702,6 +715,164 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         reference.assert_not_called()
         self.assertEqual(
             generate.await_args.kwargs["cute_example"], ""
+        )
+
+    async def test_gemm_fragment_replaces_card_and_example(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="card")
+        reference = Mock(return_value=("example", "x.cu:1-2"))
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
+        ), patch.object(
+            cute_api, "card_for", card_for
+        ), patch.object(
+            cute_examples, "reference_for", reference
+        ), patch.object(
+            cute_fragment,
+            "usable",
+            return_value={
+                "ka_gemm_stage1": "ok",
+                "ka_gemm_pipeline": "boom",
+            },
+        ), patch.object(
+            cute_fragment, "fragment_api", return_value="KA API"
+        ):
+            await self.agent.run()
+        card_for.assert_not_called()
+        reference.assert_not_called()
+        kwargs = generate.await_args.kwargs
+        self.assertIn("KA API", kwargs["fragment_api"])
+        self.assertIn(
+            "Available on this host: ka_gemm_stage1",
+            kwargs["fragment_api"],
+        )
+        self.assertEqual(kwargs["cute_card"], "")
+        self.assertEqual(kwargs["cute_example"], "")
+        self.assertTrue(
+            any(
+                "ka fragment unavailable: ka_gemm_pipeline" in message
+                for _, message in self.agent.agent_logger.messages
+            )
+        )
+
+    async def test_unavailable_fragments_keep_the_card_and_log(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="Target SM: sm_86 card")
+        reference = Mock(return_value=("example", "x.cu:1-2"))
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
+        ), patch.object(
+            cute_api, "card_for", card_for
+        ), patch.object(
+            cute_api,
+            "compatible_arches",
+            return_value=frozenset({"generic", "sm80"}),
+        ), patch.object(
+            cute_api,
+            "atom_entries",
+            return_value=[{"name": "SM80_ATOM"}],
+        ), patch.object(
+            cute_examples, "reference_for", reference
+        ), patch.object(
+            cute_fragment,
+            "usable",
+            return_value={
+                "ka_gemm_stage1": "err1",
+                "ka_gemm_pipeline": "err2",
+            },
+        ):
+            await self.agent.run()
+        card_for.assert_called_once()
+        reference.assert_called_once()
+        kwargs = generate.await_args.kwargs
+        self.assertEqual(kwargs["fragment_api"], "")
+        self.assertTrue(
+            kwargs["cute_card"].startswith("Target SM: sm_86 card")
+        )
+        messages = [
+            message for _, message in self.agent.agent_logger.messages
+        ]
+        self.assertTrue(
+            any("ka fragment unavailable: ka_gemm_stage1" in m for m in messages)
+        )
+        self.assertTrue(
+            any("ka fragment unavailable: ka_gemm_pipeline" in m for m in messages)
+        )
+
+    async def test_non_gemm_cute_technique_does_not_probe_fragments(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "shared_memory_tiled_swizzle", "single", "", "g"
+            )
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        reference = Mock(return_value=("example", "x.cu:1-2"))
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
+        ), patch.object(
+            cute_examples, "reference_for", reference
+        ), patch.object(cute_fragment, "usable") as usable:
+            await self.agent.run()
+        usable.assert_not_called()
+        self.assertEqual(
+            generate.await_args.kwargs["fragment_api"], ""
         )
 
     async def test_unverified_probe_keeps_the_card_with_a_notice(self):

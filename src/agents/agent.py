@@ -13,6 +13,7 @@ from . import (
     artifacts,
     cute_api,
     cute_examples,
+    cute_fragment,
     cute_guard,
     cute_index,
     cute_probe,
@@ -150,6 +151,7 @@ class KernelAgent:
         self._cute_probe_message: str | None = None
         self._cute_probe_notice: str | None = None
         self._cute_verified_shape: str | None = None
+        self._ka_fragments: dict[str, str] | None = None
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -819,6 +821,17 @@ class KernelAgent:
         )
         self.agent_logger.error(self._cute_probe_message)
 
+    def _ka_fragment_statuses(self) -> dict[str, str]:
+        """Probe the fragments once and log every unavailable one."""
+        if self._ka_fragments is None:
+            self._ka_fragments = cute_fragment.usable(self.gpu_sm)
+            for fragment_id, status in self._ka_fragments.items():
+                if status != "ok":
+                    self.agent_logger.warning(
+                        f"ka fragment unavailable: {fragment_id} ({status})"
+                    )
+        return self._ka_fragments
+
     # ------------------------------------------------------------------
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
@@ -1141,7 +1154,25 @@ class KernelAgent:
                 in_cute_scope = choice.name in cute_api.TECHNIQUE_FAMILIES
                 cute_example = ""
                 cute_example_provenance = ""
-                if in_cute_scope:
+                fragment_api = ""
+                gemm_scope = (
+                    in_cute_scope
+                    and cute_fragment.gemm_technique(choice.name)
+                )
+                if gemm_scope and not self._cute_probe_message:
+                    statuses = self._ka_fragment_statuses()
+                    available = [
+                        fragment_id
+                        for fragment_id, status in statuses.items()
+                        if status == "ok"
+                    ]
+                    api = cute_fragment.fragment_api()
+                    if available and api:
+                        fragment_api = (
+                            f"{api}\n\nAvailable on this host: "
+                            + ", ".join(available)
+                        )
+                if in_cute_scope and not fragment_api:
                     cute_card = self._cute_probe_message or cute_api.card_for(
                         self.gpu_sm, [choice.name]
                     )
@@ -1195,6 +1226,10 @@ class KernelAgent:
                                 )
                 else:
                     cute_card = ""
+                if fragment_api:
+                    cute_card = ""
+                    cute_example = ""
+                    cute_example_provenance = ""
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -1214,6 +1249,7 @@ class KernelAgent:
                     cute_card=cute_card,
                     cute_example=cute_example,
                     cute_example_provenance=cute_example_provenance,
+                    fragment_api=fragment_api,
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code
