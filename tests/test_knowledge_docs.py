@@ -27,6 +27,17 @@ SCOPED_DOCS = {
 
 MAPPING_HEADING = "\n### CuTe mapping\n"
 ATOM = re.compile(r"SM\d+_[A-Za-z0-9_]+")
+# Non-template atoms that are legal as bare names in a table cell.
+BARE_TABLE_ATOMS = {
+    "SM80_16x8x8_F32TF32TF32F32_TN",
+    "SM80_16x8x16_F32F16F16F32_TN",
+    "SM90_TMA_LOAD",
+    "SM90_TMA_LOAD_MULTICAST",
+    "SM90_TMA_STORE",
+    "SM100_TMA_2SM_LOAD",
+    "SM100_UTCCP_4x32dp128bit",
+    "SM100_UTCCP_4x32dp128bit_2cta",
+}
 ARCH_FAMILIES = (
     (re.compile(r"sm_8\d", re.I), "sm_8x"),
     (re.compile(r"sm_9\d", re.I), "sm_9x"),
@@ -134,6 +145,23 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
                     mapping[match.end() :].startswith("<GMMA::Major::"),
                     f"{name}: {atom} needs explicit GMMA::Major arguments",
                 )
+
+    def test_table_atoms_are_constructible(self):
+        for name, text in self.docs.items():
+            for line_number, line in enumerate(text.splitlines(), 1):
+                if not line.lstrip().startswith("|"):
+                    continue
+                for match in ATOM.finditer(line):
+                    atom = match.group(0)
+                    if atom in BARE_TABLE_ATOMS:
+                        continue
+                    following = line[match.end() :].lstrip()[:1]
+                    self.assertIn(
+                        following,
+                        ("{", "<"),
+                        f"{name}:{line_number}: {atom} must be a "
+                        "constructible expression",
+                    )
 
     def test_templated_atoms_are_instantiated(self):
         patterns = {}
