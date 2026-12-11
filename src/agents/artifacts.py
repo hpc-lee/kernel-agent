@@ -197,22 +197,13 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
-    base_kernel_ms=None,
-    base_non_kernel_ms=None,
 ) -> None:
     """Append one committed-version row.
 
-    ``e2e_ms`` is the committed candidate's end-to-end time.
-    ``base_kernel_ms`` / ``base_non_kernel_ms`` are the incumbent's NCU
-    profile (sum of kernel durations / the non-kernel remainder) taken at the
-    step start - the profile that drove this decision.  The candidate itself
-    is measured e2e only, never profiled with NCU, so the base values are
-    null whenever NCU data is unavailable (never 0 or an estimate).
-
-    ``kernel_ms`` / ``non_kernel_ms`` describe the committed code itself and
-    stay null here: ``update_version_profile`` fills them from the first
-    profile of this version (taken by the next step on the same code), with
-    ``profiled_step`` naming the step that took it.
+    ``e2e_ms`` is the only timing measured at commit.  ``kernel_ms``,
+    ``non_kernel_ms`` and ``profiled_step`` stay null: they describe this
+    version's own NCU profile and are filled by ``update_version_profile``
+    once a later step profiles the committed code.
     """
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -227,8 +218,6 @@ def log_version(
             "kernel_ms": None,
             "non_kernel_ms": None,
             "profiled_step": None,
-            "base_kernel_ms": base_kernel_ms,
-            "base_non_kernel_ms": base_non_kernel_ms,
             "message": message,
         },
     )
@@ -285,8 +274,6 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
-    base_kernel_ms=None,
-    base_non_kernel_ms=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -300,8 +287,6 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
-        base_kernel_ms=base_kernel_ms,
-        base_non_kernel_ms=base_non_kernel_ms,
     )
     return target
 

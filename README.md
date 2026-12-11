@@ -140,7 +140,7 @@ your checkout if it lives elsewhere.
 output/<OUTPUT_MODEL_NAME>/<experiment>/<operator>/
 ├── state.json                 # resume checkpoint
 ├── V0/, V1/, .../init.cu     # committed versions (V0 = seed)
-├── versions.jsonl             # committed versions: e2e, own profile, base profile
+├── versions.jsonl             # committed versions: e2e + own profile
 ├── optimization_log.jsonl     # every step: bottleneck, technique, outcome, e2e
 ├── run.log                    # per-operator log
 ├── harness/                   # frozen driver copies used for every compile
@@ -150,12 +150,11 @@ output/<OUTPUT_MODEL_NAME>/<experiment>/<operator>/
 
 `optimization_log.jsonl` has one row per step; a committed or no-commit row
 carries the candidate's measured `e2e_ms` and `speedup`, while failed or
-aborted rows leave both null. In `versions.jsonl`, `e2e_ms` is the committed
-candidate's measurement, `base_kernel_ms`/`base_non_kernel_ms` are the
-incumbent profile that drove the decision (null if NCU was unavailable), and
-`kernel_ms`/`non_kernel_ms` are the committed code's own profile: they are
-null at commit and filled by the next step's measurement of that version,
-with `profiled_step` naming the step that took the profile.
+aborted rows leave both null. Each `versions.jsonl` row is one committed
+version: `e2e_ms` is measured at commit, while `kernel_ms`/`non_kernel_ms`
+are that version's own profile - null at commit and filled by the next
+step's measurement of the version, with `profiled_step` naming the step that
+took it. The previous version's timings are read from its own row.
 
 ## Tests and validation
 

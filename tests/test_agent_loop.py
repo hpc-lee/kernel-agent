@@ -438,7 +438,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
 
-    async def test_commit_row_keeps_only_the_base_profile(self):
+    async def test_commit_row_has_no_own_profile_yet(self):
         await self._initialize()
         self.agent.num_iterations = 1
         patches = self._loop_patches(
@@ -463,8 +463,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(v1["kernel_ms"])
         self.assertIsNone(v1["non_kernel_ms"])
         self.assertIsNone(v1["profiled_step"])
-        self.assertEqual(v1["base_kernel_ms"], 0.9)
-        self.assertEqual(v1["base_non_kernel_ms"], 0.1)
+        self.assertNotIn("base_kernel_ms", v1)
+        self.assertNotIn("base_non_kernel_ms", v1)
 
     async def test_next_step_backfills_the_committed_version(self):
         await self._initialize()

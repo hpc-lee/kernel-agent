@@ -32,8 +32,6 @@ class ArtifactTests(unittest.TestCase):
         self.assertIsNone(entry["kernel_ms"])
         self.assertIsNone(entry["non_kernel_ms"])
         self.assertIsNone(entry["profiled_step"])
-        self.assertIsNone(entry["base_kernel_ms"])
-        self.assertIsNone(entry["base_non_kernel_ms"])
         self.assertNotIn("gate", entry)
         self.assertNotIn("verified", entry)
         self.assertTrue(entry["time"])
@@ -84,8 +82,6 @@ class ArtifactTests(unittest.TestCase):
             technique="t",
             e2e_ms=1.2,
             message="committed",
-            base_kernel_ms=0.9,
-            base_non_kernel_ms=0.3,
         )
         removed = (
             "driver_sha",
@@ -114,13 +110,11 @@ class ArtifactTests(unittest.TestCase):
         for key in ("kernel_ms", "non_kernel_ms"):
             self.assertNotIn(key, log_entry)
         self.assertEqual(version_entry["e2e_ms"], 1.2)
-        # The commit row carries the incumbent (base) profile only; the
-        # version's own profile is backfilled by the next step.
+        # Only e2e is measured at commit; the version's own profile is
+        # backfilled by the next step.
         self.assertIsNone(version_entry["kernel_ms"])
         self.assertIsNone(version_entry["non_kernel_ms"])
         self.assertIsNone(version_entry["profiled_step"])
-        self.assertEqual(version_entry["base_kernel_ms"], 0.9)
-        self.assertEqual(version_entry["base_non_kernel_ms"], 0.3)
 
     def test_update_version_profile_fills_the_matching_row(self):
         for version, e2e in ((0, 1.2), (1, 0.8)):
@@ -132,8 +126,6 @@ class ArtifactTests(unittest.TestCase):
                 technique="t",
                 e2e_ms=e2e,
                 message="m",
-                base_kernel_ms=0.9,
-                base_non_kernel_ms=0.3,
             )
         path = self.folder / "versions.jsonl"
         artifacts.update_version_profile(self.folder, 1, 0.7, 0.1, 2)
@@ -163,6 +155,9 @@ class ArtifactTests(unittest.TestCase):
             "e2e_ms": 1.0,
             "kernel_ms": None,
             "non_kernel_ms": None,
+            # Written by an older revision; readers must tolerate it.
+            "base_kernel_ms": 0.8,
+            "base_non_kernel_ms": 0.2,
             "message": "seed",
         }
         path.write_text(json.dumps(old) + "\n", encoding="utf-8")
@@ -171,7 +166,6 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(row["kernel_ms"], 0.9)
         self.assertEqual(row["non_kernel_ms"], 0.1)
         self.assertEqual(row["profiled_step"], 1)
-        self.assertIsNone(row.get("base_kernel_ms"))
         # An unknown version is a no-op, not an error.
         before = path.read_bytes()
         artifacts.update_version_profile(self.folder, 99, 1.0, 0.0, 2)

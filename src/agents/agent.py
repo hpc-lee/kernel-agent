@@ -713,10 +713,10 @@ class KernelAgent:
     def _backfill_version_profile(self, code: str, measurement) -> None:
         """Give the last committed version its own profile, once.
 
-        A commit row carries only the incumbent's profile (``base_*``); the
-        committed code itself is profiled when the next step measures the
-        then-current code.  That first measurement fills the version row with
-        its own kernel/non-kernel times and the step that took them.
+        A commit row has no profile of its own; the committed code itself is
+        profiled when the next step measures the then-current code.  That
+        first measurement fills the version row with its own kernel/non-kernel
+        times and the step that took them.
         """
         if measurement.kernel_ms is None or self.version_count <= 0:
             return
@@ -1282,11 +1282,6 @@ class KernelAgent:
                     version=self.version_count,
                     code=validation.code,
                     e2e_ms=candidate_e2e,
-                    # Step-start incumbent profiling: the candidate itself
-                    # was measured e2e only, never profiled with NCU. Its own
-                    # profile is backfilled by the next step's measurement.
-                    base_kernel_ms=measurement.kernel_ms,
-                    base_non_kernel_ms=measurement.non_kernel_ms,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     message=(
