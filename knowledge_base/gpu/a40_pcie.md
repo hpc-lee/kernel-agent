@@ -22,7 +22,7 @@
 | TF32 Tensor Core | 74.8 | 149.6 |
 | FP16 Tensor Core | 149.7 | 299.4 |
 | BF16 Tensor Core | 149.7 | 299.4 |
-| INT8 (TOPS) | 297.3 | 598.6 |
+| INT8 (TOPS) | 299.3 | 598.6 |
 | INT4 (TOPS) | 598.7 | 1,197.4 |
 
 ## Architecture Limits
