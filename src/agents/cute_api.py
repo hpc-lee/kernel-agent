@@ -77,6 +77,9 @@ def card_for(sm: str, techniques: list[str]) -> str:
         families.update(_TECHNIQUE_FAMILIES.get(technique, ()))
     if not families:
         return ""
+    # The skeleton constructors are needed by every CuTe technique: without
+    # make_tiled_mma/make_tensor the atom and partition entries are unusable.
+    families.update({"core", "partition"})
     cards = load_cards(DEFAULT_CARDS_PATH)
     compatible = _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
     chosen = [
