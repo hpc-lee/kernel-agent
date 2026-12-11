@@ -31,11 +31,11 @@ __all__ = [
     "COMBINATION_SECTIONS",
 ]
 
-# Every SM target the GPU table can resolve to; the Applicable SM whitelist
-# may only name these.
+# Every SM target the GPU table can resolve to, plus sm_90: Hopper GPUs
+# default to sm_90a, but TMA/cluster code also compiles for sm_90.
 _GPU_TARGETS = frozenset(
     entry["target"] for entry in GPU_CAPABILITIES.values()
-)
+) | {"sm_90"}
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = REPO_ROOT / "knowledge_base"

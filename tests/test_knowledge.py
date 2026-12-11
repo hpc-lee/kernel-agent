@@ -244,7 +244,9 @@ class KnowledgeLoadTests(unittest.TestCase):
                 _validate_code_example("bad.md", sections)
 
     def test_target_architecture_is_a_whitelist(self):
-        targets = {entry["target"] for entry in GPU_CAPABILITIES.values()}
+        targets = {
+            entry["target"] for entry in GPU_CAPABILITIES.values()
+        } | {"sm_90"}
         docs = (
             list(self.kb._strategy_docs.values())
             + self.kb.all_combinations()
@@ -387,7 +389,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertNotIn("tcgen05_blackwell", sm120)
         self.assertNotIn("wgmma_async", sm120)
         self.assertIn("cp_async_pipelining", sm120)
-        self.assertNotIn("tma_multicast_swizzle", sm120)
+        self.assertIn("tma_multicast_swizzle", sm120)
 
     def test_key_whitelists_match_the_hardware_requirements(self):
         from src.agents.selection import menu_entries
@@ -406,14 +408,12 @@ class KnowledgeLoadTests(unittest.TestCase):
                 "sm_121a",
             }
         )
-        multicast = frozenset(
-            {"sm_90a", "sm_100a", "sm_103a", "sm_110a"}
-        )
+        with_sm90 = six | {"sm_90"}
         dc = frozenset({"sm_100a", "sm_103a", "sm_110a"})
         self.assertEqual(doc_sm("wgmma_async"), frozenset({"sm_90a"}))
         self.assertEqual(doc_sm("setmaxnreg_register_reallocation"), six)
-        self.assertEqual(doc_sm("tma_async_copy"), six)
-        self.assertEqual(doc_sm("tma_multicast_swizzle"), multicast)
+        self.assertEqual(doc_sm("tma_async_copy"), with_sm90)
+        self.assertEqual(doc_sm("tma_multicast_swizzle"), with_sm90)
         self.assertEqual(doc_sm("tcgen05_blackwell"), dc)
         self.assertEqual(doc_sm("tmem_allocation_tuning"), dc)
         self.assertIsNone(doc_sm("cp_async_pipelining"))

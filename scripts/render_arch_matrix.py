@@ -15,11 +15,13 @@ from src.agents.knowledge import KnowledgeBase, applicable  # noqa: E402
 
 OUTPUT = ROOT / "docs" / "knowledge-base-arch-matrix.md"
 
-# Every SM target the GPU table can resolve to.
+# Every SM tier a knowledge-base whitelist may name.  sm_90 is a valid
+# compile target even though the GPU table maps Hopper GPUs to sm_90a.
 SM_TIERS = (
     "sm_80",
     "sm_86",
     "sm_89",
+    "sm_90",
     "sm_90a",
     "sm_100a",
     "sm_103a",
