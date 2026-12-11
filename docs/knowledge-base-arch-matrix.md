@@ -39,7 +39,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | strategy | `cache_access_hints` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `cache_aware_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `cache_blocking_algorithms` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `cluster_geometry_tuning` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `cluster_geometry_tuning` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `compression_techniques` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `constant_memory_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `cooperative_groups` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -79,7 +79,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | strategy | `pipeline_parallelism` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `predicated_execution` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `prefetching_strategies` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `programmatic_dependent_launch` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `programmatic_dependent_launch` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `read_only_cache_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `reduce_synchronization_frequency` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `redundant_access_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -87,7 +87,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | strategy | `register_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `register_pressure_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `resource_balanced_design` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `setmaxnreg_register_reallocation` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `setmaxnreg_register_reallocation` | sm_90a+ | · | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_blocking` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `shared_memory_reuse` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -97,16 +97,16 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | strategy | `stream_compaction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `stream_ordered_allocation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `tail_effect_mitigation` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tcgen05_blackwell` | sm_100a, sm_103a, sm_110a | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| strategy | `tcgen05_blackwell` | sm_100*, sm_103*, sm_110* | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
 | strategy | `temporal_locality_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `tensor_core_precision_tuning` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `tensor_core_utilization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `texture_memory_usage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `thread_block_cluster` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `thread_block_cluster` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `thread_coarsening` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tma_async_copy` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tma_swizzle_bank_conflicts` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `tmem_allocation_tuning` | sm_100a, sm_103a, sm_110a | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| strategy | `tma_async_copy` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tma_swizzle_bank_conflicts` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `tmem_allocation_tuning` | sm_100*, sm_103*, sm_110* | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
 | strategy | `transfer_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `unified_memory_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `variable_scoping_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -114,7 +114,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | strategy | `warp_level_primitives` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `warp_level_synchronization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `warp_reduction_pattern` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| strategy | `warp_specialization` | sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| strategy | `warp_specialization` | sm_90a+ | · | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `warp_tiling` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | strategy | `wgmma_async` | sm_90a | · | · | · | · | ✓ | · | · | · | · | · |
 | strategy | `work_distribution_optimization` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -125,7 +125,7 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | combination | `api_overhead_stack` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `async_sync_elimination` | sm_90a | · | · | · | · | ✓ | · | · | · | · | · |
 | combination | `cache_blocking_prefetch` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `cluster_coordination` | sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| combination | `cluster_coordination` | sm_90+ | · | · | · | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `contiguous_tensor_reduction` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `dead_work_elimination` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `divergence_instruction_balance` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -139,9 +139,9 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 | combination | `pcie_transfer_pipeline` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `setmaxnreg_ws_reallocation` | sm_90a | · | · | · | · | ✓ | · | · | · | · | · |
 | combination | `shared_memory_tiled_swizzle` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| combination | `sm100_gemm_blockscaled_fp8` | sm_100a, sm_103a, sm_110a | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
-| combination | `sm100_gemm_mixed_tma_cpasync` | sm_100a, sm_103a, sm_110a | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
-| combination | `sm100_gemm_tcgen05_mainline` | sm_100a, sm_103a, sm_110a | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm100_gemm_blockscaled_fp8` | sm_100*, sm_103*, sm_110* | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm100_gemm_mixed_tma_cpasync` | sm_100*, sm_103*, sm_110* | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
+| combination | `sm100_gemm_tcgen05_mainline` | sm_100*, sm_103*, sm_110* | · | · | · | · | · | ✓ | ✓ | ✓ | · | · |
 | combination | `sm80_gemm_cpasync_multistage` | all | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | combination | `sm90_gemm_cpasync_warpspecialized` | sm_90a | · | · | · | · | ✓ | · | · | · | · | · |
 | combination | `sm90_gemm_mixed_input` | sm_90a | · | · | · | · | ✓ | · | · | · | · | · |
@@ -170,6 +170,6 @@ Generated from each document's `Target architecture` whitelist; rerun `python3 s
 ## Semantics
 
 - `Target architecture: all` means every supported SM.
-- Otherwise the value is an explicit whitelist: an SM is selectable only when it appears in the list. There is no numeric-floor or architecture-family inference.
+- Otherwise the value is a capability whitelist: exact targets (`sm_90a`), family prefixes (`sm_90*`), and/or numeric floors (`sm_90+`). A floor matches the same or a later generation; an `a` in the floor also requires the target's `a` suffix.
 - Multiple entries are alternatives; the whitelist itself is the complete set.
 - An empty `gpu_sm` disables filtering inside `applicable`; the runtime refuses to start with an empty `GPU_SM`, so production runs are always filtered.

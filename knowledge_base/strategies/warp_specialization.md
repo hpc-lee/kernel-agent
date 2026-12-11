@@ -1,7 +1,7 @@
 # warp_specialization
 
 ## Overview
-- Target architecture: sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
+- Target architecture: sm_90a+
 - Bottleneck type: compute throughput / latency overlap (loads and compute contend for the same instruction slots in one warp)
 
 ## Principle

@@ -1,7 +1,7 @@
 # tcgen05_blackwell
 
 ## Overview
-- Target architecture: sm_100a, sm_103a, sm_110a
+- Target architecture: sm_100*, sm_103*, sm_110*
 - Bottleneck type: compute throughput (the wgmma mode of 4th-generation Tensor Cores cannot saturate Blackwell peak throughput)
 - PTX scope: `tcgen05.mma` / `tcgen05.alloc` target sm_100a, sm_101a and sm_103a (plus the family-specific sm_100f / sm_101f / sm_110f), **not sm_120a**; sm_120 (consumer Blackwell) cannot use tcgen05 and falls back to `mma.sync`.
 

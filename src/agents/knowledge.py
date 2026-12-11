@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Optional
 
 from .errors import FailureKind
-from .gpu_models import GPU_CAPABILITIES
 
 __all__ = [
     "KnowledgeError",
@@ -30,12 +29,6 @@ __all__ = [
     "STRATEGY_SECTIONS",
     "COMBINATION_SECTIONS",
 ]
-
-# Every SM target the GPU table can resolve to, plus sm_90: Hopper GPUs
-# default to sm_90a, but TMA/cluster code also compiles for sm_90.
-_GPU_TARGETS = frozenset(
-    entry["target"] for entry in GPU_CAPABILITIES.values()
-) | {"sm_90"}
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = REPO_ROOT / "knowledge_base"
@@ -226,23 +219,26 @@ def _target_arch(overview: str) -> str:
 def parse_applicable_sm(
     source: str, sections: dict[str, str]
 ) -> tuple[str, frozenset[str] | None]:
-    """Parse the one ``Target architecture`` line as an SM whitelist.
+    """Parse the one ``Target architecture`` line as a capability whitelist.
 
     The value is ``all`` (every supported SM) or a comma-separated list of
-    GPU targets.  The line is the machine-readable filtering source, so
-    prose, floors (``+``), parentheses and unknown targets are load errors.
+    tokens: an exact target (``sm_90a``), a family prefix (``sm_90*``), or
+    a numeric floor (``sm_90+``).  Prose, parentheses and syntactically
+    malformed tokens are load errors; the token set is not restricted to
+    the GPUs known today, so a whitelist can cover a future family.
     Returns the raw value (for display) and the parsed set (``None`` = all).
     """
     value = _target_arch(sections.get("Overview", ""))
     value = re.sub(r"^[\s`*\-]+", "", value or "")
-    value = re.sub(r"[\s`*]+$", "", value)
+    # Keep a trailing '*' : it is part of a family token such as sm_100*.
+    value = re.sub(r"[\s`]+$", "", value)
     if not value:
         raise KnowledgeError(
             f"{source}: Overview is missing a 'Target architecture:' line"
         )
     if value.lower() == "all":
         return "all", None
-    if any(ch in value for ch in "+()<>") or "hopper" in value.lower():
+    if any(ch in value for ch in "()<>") or "hopper" in value.lower():
         raise KnowledgeError(
             f"{source}: Target architecture must be 'all' or a "
             f"comma-separated SM whitelist, got {value!r}"
@@ -253,10 +249,16 @@ def parse_applicable_sm(
             f"{source}: Target architecture has an empty SM entry: "
             f"{value!r}"
         )
-    unknown = sorted({token for token in tokens if token not in _GPU_TARGETS})
-    if unknown:
+    invalid = sorted(
+        {
+            token
+            for token in tokens
+            if not re.fullmatch(r"sm_\d{2,3}[a-z]?[*+]?", token)
+        }
+    )
+    if invalid:
         raise KnowledgeError(
-            f"{source}: Target architecture names unknown targets: {unknown}"
+            f"{source}: Target architecture names unknown targets: {invalid}"
         )
     return value, frozenset(tokens)
 
@@ -272,16 +274,33 @@ def _parse_sm(value: str) -> tuple[Optional[int], bool]:
 def applicable(sm_list: frozenset[str] | None, gpu_sm: str) -> bool:
     """Whether a Target architecture whitelist admits ``gpu_sm``.
 
-    ``None`` means every SM.  An empty ``gpu_sm`` disables filtering (the
-    runtime refuses to start without ``GPU_SM``).  Otherwise this is strict
-    membership only: no numeric floor and no family inference.
+    Tokens are exact (``sm_90a``), a prefix (``sm_90*`` matches sm_90 and
+    sm_90a but not sm_100a), or a floor (``sm_90+`` matches the same or a
+    later numeric generation).  A floor naming an ``a`` variant
+    (``sm_90a+``) also requires the target's ``a`` suffix, so it does not
+    match plain sm_90.  ``None`` means every SM; an empty ``gpu_sm``
+    disables filtering.
     """
     if sm_list is None:
         return True
     gpu_sm = (gpu_sm or "").strip().lower()
     if not gpu_sm:
         return True
-    return gpu_sm in sm_list
+    gpu_number, gpu_a = _parse_sm(gpu_sm)
+    for token in sm_list:
+        if token == gpu_sm:
+            return True
+        if token.endswith("*"):
+            if gpu_sm.startswith(token[:-1]):
+                return True
+            continue
+        if token.endswith("+"):
+            base_number, base_a = _parse_sm(token[:-1])
+            if base_number is None or gpu_number is None:
+                continue
+            if gpu_number >= base_number and (not base_a or gpu_a):
+                return True
+    return False
 
 
 def _generation_excerpt(

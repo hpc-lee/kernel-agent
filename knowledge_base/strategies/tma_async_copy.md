@@ -1,7 +1,7 @@
 # tma_async_copy
 
 ## Overview
-- Target architecture: sm_90, sm_90a, sm_100a, sm_103a, sm_110a, sm_120a, sm_121a
+- Target architecture: sm_90+
 - Bottleneck type: memory bandwidth / instruction throughput (global<->shared copies consume thread instructions)
 
 ## Principle

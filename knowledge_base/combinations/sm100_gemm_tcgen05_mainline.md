@@ -2,7 +2,7 @@
 
 ## Overview
 - Members (in application order): tma_async_copy -> async_pipeline_sync_reduction -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> register_blocking
-- Target architecture: sm_100a, sm_103a, sm_110a
+- Target architecture: sm_100*, sm_103*, sm_110*
 - Bottleneck type: compute throughput (Blackwell tcgen05 mainloop; TMEM and tensor-core scheduling limit throughput)
 
 ## Principle

@@ -15,8 +15,9 @@ from src.agents.knowledge import KnowledgeBase, applicable  # noqa: E402
 
 OUTPUT = ROOT / "docs" / "knowledge-base-arch-matrix.md"
 
-# Every SM tier a knowledge-base whitelist may name.  sm_90 is a valid
-# compile target even though the GPU table maps Hopper GPUs to sm_90a.
+# Concrete SM tiers shown as columns.  Whitelists may use family tokens
+# (sm_100*) and floor tokens (sm_90+); applicable() resolves each token
+# against every column.
 SM_TIERS = (
     "sm_80",
     "sm_86",
@@ -46,12 +47,6 @@ FILTER_TIERS = ("sm_86", "sm_90a", "sm_100a", "sm_120a")
 
 def _cell(sm_list, sm: str) -> str:
     return "✓" if applicable(sm_list, sm) else "·"
-
-
-def _sm_text(sm_list) -> str:
-    if sm_list is None:
-        return "all"
-    return ", ".join(sm for sm in SM_TIERS if sm in sm_list)
 
 
 def _escape(value: str) -> str:
@@ -108,7 +103,7 @@ def render(kb: KnowledgeBase | None = None) -> str:
             )
             lines.append(
                 f"| {kind} | `{doc.name}` | "
-                f"{_escape(_sm_text(doc.applicable_sm))} | {cells} |"
+                f"{_escape(doc.target_arch or 'all')} | {cells} |"
             )
 
     lines += ["", "## Entries excluded by the SM whitelist", ""]
@@ -135,9 +130,10 @@ def render(kb: KnowledgeBase | None = None) -> str:
         "## Semantics",
         "",
         "- `Target architecture: all` means every supported SM.",
-        "- Otherwise the value is an explicit whitelist: an SM is selectable "
-        "only when it appears in the list. There is no numeric-floor or "
-        "architecture-family inference.",
+        "- Otherwise the value is a capability whitelist: exact targets "
+        "(`sm_90a`), family prefixes (`sm_90*`), and/or numeric floors "
+        "(`sm_90+`). A floor matches the same or a later generation; an "
+        "`a` in the floor also requires the target's `a` suffix.",
         "- Multiple entries are alternatives; the whitelist itself is the "
         "complete set.",
         "- An empty `gpu_sm` disables filtering inside `applicable`; the "

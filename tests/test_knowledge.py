@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from src.agents.errors import FailureKind
-from src.agents.gpu_models import GPU_CAPABILITIES
 from src.agents.knowledge import (
     COMBINATION_SECTIONS,
     DEFAULT_ROOT,
@@ -244,9 +243,6 @@ class KnowledgeLoadTests(unittest.TestCase):
                 _validate_code_example("bad.md", sections)
 
     def test_target_architecture_is_a_whitelist(self):
-        targets = {
-            entry["target"] for entry in GPU_CAPABILITIES.values()
-        } | {"sm_90"}
         docs = (
             list(self.kb._strategy_docs.values())
             + self.kb.all_combinations()
@@ -254,29 +250,27 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertEqual(len(docs), 134)
         for doc in docs:
             value = doc.target_arch
-            self.assertFalse(
-                any(ch in value for ch in "+()<>"), f"{doc.name}: {value}"
-            )
             self.assertNotIn("hopper", value.lower(), doc.name)
             if value == "all":
                 self.assertIsNone(doc.applicable_sm, doc.name)
                 continue
             self.assertIsNotNone(doc.applicable_sm, doc.name)
-            self.assertTrue(doc.applicable_sm <= targets, doc.name)
+            tokens = [token.strip() for token in value.split(",")]
             self.assertEqual(
-                doc.applicable_sm,
-                frozenset(
-                    token.strip() for token in value.split(",")
-                ),
-                doc.name,
+                doc.applicable_sm, frozenset(tokens), doc.name
             )
+            for token in tokens:
+                self.assertRegex(
+                    token, r"^sm_\d{2,3}[a-z]?[*+]?$", doc.name
+                )
 
         invalid = (
-            "- Target architecture: sm_90a+",
             "- Target architecture: sm_90+ (Hopper)",
             "- Target architecture: all (all architectures benefit)",
             "- Target architecture: Hopper",
-            "- Target architecture: sm_99a",
+            "- Target architecture: sm_9a",
+            "- Target architecture: sm_1234a",
+            "- Target architecture: sm_90++",
             "- Target architecture: ",
             "- Bottleneck type: x",
         )
@@ -295,6 +289,12 @@ class KnowledgeLoadTests(unittest.TestCase):
         )
         self.assertEqual(raw, "sm_90a, sm_100a")
         self.assertEqual(sm_set, frozenset({"sm_90a", "sm_100a"}))
+        raw, sm_set = parse_applicable_sm(
+            "x.md",
+            {"Overview": "- Target architecture: sm_90+, sm_100*"},
+        )
+        self.assertEqual(raw, "sm_90+, sm_100*")
+        self.assertEqual(sm_set, frozenset({"sm_90+", "sm_100*"}))
 
     def test_documents_that_claim_an_sm_floor_are_not_whitelisted_as_all(self):
         """A doc whose prose says 'only supported on sm_XX' must not be whitelisted `all`.
@@ -347,6 +347,23 @@ class KnowledgeLoadTests(unittest.TestCase):
         # An empty gpu_sm disables filtering even with a narrow whitelist.
         self.assertTrue(applicable(frozenset({"sm_86"}), ""))
 
+    def test_applicable_capability_tokens(self):
+        floor = frozenset({"sm_90+"})
+        for sm in ("sm_90", "sm_90a", "sm_100a", "sm_121a"):
+            self.assertTrue(applicable(floor, sm), sm)
+        self.assertFalse(applicable(floor, "sm_86"))
+
+        prefix = frozenset({"sm_90*"})
+        self.assertTrue(applicable(prefix, "sm_90"))
+        self.assertTrue(applicable(prefix, "sm_90a"))
+        self.assertFalse(applicable(prefix, "sm_100a"))
+
+        a_floor = frozenset({"sm_90a+"})
+        self.assertTrue(applicable(a_floor, "sm_90a"))
+        self.assertTrue(applicable(a_floor, "sm_100a"))
+        self.assertTrue(applicable(a_floor, "sm_121a"))
+        self.assertFalse(applicable(a_floor, "sm_90"))
+
     def test_menu_counts_per_sm(self):
         from src.agents.selection import menu_entries
 
@@ -398,27 +415,28 @@ class KnowledgeLoadTests(unittest.TestCase):
             doc = self.kb.strategy_doc(name) or self.kb.combination_doc(name)
             return doc.applicable_sm
 
-        six = frozenset(
-            {
-                "sm_90a",
-                "sm_100a",
-                "sm_103a",
-                "sm_110a",
-                "sm_120a",
-                "sm_121a",
-            }
-        )
-        with_sm90 = six | {"sm_90"}
-        multicast = frozenset(
-            {"sm_90", "sm_90a", "sm_100a", "sm_103a", "sm_110a"}
-        )
-        dc = frozenset({"sm_100a", "sm_103a", "sm_110a"})
         self.assertEqual(doc_sm("wgmma_async"), frozenset({"sm_90a"}))
-        self.assertEqual(doc_sm("setmaxnreg_register_reallocation"), six)
-        self.assertEqual(doc_sm("tma_async_copy"), with_sm90)
-        self.assertEqual(doc_sm("tma_multicast_swizzle"), multicast)
-        self.assertEqual(doc_sm("tcgen05_blackwell"), dc)
-        self.assertEqual(doc_sm("tmem_allocation_tuning"), dc)
+        self.assertEqual(
+            doc_sm("setmaxnreg_register_reallocation"),
+            frozenset({"sm_90a+"}),
+        )
+        self.assertEqual(
+            doc_sm("tma_async_copy"), frozenset({"sm_90+"})
+        )
+        self.assertEqual(
+            doc_sm("tma_multicast_swizzle"),
+            frozenset(
+                {"sm_90", "sm_90a", "sm_100a", "sm_103a", "sm_110a"}
+            ),
+        )
+        self.assertEqual(
+            doc_sm("tcgen05_blackwell"),
+            frozenset({"sm_100*", "sm_103*", "sm_110*"}),
+        )
+        self.assertEqual(
+            doc_sm("tmem_allocation_tuning"),
+            frozenset({"sm_100*", "sm_103*", "sm_110*"}),
+        )
         self.assertIsNone(doc_sm("cp_async_pipelining"))
         self.assertIsNone(doc_sm("mma_sync_instructions"))
 
@@ -439,6 +457,52 @@ class KnowledgeLoadTests(unittest.TestCase):
             "setmaxnreg_register_reallocation", menu_names("sm_120a")
         )
         self.assertIn("tma_multicast_swizzle", menu_names("sm_100a"))
+
+    def test_audited_capability_whitelists(self):
+        expected = {
+            # TMA / cluster / PDL: every family from sm_90 on.
+            "tma_async_copy": "sm_90+",
+            "tma_swizzle_bank_conflicts": "sm_90+",
+            "thread_block_cluster": "sm_90+",
+            "cluster_geometry_tuning": "sm_90+",
+            "cluster_coordination": "sm_90+",
+            "programmatic_dependent_launch": "sm_90+",
+            # Consumer-Blackwell cluster/multicast is unmeasured: exact list.
+            "tma_multicast_swizzle": (
+                "sm_90, sm_90a, sm_100a, sm_103a, sm_110a"
+            ),
+            # wgmma / setmaxnreg: only the sm_90a capability.
+            "wgmma_async": "sm_90a",
+            "async_sync_elimination": "sm_90a",
+            "setmaxnreg_ws_reallocation": "sm_90a",
+            "sm90_gemm_cpasync_warpspecialized": "sm_90a",
+            "sm90_gemm_mixed_input": "sm_90a",
+            "sm90_gemm_sparse": "sm_90a",
+            "sm90_gemm_tma_no_ws": "sm_90a",
+            "sm90_gemm_tma_warpspecialized": "sm_90a",
+            "sm90_persistent_ws_rasterized": "sm_90a",
+            "streamk_load_balanced": "sm_90a",
+            # a-variant capability from sm_90a on.
+            "warp_specialization": "sm_90a+",
+            "setmaxnreg_register_reallocation": "sm_90a+",
+            # tcgen05 / TMEM: the 10.x datacenter families.
+            "tcgen05_blackwell": "sm_100*, sm_103*, sm_110*",
+            "tmem_allocation_tuning": "sm_100*, sm_103*, sm_110*",
+            "sm100_gemm_blockscaled_fp8": "sm_100*, sm_103*, sm_110*",
+            "sm100_gemm_mixed_tma_cpasync": "sm_100*, sm_103*, sm_110*",
+            "sm100_gemm_tcgen05_mainline": "sm_100*, sm_103*, sm_110*",
+        }
+        self.assertEqual(len(expected), 24)
+        for name, token in expected.items():
+            doc = (
+                self.kb.strategy_doc(name)
+                or self.kb.combination_doc(name)
+            )
+            self.assertIsNotNone(doc, name)
+            self.assertEqual(doc.target_arch, token, name)
+        cp_async = self.kb.strategy_doc("cp_async_pipelining")
+        self.assertIsNotNone(cp_async)
+        self.assertIsNone(cp_async.applicable_sm)
 
     def test_empty_gpu_sm_disables_filter(self):
         from src.agents.selection import menu_entries
@@ -702,7 +766,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIn("sm100_gemm_tcgen05_mainline", combos103)
         self.assertIn("sm100_gemm_blockscaled_fp8", combos103)
 
-        # Whitelist membership: no floor or family inference.
+        # Exact whitelist tokens remain strict membership.
         self.assertTrue(
             applicable(
                 frozenset(

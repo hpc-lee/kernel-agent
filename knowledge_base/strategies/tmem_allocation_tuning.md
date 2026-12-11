@@ -1,7 +1,7 @@
 # tmem_allocation_tuning
 
 ## Overview
-- Target architecture: sm_100a, sm_103a, sm_110a
+- Target architecture: sm_100*, sm_103*, sm_110*
 - Bottleneck type: compute throughput / on-chip storage (TMEM 256 KB/CTA is a scarce resource; poor allocation limits tile size)
 
 ## Principle
