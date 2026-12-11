@@ -1,134 +1,220 @@
-import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.agents import cute_api
+from src.agents import cute_api, cute_index
 
 
-def entry(name, family, arch="generic", signature=None):
-    return {
-        "name": name,
-        "signature": signature or f"{name}(...)",
-        "header": "cute/test.hpp",
-        "arch": arch,
-        "family": family,
-    }
+class RuntimeCardTests(unittest.TestCase):
+    """Card rendering against a fake CUTLASS install under tmpdir."""
 
-
-class CuteCardTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "api_cards.json"
-        self.patch = patch.object(
-            cute_api, "DEFAULT_CARDS_PATH", self.path
+        self.root = Path(self.tmp.name)
+        self.include = self.root / "cutlass-include"
+        for directory in (
+            "cute/arch",
+            "cute/atom",
+            "cute/algorithm",
+            "cutlass",
+        ):
+            (self.include / directory).mkdir(parents=True)
+        (self.include / "cutlass" / "version.h").write_text(
+            "#define CUTLASS_MAJOR 4\n#define CUTLASS_MINOR 9\n",
+            encoding="utf-8",
         )
-        self.patch.start()
+        self.write_headers()
+        self.cache = self.root / "cache"
+        self.env = patch.dict(
+            os.environ, {"CUTLASS_INCLUDE": str(self.include)}
+        )
+        self.env.start()
+        self.cache_patch = patch.object(
+            cute_index, "CACHE_DIR", self.cache
+        )
+        self.cache_patch.start()
+        self.system_patch = patch.object(
+            cute_index, "SYSTEM_INCLUDE", self.root / "missing-system"
+        )
+        self.system_patch.start()
+        cute_index._index.cache_clear()
+        cute_index._discover.cache_clear()
 
     def tearDown(self):
-        self.patch.stop()
+        cute_index._index.cache_clear()
+        cute_index._discover.cache_clear()
+        self.system_patch.stop()
+        self.cache_patch.stop()
+        self.env.stop()
         self.tmp.cleanup()
 
-    def write(self, entries):
-        self.path.write_text(
-            json.dumps(
-                {
-                    "version": "3.5.1",
-                    "generated_from": "/x/include",
-                    "entries": entries,
-                }
-            ),
+    def write_headers(self):
+        (self.include / "cute/arch/mma_sm80.hpp").write_text(
+            "struct SM80_16x8x8_F32TF32TF32F32_TN\n{\n};\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/arch/mma_sm90.hpp").write_text(
+            "struct SM90_64x128x8_F32TF32TF32_SS_TN\n{\n};\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/arch/mma_sm100_umma.hpp").write_text(
+            "struct SM100_MMA_TF32_SS\n{\n};\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/arch/mma_sm120.hpp").write_text(
+            "struct SM120_16x8x32_TN\n{\n};\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/arch/copy_sm80.hpp").write_text(
+            "struct SM80_CP_ASYNC_CACHEALWAYS\n{\n};\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/atom/mma_atom.hpp").write_text(
+            "make_tiled_mma(MMA_Atom<MMA_Op> const& mma_atom,\n"
+            "               MMAThrLayout const& thr_layout)\n"
+            "{\n}\n"
+            "\n"
+            "  partition_A(ATensor&& atensor) const;\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/algorithm/gemm.hpp").write_text(
+            "gemm(Tensor<TA, ALayout> const& A,\n"
+            "     Tensor<TB, BLayout> const& B)\n"
+            "{\n}\n",
             encoding="utf-8",
         )
 
-    def test_arch_filter_hides_incompatible_atoms(self):
-        self.write(
-            [
-                entry("SM80_ATOM", "mma_atom", "sm80"),
-                entry("SM90_ATOM", "mma_atom", "sm90"),
-                entry("SM100_ATOM", "mma_atom", "sm100"),
-                entry("partition_A", "partition"),
-            ]
-        )
-        card = cute_api.card_for("sm_86", ["wgmma_async"])
-        self.assertIn("SM80_ATOM", card)
-        self.assertNotIn("SM90_", card)
-        self.assertNotIn("SM100_", card)
-        self.assertIn("partition_A", card)
-
-    def test_hopper_card_uses_only_sm90_atoms(self):
-        self.write(
-            [
-                entry("SM80_ATOM", "mma_atom", "sm80"),
-                entry("SM90_ATOM", "mma_atom", "sm90"),
-                entry("SM100_ATOM", "mma_atom", "sm100"),
-            ]
-        )
-        card = cute_api.card_for("sm_90a", ["wgmma_async"])
-        self.assertIn("SM90_ATOM", card)
-        self.assertNotIn("SM80_ATOM", card)
-        self.assertNotIn("SM100_ATOM", card)
-
-    def test_unrelated_technique_returns_empty(self):
-        self.write([entry("make_tensor", "core")])
+    def test_extracts_name_signature_header_arch_and_family(self):
+        entries = {
+            entry["name"]: entry
+            for entry in cute_index.build_index(cute_api.ALLOWLIST)
+        }
+        sm80 = entries["SM80_16x8x8_F32TF32TF32F32_TN"]
+        self.assertEqual(sm80["arch"], "sm80")
+        self.assertEqual(sm80["family"], "mma_atom")
+        self.assertEqual(sm80["header"], "cute/arch/mma_sm80.hpp")
         self.assertEqual(
-            cute_api.card_for("sm_86", ["algorithmic_changes"]), ""
+            entries["SM80_CP_ASYNC_CACHEALWAYS"]["family"], "copy_atom"
         )
+        self.assertEqual(entries["make_tiled_mma"]["family"], "core")
+        self.assertEqual(
+            entries["make_tiled_mma"]["signature"],
+            "make_tiled_mma(MMA_Atom<MMA_Op> const& mma_atom,",
+        )
+        self.assertEqual(entries["gemm"]["family"], "algorithm")
+        self.assertEqual(entries["partition_A"]["family"], "core")
+
+    def test_arch_filter_hides_incompatible_atoms(self):
+        card86 = cute_api.card_for("sm_86", ["wgmma_async"])
+        self.assertIn("SM80_16x8x8_F32TF32TF32F32_TN", card86)
+        self.assertNotIn("SM90_", card86)
+        self.assertNotIn("SM100_", card86)
+        self.assertNotIn("SM120_", card86)
+
+        card90 = cute_api.card_for("sm_90a", ["wgmma_async"])
+        self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", card90)
+        self.assertNotIn("SM80_16x8x8", card90)
+
+        card100 = cute_api.card_for("sm_100a", ["wgmma_async"])
+        self.assertIn("SM100_MMA_TF32_SS", card100)
+        self.assertNotIn("SM120_", card100)
+
+        card120 = cute_api.card_for("sm_120", ["wgmma_async"])
+        self.assertIn("SM120_16x8x32_TN", card120)
+        self.assertNotIn("SM100_", card120)
+
+    def test_family_filter_selects_copy_atoms_for_cp_async(self):
+        card = cute_api.card_for("sm_86", ["cp_async_pipelining"])
+        self.assertIn("SM80_CP_ASYNC_CACHEALWAYS", card)
+        self.assertNotIn("SM80_16x8x8", card)
+        self.assertIn("make_tiled_mma", card)
+        self.assertIn("gemm", card)
 
     def test_card_is_capped_at_45_lines(self):
-        self.write([entry(f"clear{i}", "algorithm") for i in range(60)])
-        card = cute_api.card_for(
-            "sm_86", ["shared_memory_tiled_swizzle"]
+        names = tuple(f"clear{i}" for i in range(60))
+        (self.include / "cute/algorithm/many.hpp").write_text(
+            "\n".join(f"clear{i}(int value)" for i in range(60)) + "\n",
+            encoding="utf-8",
         )
+        with patch.object(cute_api, "ALLOWLIST", names):
+            card = cute_api.card_for(
+                "sm_86", ["shared_memory_tiled_swizzle"]
+            )
         self.assertEqual(len(card.splitlines()), 45)
 
-    def test_char_cap_stops_the_card(self):
-        self.write(
-            [
-                entry(f"clear{i}", "algorithm", signature="x" * 500)
-                for i in range(20)
-            ]
+    def test_empty_include_dir_returns_empty(self):
+        empty = self.root / "empty-include"
+        (empty / "cute").mkdir(parents=True)
+        with patch.dict(
+            os.environ, {"CUTLASS_INCLUDE": str(empty)}
+        ):
+            self.assertEqual(
+                cute_api.card_for("sm_86", ["wgmma_async"]), ""
+            )
+
+    def test_missing_include_returns_empty(self):
+        missing = self.root / "no-such-include"
+        with patch.dict(
+            os.environ, {"CUTLASS_INCLUDE": str(missing)}
+        ), patch.object(
+            cute_index, "SYSTEM_INCLUDE", self.root / "missing-system"
+        ):
+            self.assertEqual(
+                cute_api.card_for("sm_86", ["wgmma_async"]), ""
+            )
+
+    def test_unrelated_technique_never_builds_the_index(self):
+        with patch.object(cute_index, "build_index") as build:
+            self.assertEqual(
+                cute_api.card_for("sm_86", ["algorithmic_changes"]), ""
+            )
+        build.assert_not_called()
+
+    def test_index_is_cached_in_process_and_on_disk(self):
+        calls = []
+        original = cute_index._scan_headers
+
+        def counting(include, allowlist):
+            calls.append(include)
+            return original(include, allowlist)
+
+        with patch.object(
+            cute_index, "_scan_headers", side_effect=counting
+        ):
+            first = cute_api.card_for("sm_86", ["wgmma_async"])
+            second = cute_api.card_for("sm_86", ["wgmma_async"])
+            self.assertEqual(first, second)
+            self.assertEqual(len(calls), 1)
+            cute_index._index.cache_clear()
+            cute_api.card_for("sm_86", ["wgmma_async"])
+            # The disk cache served the second process-level attempt.
+            self.assertEqual(len(calls), 1)
+
+    def test_no_atom_hint_when_the_host_has_none_for_the_target(self):
+        old = self.root / "old-include"
+        (old / "cute/arch").mkdir(parents=True)
+        (old / "cute/atom").mkdir(parents=True)
+        (old / "cute/arch/mma_sm80.hpp").write_text(
+            "struct SM80_16x8x8_F32TF32TF32F32_TN\n{\n};\n",
+            encoding="utf-8",
         )
-        card = cute_api.card_for(
-            "sm_86", ["shared_memory_tiled_swizzle"]
+        (old / "cute/atom/mma_atom.hpp").write_text(
+            "make_tiled_mma(Atom atom)\n{\n}\n",
+            encoding="utf-8",
         )
-        self.assertLessEqual(len(card), 6000)
-        self.assertTrue(card)
-
-    def test_missing_file_returns_empty(self):
-        self.assertFalse(self.path.exists())
-        self.assertEqual(cute_api.card_for("sm_86", ["wgmma_async"]), "")
-
-    def test_malformed_file_returns_empty(self):
-        self.path.write_text("{not json", encoding="utf-8")
-        self.assertEqual(cute_api.card_for("sm_86", ["wgmma_async"]), "")
-
-    def test_algorithms_render_before_core(self):
-        self.write(
-            [
-                entry("make_tensor", "core"),
-                entry("gemm", "algorithm"),
-            ]
+        (old / "cutlass").mkdir()
+        (old / "cutlass/version.h").write_text(
+            "#define CUTLASS_MAJOR 3\n#define CUTLASS_MINOR 5\n",
+            encoding="utf-8",
         )
-        card = cute_api.card_for(
-            "sm_86", ["shared_memory_tiled_swizzle"]
-        )
-        lines = card.splitlines()
-        self.assertTrue(lines[0].startswith("- gemm:"))
-        self.assertTrue(lines[1].startswith("- make_tensor:"))
-
-
-class CommittedCuteCardTests(unittest.TestCase):
-    """The checked-in 3.5.1 card actually serves the two tested targets."""
-
-    def test_ampere_card_contains_sm80_atoms_only(self):
-        card = cute_api.card_for("sm_86", ["wgmma_async"])
-        self.assertIn("SM80_16x8x8_F32TF32TF32F32_TN", card)
-        self.assertNotIn("SM90_", card)
+        with patch.dict(os.environ, {"CUTLASS_INCLUDE": str(old)}):
+            card = cute_api.card_for("sm_100a", ["wgmma_async"])
         self.assertNotIn("SM100_", card)
-
-    def test_hopper_card_contains_sm90_atoms(self):
-        card = cute_api.card_for("sm_90a", ["wgmma_async"])
-        self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", card)
-        self.assertNotIn("SM80_16x8x8", card)
+        self.assertIn(
+            "No CuTe atom is available for sm_100a in the installed "
+            "CUTLASS; keep the PTX form for this target.",
+            card,
+        )
+        self.assertIn("make_tiled_mma", card)

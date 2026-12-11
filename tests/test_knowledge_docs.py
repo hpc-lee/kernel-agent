@@ -1,32 +1,10 @@
-import json
 import re
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KB_ROOT = REPO_ROOT / "knowledge_base"
-CARDS_PATH = KB_ROOT / "cute" / "api_cards.json"
-
-# Declarations verified against CUTLASS 3.5.1 headers that the generated card
-# does not contain (or that are class/trait names rather than free functions).
-VERIFIED_NAMES = {
-    "SM80_16x8x8_F32TF32TF32F32_TN",
-    "SM80_16x8x16_F32F16F16F32_TN",
-    "SM80_CP_ASYNC_CACHEALWAYS",
-    "SM80_CP_ASYNC_CACHEGLOBAL",
-    "SM90_64x128x8_F32TF32TF32_SS_TN",
-    "SM90_64x128x16_F32F16F16_SS",
-    "SM90_TMA_LOAD",
-    "SM90_TMA_LOAD_MULTICAST",
-    "SM90_TMA_STORE",
-    "make_tma_atom",
-    "make_tma_copy",
-    "tma_partition",
-    "cluster_sync",
-    "cp_async_wait",
-    "PipelineTmaAsync",
-    "make_tiled_copy",
-}
+VERIFIED_ATOMS_PATH = Path(__file__).with_name("verified_cute_atoms.txt")
 
 SCOPED_DOCS = {
     "strategies/tma_async_copy.md",
@@ -53,12 +31,13 @@ ATOM = re.compile(r"SM\d+_[A-Za-z0-9_]+")
 class KnowledgeDocCuTeMappingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
-        cls.allowed = {
-            entry["name"]
-            for entry in cards.get("entries", [])
-            if isinstance(entry, dict) and entry.get("name")
-        } | VERIFIED_NAMES
+        cls.verified = {
+            line.strip()
+            for line in VERIFIED_ATOMS_PATH.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
         cls.docs = {
             path.relative_to(KB_ROOT).as_posix(): path.read_text(
                 encoding="utf-8"
@@ -110,25 +89,11 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
             self.assertLess(bounds[0], bounds[1], name)
         self.assertEqual(checked, len(SCOPED_DOCS))
 
-    def test_mapping_atom_names_are_registered(self):
+    def test_mapping_atom_names_are_verified(self):
         for name, text in self.docs.items():
             bounds = self.mapping_bounds(text)
             if bounds is None:
                 continue
             mapping = text[bounds[0] : bounds[1]]
             for atom in ATOM.findall(mapping):
-                self.assertIn(atom, self.allowed, f"{name}: {atom}")
-
-    def test_mapping_text_has_no_blackwell_or_ada_atom_names(self):
-        # Pre-existing Code Examples may cite Blackwell atoms; the newly
-        # added mapping text must not, because CUTLASS 3.5.1 lacks them.
-        forbidden = re.compile(r"SM(?:100|120)_[A-Za-z0-9_]+")
-        for name, text in self.docs.items():
-            bounds = self.mapping_bounds(text)
-            if bounds is None:
-                continue
-            self.assertEqual(
-                forbidden.findall(text[bounds[0] : bounds[1]]),
-                [],
-                f"{name}: forbidden atom name in the CuTe mapping",
-            )
+                self.assertIn(atom, self.verified, f"{name}: {atom}")
