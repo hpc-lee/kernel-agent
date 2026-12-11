@@ -714,9 +714,9 @@ class KernelAgent:
         """Give the last committed version its own profile, once.
 
         A commit row has no profile of its own; the committed code itself is
-        profiled when the next step measures the then-current code.  That
-        first measurement fills the version row with its own kernel/non-kernel
-        times and the step that took them.
+        profiled when the next step (commit step + 1) measures the then-current
+        code.  That first measurement fills the version row with its own
+        kernel/non-kernel times.
         """
         if measurement.kernel_ms is None or self.version_count <= 0:
             return
@@ -747,7 +747,6 @@ class KernelAgent:
                 version=version,
                 kernel_ms=measurement.kernel_ms,
                 non_kernel_ms=measurement.non_kernel_ms,
-                step=self.step_count,
             )
         except OSError as exc:
             # Logging must never turn a disk problem into a step failure.

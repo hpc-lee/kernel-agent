@@ -152,9 +152,9 @@ output/<OUTPUT_MODEL_NAME>/<experiment>/<operator>/
 carries the candidate's measured `e2e_ms` and `speedup`, while failed or
 aborted rows leave both null. Each `versions.jsonl` row is one committed
 version: `e2e_ms` is measured at commit, while `kernel_ms`/`non_kernel_ms`
-are that version's own profile - null at commit and filled by the next
-step's measurement of the version, with `profiled_step` naming the step that
-took it. The previous version's timings are read from its own row.
+are that version's own profile - collected by NCU on the step right after
+the commit (commit step + 1) and backfilled then; both stay null if the run
+ends at the commit. The previous version's timings are read from its own row.
 
 ## Tests and validation
 

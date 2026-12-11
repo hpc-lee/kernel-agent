@@ -456,13 +456,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # V0 is the code this step started from: it gained its own profile.
         self.assertEqual(rows[0]["kernel_ms"], 0.9)
         self.assertEqual(rows[0]["non_kernel_ms"], 0.1)
-        self.assertEqual(rows[0]["profiled_step"], 1)
         v1 = rows[1]
         self.assertEqual(v1["version"], 1)
         self.assertEqual(v1["e2e_ms"], 0.5)
         self.assertIsNone(v1["kernel_ms"])
         self.assertIsNone(v1["non_kernel_ms"])
-        self.assertIsNone(v1["profiled_step"])
         self.assertNotIn("base_kernel_ms", v1)
         self.assertNotIn("base_non_kernel_ms", v1)
 
@@ -485,14 +483,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             json.loads(line)
             for line in path.read_text(encoding="utf-8").splitlines()
         ]
-        self.assertEqual(rows[0]["profiled_step"], 1)
+        self.assertEqual(rows[0]["kernel_ms"], 0.9)
         self.assertEqual(rows[1]["version"], 1)
         self.assertEqual(rows[1]["kernel_ms"], 0.9)
         self.assertEqual(rows[1]["non_kernel_ms"], 0.1)
-        self.assertEqual(rows[1]["profiled_step"], 2)
         # Repeating the same backfill is byte-identical.
         before = path.read_bytes()
-        artifacts.update_version_profile(self.folder, 1, 0.9, 0.1, 2)
+        artifacts.update_version_profile(self.folder, 1, 0.9, 0.1)
         self.assertEqual(path.read_bytes(), before)
 
     async def test_same_code_is_profiled_once_across_steps(self):
@@ -521,7 +518,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()
         ]
-        self.assertEqual(rows[0]["profiled_step"], 1)
+        self.assertEqual(rows[0]["kernel_ms"], 0.9)
 
     async def test_step_log_records_candidate_e2e_and_null_failure_kind(self):
         await self._initialize()

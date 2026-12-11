@@ -311,7 +311,6 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]["version"], 0)
         self.assertEqual(rows[0]["kernel_ms"], 0.9)
         self.assertEqual(rows[0]["non_kernel_ms"], 0.1)
-        self.assertEqual(rows[0]["profiled_step"], 1)
 
     async def test_resume_refuses_changed_harness(self):
         self.agent.num_iterations = 2
