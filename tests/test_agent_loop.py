@@ -18,6 +18,7 @@ from src.agents.errors import (
 )
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
+from src.agents.prompts import render_history_line
 from src.agents.selection import (
     Diagnosis,
     Measurement,
@@ -1050,6 +1051,43 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["last_kind"], "compile")
         self.assertEqual(record["last_step"], 4)
 
+    def test_uncommitted_attempts_still_record_the_best_speedup(self):
+        for _ in range(124):
+            self.agent._record_attempt(
+                "wgmma_async", kind="no_commit", speedup=0.950
+            )
+        self.agent._record_attempt(
+            "wgmma_async", kind="no_commit", speedup=1.005
+        )
+        self.agent._record_attempt(
+            "wgmma_async", kind="no_commit", speedup=0.950
+        )
+        record = self.agent.attempts["wgmma_async"]
+        self.assertEqual(record["attempts"], 126)
+        self.assertEqual(record["commits"], 0)
+        self.assertAlmostEqual(record["best_speedup"], 1.005)
+        self.assertIsNone(record["best_version"])
+        self.assertIn(
+            "best 1.005x",
+            render_history_line(self.agent.attempts, "wgmma_async"),
+        )
+
+    def test_attempt_context_hints_when_best_differs_from_last(self):
+        self.agent.attempts["wgmma_async"] = {
+            "attempts": 2,
+            "commits": 0,
+            "best_speedup": 1.20,
+            "best_step": 2,
+            "best_version": None,
+            "last_speedup": 1.00,
+            "last_step": 7,
+            "last_kind": "no_commit",
+        }
+        context = self.agent._attempt_context("wgmma_async")
+        self.assertIn("best so far: 1.200x at step 2", context)
+        self.assertIn("differs from the last one by 17%", context)
+        self.assertIn("prefer building on the best direction", context)
+
     def _seed_attempt(self, name="algorithmic_changes", code="candidate"):
         base = self.folder / "V0" / "init.cu"
         base.parent.mkdir(parents=True, exist_ok=True)
@@ -1058,8 +1096,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.agent.attempts[name] = {
             "attempts": 1,
             "commits": 0,
-            "best_speedup": None,
-            "best_step": None,
+            "best_speedup": 1.01,
+            "best_step": 1,
             "best_version": None,
             "last_speedup": 1.01,
             "last_step": 1,
@@ -1160,6 +1198,19 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1.02x", notes)
         self.assertNotIn("0.90x", notes)
         self.assertIn("COMPILATION ERROR", notes)
+
+    def test_failure_notes_parse_measured_speedup_not_name_digits(self):
+        self.agent.lessons = [
+            "step 1 ampere_3xtf32_gemm: correct, measured 0.61x faster, "
+            "below the gate",
+            "step 2 adaptive_block_sizing: correct, measured 0.81x faster, "
+            "below the gate",
+        ]
+        notes = self.agent._failure_notes(limit=10)
+        self.assertLess(
+            notes.index("adaptive_block_sizing"),
+            notes.index("ampere_3xtf32_gemm"),
+        )
 
     async def test_failure_notes_filter_and_limit_lessons(self):
         await self._initialize()

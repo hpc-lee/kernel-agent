@@ -297,16 +297,18 @@ class KernelAgent:
         record["last_speedup"] = speedup
         record["last_step"] = self.step_count
         record["last_kind"] = kind
-        if not committed:
-            return
-        record["commits"] += 1
-        if (
+        # best is the best MEASURED result, independent of the commit gate.
+        # An uncommitted attempt has no version, so best_version stays None.
+        if speedup is not None and (
             record["best_speedup"] is None
             or speedup > record["best_speedup"]
         ):
             record["best_speedup"] = speedup
             record["best_step"] = self.step_count
-            record["best_version"] = version
+            record["best_version"] = version if committed else None
+        if not committed:
+            return
+        record["commits"] += 1
 
     def _attempt_context(self, name: str) -> str:
         """Up to four lines of cross-version history for the generator."""
@@ -686,7 +688,11 @@ class KernelAgent:
         too-slow attempts were previously filtered out 100%; surface the best
         three by speedup, then the compile/numerics/timeout failures.
         """
-        speedup_re = re.compile(r"([0-9]+(?:\.[0-9]+)?)x")
+        # Anchored to the fixed no_commit lesson wording ("measured Xx ...")
+        # so digits in a technique name (ampere_3xtf32_gemm) cannot win.
+        speedup_re = re.compile(
+            r"measured\s+([0-9]+(?:\.[0-9]+)?)x"
+        )
         slow: list[tuple[float, str]] = []
         failures: list[str] = []
         for lesson in self.lessons[-limit:]:
