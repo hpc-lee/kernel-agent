@@ -125,6 +125,18 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
                     f"{name}: {atom} needs explicit GMMA::Major arguments",
                 )
 
+    def test_version_floor_labels_match_the_facts(self):
+        for name, text in self.docs.items():
+            for line in text.splitlines():
+                if "sm_100a" in line:
+                    self.assertNotIn(
+                        "CUTLASS 4.x", line, f"{name}: {line}"
+                    )
+                    if "CUTLASS" in line:
+                        self.assertIn("3.8+", line, f"{name}: {line}")
+                if "sm_120" in line and "CUTLASS" in line:
+                    self.assertIn("4.x", line, f"{name}: {line}")
+
     def test_mapping_spans_multiple_architectures(self):
         for name, text in self.docs.items():
             bounds = self.mapping_bounds(text)

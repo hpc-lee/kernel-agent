@@ -2,8 +2,9 @@
 
 The runtime index only proves that a declaration exists; it cannot prove
 that the installed CUTLASS can compile the CuTe host/device path for the
-target.  3.5.1, for example, has a host/device mismatch in
-``make_gmma_desc`` that only shows up in a real nvcc invocation.  The probe
+target.  CUTLASS 3.5-3.8 declare ``cast_smem_ptr_to_uint`` device-only,
+which breaks the host pass; 3.9+ uses ``CUTE_HOST_DEVICE``.  That mismatch
+only shows up in a real nvcc invocation.  The probe
 compiles a 20-line mainloop in normal (host+device) mode so that mismatch is
 caught before a card is injected into the prompt.
 """

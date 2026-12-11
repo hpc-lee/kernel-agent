@@ -797,8 +797,8 @@ class KernelAgent:
         self._cute_probe_message = (
             f"CuTe mainloop probe failed on {self.gpu_sm} with the installed "
             f"CUTLASS: {error}. CuTe cards are disabled for this run. Upgrade "
-            "CUTLASS to 4.x (3.5.1 has a host/device mismatch in "
-            "make_gmma_desc) or keep the PTX form."
+            "CUTLASS to 3.9 or newer (3.5-3.8 declare cast_smem_ptr_to_uint "
+            "device-only, which breaks the host pass); 4.x is also fine."
         )
         self.agent_logger.error(self._cute_probe_message)
 

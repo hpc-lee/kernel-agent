@@ -57,7 +57,7 @@ The call sequence is the same on every architecture; only the atom and the load 
 | --- | --- | --- |
 | sm_80 / sm_86 / sm_89 | SM80_16x8x8_F32TF32TF32F32_TN / SM80_16x8x16_F32F16F16F32_TN | make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) then cp_async_wait<Stages-1>() |
 | sm_90a | SM90_64x128x8_F32TF32TF32_SS_TN / SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{} | make_tma_atom(SM90_TMA_LOAD{}, ...) with a per-stage mbarrier |
-| sm_100a (CUTLASS 4.x) | SM100_MMA_TF32_SS / SM100_MMA_F16BF16_SS | SM100_TMA_2SM_LOAD |
+| sm_100a (CUTLASS 3.8+) | SM100_MMA_TF32_SS / SM100_MMA_F16BF16_SS | SM100_TMA_2SM_LOAD |
 | sm_120 (CUTLASS 4.x) | SM120_16x8x32_TN | make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) |
 
 - On a target without TMA, the cp.async row is the load path; do not emulate TMA with inline PTX.

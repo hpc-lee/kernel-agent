@@ -11,7 +11,7 @@ Block-scaled FP8 GEMM (per-tile scale factors, e.g. `fp8 with SFVecSize=32` bloc
 Two encoding facts decide whether this works at all: the scale factors are ue8m0 (8-bit
 each) and the TMA descriptor carries them as `internal_type=Int16` — TWO 8-bit factors
 packed per 16-bit unit — so the smem staging views SF tiles as u16. The smem->TMEM move
-uses `make_utccp_copy` with `SM100_UTCCP_4x32dp128bit_2cta` (CUTLASS 4.x; 1cta variant
+uses `make_utccp_copy` with `SM100_UTCCP_4x32dp128bit_2cta` (CUTLASS 3.8+; 1cta variant
 for single-CTA mode), producing the TMEM-resident `tCtSFA/tCtSFB` fragments. Getting
 the packing wrong reads plausible-but-wrong scales and fails only on the accuracy
 check, not on a fault.
@@ -65,7 +65,7 @@ void mma_loop() {
         accumulator_pipeline.producer_acquire(acc_pipe);   // TMEM buffer empty
 
         // move scale factors smem -> TMEM with UTCCP before the MMAs
-        utccp_copy(tSFA, sSFA[st]);   // SM100_UTCCP_4x32dp128bit_1cta (CUTLASS 4.x)
+        utccp_copy(tSFA, sSFA[st]);   // SM100_UTCCP_4x32dp128bit_1cta (CUTLASS 3.8+)
         utccp_copy(tSFB, sSFB[st]);
 
         // block-scaled UMMA needs BOTH scale-factor fragments: dropping tSFA
