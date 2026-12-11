@@ -185,77 +185,49 @@ def _version_status(name: str, tried_on_version) -> str:
 
 
 def render_history_line(history, name: str, tried_on_version=()) -> str:
-    """Per-operator outcome record for one menu entry.
+    """One cross-version record line for one menu entry.
 
-    ``attempted`` counts implementations that compiled and passed numerics --
-    the idea was actually tested. ``failed`` counts attempts that never got
-    that far, which says nothing about the idea, so the two are reported
-    separately and never summed into a single "tried" verdict. The version
-    marker says whether the entry is already tried on the CURRENT code.
+    ``history`` maps a technique name to its attempt record: attempts,
+    commits, best/last speedup and step. A technique with no measured
+    success renders "no measurement yet"; the version marker still says
+    whether it was tried on the CURRENT code.
     """
-    attempts, commits, fails = (history or {}).get(name, (0, 0, 0))
-    if not attempts and not fails:
-        base = " this operator: never implemented"
+    record = (history or {}).get(name)
+    if not isinstance(record, dict):
+        record = {}
+    best = record.get("best_speedup")
+    if best is None:
+        base = f"{name}: no measurement yet"
     else:
-        parts = [
-            f" this operator: implemented {attempts}x",
-            f"committed {commits}x",
-        ]
-        if fails:
-            parts.append(
-                f"{fails}x did not compile/pass (no verdict on the idea)"
-            )
-        base = ", ".join(parts)
+        last = record.get("last_speedup")
+        last_text = f"{last:.3f}x" if last is not None else "n/a"
+        base = (
+            f"{name}: best {best:.3f}x (step {record.get('best_step')}) "
+            f"over {record.get('attempts', 0)} attempts, "
+            f"{record.get('commits', 0)} commits, last {last_text}"
+        )
     return f"{base}; {_version_status(name, tried_on_version)}"
 
 
 def render_history(history, candidates, tried_on_version=()) -> str:
-    """Implemented / not-yet-implemented split with per-entry usage stats."""
+    """One line per current-menu technique, capped at 12 rows."""
     if not history and not tried_on_version:
         return ""
-    tried = []
-    fresh = []
-    for name in candidates:
-        attempts, commits, fails = (history or {}).get(name, (0, 0, 0))
-        status = _version_status(name, tried_on_version)
-        if attempts:
-            text = (
-                f"{name} (implemented {attempts}x, committed {commits}x"
-            )
-            if fails:
-                text += f", {fails}x did not compile/pass"
-            tried.append(text + f"; {status})")
-        else:
-            text = f"{name} ({status}"
-            if fails:
-                text += f", {fails}x did not compile/pass"
-            fresh.append(text + ")")
-    lines = []
-    if tried:
-        lines.append(
-            "Already implemented on this operator (information, not a "
-            "prohibition; re-selection means a different implementation): "
-            + "; ".join(tried)
-        )
-    if fresh:
-        lines.append(
-            "Never implemented on this operator: " + "; ".join(fresh)
-        )
+    names = list(candidates)
+    lines = [
+        render_history_line(history, name, tried_on_version)
+        for name in names[:12]
+    ]
+    if len(names) > 12:
+        lines.append(f"+{len(names) - 12} more")
     return "\n".join(lines)
 
 
-def render_strategy_menu(
-    kb: KnowledgeBase, techniques, history=None, tried_on_version=()
-) -> str:
+def render_strategy_menu(kb: KnowledgeBase, techniques) -> str:
     """Render the given technique entries (already screened by the caller)."""
     lines = []
     for technique in techniques:
         lines.append(f"  - {technique.name}: {technique.description}")
-        lines.append(
-            render_history_line(
-                history, technique.name, tried_on_version
-            )
-        )
         doc = kb.strategy_doc(technique.name)
         short = _short_strategy_excerpt(doc)
         if short:
@@ -264,20 +236,13 @@ def render_strategy_menu(
     return "\n".join(lines)
 
 
-def render_combination_menu(
-    combinations, history=None, tried_on_version=()
-) -> str:
+def render_combination_menu(combinations) -> str:
     """Render the given combination recipes (already screened by the caller)."""
     lines = []
     for combination in combinations:
         lines.append(
             f"  - {combination.name}: "
             f"{' -> '.join(combination.members)}"
-        )
-        lines.append(
-            render_history_line(
-                history, combination.name, tried_on_version
-            )
         )
         short = _short_combination_excerpt(combination)
         if short:
@@ -996,12 +961,8 @@ def build_technique_prompt(
         techniques = list(kb.techniques_for(bottleneck))
     if combinations is None:
         combinations = list(kb.combinations_for(bottleneck))
-    strategy_text = render_strategy_menu(
-        kb, techniques, history=history, tried_on_version=tried_on_version
-    )
-    combination_text = render_combination_menu(
-        combinations, history=history, tried_on_version=tried_on_version
-    )
+    strategy_text = render_strategy_menu(kb, techniques)
+    combination_text = render_combination_menu(combinations)
     menu_names = [t.name for t in techniques] + [c.name for c in combinations]
     sections = [
         _section(
@@ -1060,8 +1021,8 @@ def build_technique_prompt(
             "execute. Nothing else is filtered: every listed entry is "
             "selectable, including ones already tried.\n"
             "- Prefer an entry this operator has not implemented yet. The "
-            "per-entry record below says how many times each was implemented "
-            "and committed.\n"
+            "PER-OPERATOR HISTORY block says how many times each was "
+            "attempted and committed, with its best and last speedup.\n"
             "- An entry that was already implemented on the CURRENT code "
             "version is still selectable. Re-selecting it means writing a "
             "DIFFERENT implementation, so treat it as a fresh experiment -- "
@@ -1198,6 +1159,7 @@ def build_generation_prompt(
     diagnosis_reason: str = "",
     selection_reason: str = "",
     commit_rule: str = "",
+    attempt_context: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1226,6 +1188,10 @@ def build_generation_prompt(
         _section(
             "APPLY THIS TECHNIQUE",
             f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
+        ),
+        _section(
+            "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",
+            attempt_context,
         ),
         _section(
             "EXAMPLE WARNING",

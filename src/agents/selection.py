@@ -986,6 +986,7 @@ async def generate(
     logger,
     commit_rule: str = "",
     verification_warning: str = "",
+    attempt_context: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1005,6 +1006,7 @@ async def generate(
         diagnosis_reason=diagnosis.reason,
         selection_reason=choice.reason,
         commit_rule=commit_rule,
+        attempt_context=attempt_context,
     )
     text = await chat.complete(
         prompt.text, step=step, purpose="generate"    )

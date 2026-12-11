@@ -10,6 +10,7 @@ from src.agents.agent import (
     KernelAgent,
 )
 from src.agents.errors import (
+    CompileError,
     FeedbackError,
     NetworkError,
     ServiceUnavailableAbort,
@@ -1019,6 +1020,49 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.step_count, 3)
         self.assertEqual(choose.await_count, 3)
         self.assertEqual(self.agent.version_count, 1)
+
+    async def test_attempt_history_records_every_outcome(self):
+        await self._initialize()
+        self.agent.num_iterations = 4
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        validations = [
+            validation("c1", 0.50),   # commit: 2.000x
+            validation("c2", 0.45),   # commit: 1.111x; best stays 2.000x
+            validation("c3", 0.48),   # no commit: 0.938x
+            CompileError("error: bad thing"),
+        ]
+        patches = self._loop_patches(choose, validations)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+
+        record = self.agent.attempts["algorithmic_changes"]
+        self.assertEqual(record["attempts"], 4)
+        self.assertEqual(record["commits"], 2)
+        self.assertAlmostEqual(record["best_speedup"], 2.0)
+        self.assertEqual(record["best_step"], 1)
+        self.assertEqual(record["best_version"], 1)
+        self.assertIsNone(record["last_speedup"])
+        self.assertEqual(record["last_kind"], "compile")
+        self.assertEqual(record["last_step"], 4)
+
+    def test_failure_notes_include_correct_but_slow_attempts(self):
+        self.agent.lessons = [
+            "step 1 a: correct, measured 1.04x faster, below the gate",
+            "step 2 b: correct, measured 1.03x faster, below the gate",
+            "step 3 c: correct, measured 1.02x faster, below the gate",
+            "step 4 d: correct but slower (0.90x), not committed",
+            "step 5 e: COMPILATION ERROR: broken",
+        ]
+        notes = self.agent._failure_notes(limit=10)
+        self.assertIn("1.04x", notes)
+        self.assertIn("1.03x", notes)
+        self.assertIn("1.02x", notes)
+        self.assertNotIn("0.90x", notes)
+        self.assertIn("COMPILATION ERROR", notes)
 
     async def test_failure_notes_filter_and_limit_lessons(self):
         await self._initialize()

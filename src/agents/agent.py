@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -123,6 +124,9 @@ class KernelAgent:
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
         self.lessons: list[str] = []
+        # Cross-version per-technique attempt history. Survives commits:
+        # a new code version does not erase what a strategy has measured.
+        self.attempts: dict[str, dict] = {}
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
         # Fixed for every GPU: 1.05x by default (config/env override for
@@ -254,7 +258,91 @@ class KernelAgent:
             vacuous=bool(self.vacuous),
             ncu_failures=self.ncu_failures,
             ncu_deterministic_failures=self.ncu_deterministic_failures,
+            attempts=dict(self.attempts),
         )
+
+    def _attempt_record(self, name: str) -> dict:
+        return self.attempts.setdefault(
+            name,
+            {
+                "attempts": 0,
+                "commits": 0,
+                "best_speedup": None,
+                "best_step": None,
+                "best_version": None,
+                "last_speedup": None,
+                "last_step": None,
+                "last_kind": None,
+            },
+        )
+
+    def _record_attempt(
+        self,
+        name: str,
+        *,
+        kind: str,
+        speedup: float | None = None,
+        committed: bool = False,
+        version: int | None = None,
+    ) -> None:
+        """Update the cross-version record for one judged attempt."""
+        record = self._attempt_record(name)
+        record["attempts"] += 1
+        record["last_speedup"] = speedup
+        record["last_step"] = self.step_count
+        record["last_kind"] = kind
+        if not committed:
+            return
+        record["commits"] += 1
+        if (
+            record["best_speedup"] is None
+            or speedup > record["best_speedup"]
+        ):
+            record["best_speedup"] = speedup
+            record["best_step"] = self.step_count
+            record["best_version"] = version
+
+    def _attempt_context(self, name: str) -> str:
+        """Up to four lines of cross-version history for the generator."""
+        record = self.attempts.get(name)
+        if not record:
+            return ""
+        best = record.get("best_speedup")
+        last = record.get("last_speedup")
+        attempts = record.get("attempts", 0)
+        commits = record.get("commits", 0)
+        lines: list[str] = []
+        if best is not None:
+            version = record.get("best_version")
+            version_text = (
+                f" (version V{version})" if version is not None else ""
+            )
+            lines.append(
+                f"best so far: {best:.3f}x at step "
+                f"{record.get('best_step')}{version_text}"
+            )
+        if record.get("last_kind") is not None:
+            step = record.get("last_step")
+            if last is not None:
+                lines.append(
+                    f"last attempt: {last:.3f}x at step {step}, "
+                    f"outcome {record['last_kind']}"
+                )
+            else:
+                lines.append(
+                    f"last attempt: at step {step}, "
+                    f"outcome {record['last_kind']}"
+                )
+        lines.append(f"attempts: {attempts}, commits: {commits}")
+        if best is not None and last is not None and best > 0:
+            diff = abs(best - last) / best * 100
+            if diff > 10:
+                lines.append(
+                    "hint: the best attempt differs from the last one by "
+                    f"{diff:.0f}% - prefer building on the best direction "
+                    "rather than rewriting"
+                )
+        return "\n".join(lines[:4])
 
     def _retry_current_step(self) -> None:
         """Put the current step back so a service outage spends no budget."""
@@ -332,6 +420,7 @@ class KernelAgent:
         self.bottleneck_commits = dict(history["bottleneck_commits"])
         self.tried_on_version = set(history["tried_on_version"])
         self.lessons = list(history["lessons"])
+        self.attempts = dict(state.attempts)
         self.last_technique = history["last_technique"]
         self.last_bottleneck = history["last_bottleneck"]
         self.direction_failures = history["direction_failures"]
@@ -471,41 +560,39 @@ class KernelAgent:
 
     # ------------------------------------------------------------------
     def _technique_history(self) -> dict:
-        """name -> (attempts, commits, consecutive failures).
+        """Cross-version per-technique attempt records for the selection prompt.
 
         Keys are names, not (bottleneck, name): a technique name is the
         implementation idea, so the same code change failed regardless of
         which diagnosis proposed it. A name shared by several bottlenecks
-        shares one counter set; these counters are shown to the model and
-        never filter the menu.
+        shares one record; these records are shown to the model and never
+        filter the menu.
         """
-        names = (
-            set(self.technique_attempts)
-            | set(self.technique_commits)
-            | set(self.technique_fails)
-        )
-        return {
-            name: (
-                self.technique_attempts.get(name, 0),
-                self.technique_commits.get(name, 0),
-                self.technique_fails.get(name, 0),
-            )
-            for name in names
-        }
+        return self.attempts
 
     def _failure_notes(self, limit: int = 8) -> str:
-        """Why recent attempts on this operator produced nothing runnable.
+        """Why recent attempts on this operator did not produce a commit.
 
         These notes are shown in the selection prompt so a technique is not
-        picked again without sight of the error that stopped it last time.
+        picked again without sight of what stopped it last time. Correct but
+        too-slow attempts were previously filtered out 100%; surface the best
+        three by speedup, then the compile/numerics/timeout failures.
         """
-        notes = [
-            lesson
-            for lesson in self.lessons[-limit:]
-            if "COMPILATION ERROR" in lesson
-            or "numerics" in lesson.lower()
-            or "TIMEOUT" in lesson
-        ]
+        speedup_re = re.compile(r"([0-9]+(?:\.[0-9]+)?)x")
+        slow: list[tuple[float, str]] = []
+        failures: list[str] = []
+        for lesson in self.lessons[-limit:]:
+            match = speedup_re.search(lesson)
+            if "correct" in lesson.lower() and match:
+                slow.append((float(match.group(1)), lesson))
+            elif (
+                "COMPILATION ERROR" in lesson
+                or "numerics" in lesson.lower()
+                or "TIMEOUT" in lesson
+            ):
+                failures.append(lesson)
+        slow.sort(key=lambda item: item[0], reverse=True)
+        notes = [lesson for _, lesson in slow[:3]] + failures
         return "\n".join(f"- {note}" for note in notes)
 
     def _diagnosis_history(self) -> str:
@@ -850,6 +937,7 @@ class KernelAgent:
                     logger=self.agent_logger,
                     commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
+                    attempt_context=self._attempt_context(choice.name),
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -916,6 +1004,14 @@ class KernelAgent:
                     self._retry_current_step()
                     self._save_state(self.step_count + 1)
                     continue
+                self._record_attempt(
+                    choice.name,
+                    kind=(
+                        "llm"
+                        if selection.stopped_on_llm_fault(exc)
+                        else classify_failure(exc).value
+                    ),
+                )
                 if step_phase == "generate":
                     artifacts.log_error(
                         self.folder,
@@ -1029,6 +1125,13 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
+                self._record_attempt(
+                    choice.name,
+                    kind="committed",
+                    speedup=speedup,
+                    committed=True,
+                    version=self.version_count - 1,
+                )
                 self.current_e2e = candidate_e2e
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
@@ -1076,6 +1179,9 @@ class KernelAgent:
                         f"{validation.first_error[:200]}"
                     )
                 self.lessons.append(lesson)
+                self._record_attempt(
+                    choice.name, kind="no_commit", speedup=speedup
+                )
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({candidate_e2e:.6f} vs {current_e2e:.6f} ms e2e, "

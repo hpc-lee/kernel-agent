@@ -455,58 +455,84 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("failed twice", prompt.text)
         self.assertNotIn("already failed twice", prompt.text)
 
-    def test_render_history_line_reports_implementation_separately(self):
+    def test_render_history_line_reports_cross_version_record(self):
+        history = {
+            "x": {
+                "attempts": 2,
+                "commits": 1,
+                "best_speedup": 1.05,
+                "best_step": 4,
+                "last_speedup": 0.98,
+                "last_kind": "no_commit",
+            }
+        }
         self.assertEqual(
-            render_history_line(None, "x"),
-            " this operator: never implemented; "
-            "not tried on this code version",
+            render_history_line(history, "x"),
+            "x: best 1.050x (step 4) over 2 attempts, 1 commits, "
+            "last 0.980x; not tried on this code version",
         )
         self.assertEqual(
             render_history_line({}, "x"),
-            " this operator: never implemented; "
-            "not tried on this code version",
-        )
-        self.assertEqual(
-            render_history_line({"x": (0, 0, 0)}, "x"),
-            " this operator: never implemented; "
-            "not tried on this code version",
-        )
-        self.assertEqual(
-            render_history_line({"x": (2, 0, 0)}, "x"),
-            " this operator: implemented 2x, committed 0x; "
-            "not tried on this code version",
-        )
-        self.assertEqual(
-            render_history_line({"x": (2, 0, 1)}, "x", {"x"}),
-            " this operator: implemented 2x, committed 0x, "
-            "1x did not compile/pass (no verdict on the idea); "
-            "tried on this code version",
+            "x: no measurement yet; not tried on this code version",
         )
 
-    def test_render_history_splits_implemented_and_fresh(self):
+    def test_render_history_is_one_line_per_menu_technique(self):
         history = {
-            "a": (2, 1, 0),
-            "b": (0, 0, 4),
-            "c": (0, 0, 0),
+            "a": {
+                "attempts": 2,
+                "commits": 1,
+                "best_speedup": 1.1,
+                "best_step": 3,
+                "last_speedup": 1.02,
+                "last_kind": "committed",
+            },
+            "b": {
+                "attempts": 1,
+                "commits": 0,
+                "best_speedup": None,
+                "best_step": None,
+                "last_speedup": None,
+                "last_kind": "compile",
+            },
+            "not_in_menu": {
+                "attempts": 9,
+                "commits": 9,
+                "best_speedup": 9.0,
+                "best_step": 9,
+                "last_speedup": 9.0,
+                "last_kind": "committed",
+            },
         }
-        text = render_history(
-            history, ["a", "b", "c", "d"], {"a"}
-        )
+        text = render_history(history, ["a", "b", "c"], {"a"})
         self.assertIn(
-            "Already implemented on this operator (information, not a "
-            "prohibition",
+            "a: best 1.100x (step 3) over 2 attempts, 1 commits, "
+            "last 1.020x",
             text,
         )
-        self.assertIn(
-            "a (implemented 2x, committed 1x; tried on this code version)",
-            text,
-        )
-        self.assertIn(
-            "b (not tried on this code version, 4x did not compile/pass)",
-            text,
-        )
-        self.assertIn("Never implemented on this operator:", text)
-        self.assertNotIn("a (implemented", text.split("Never implemented")[1])
+        self.assertIn("b: no measurement yet", text)
+        self.assertIn("c: no measurement yet", text)
+        self.assertNotIn("not_in_menu", text)
+        self.assertIn("tried on this code version", text)
+        self.assertIn("not tried on this code version", text)
+
+    def test_render_history_caps_rows_and_folds_the_rest(self):
+        history = {
+            name: {
+                "attempts": 1,
+                "commits": 0,
+                "best_speedup": None,
+                "best_step": None,
+                "last_speedup": None,
+                "last_kind": "compile",
+            }
+            for name in [f"t{i}" for i in range(14)]
+        }
+        lines = render_history(
+            history, [f"t{i}" for i in range(14)]
+        ).splitlines()
+        self.assertEqual(len(lines), 13)
+        self.assertIn("t11:", lines[11])
+        self.assertEqual(lines[-1], "+2 more")
 
     def test_technique_keeps_previous_strategy_selectable(self):
         prompt = build_technique_prompt(
@@ -537,14 +563,32 @@ class PromptBoundaryTests(unittest.TestCase):
             evidence=EVIDENCE,
             previous_technique="algorithmic_changes",
             history={
-                "algorithmic_changes": (2, 1, 2),
-                "fused_operations": (0, 0, 0),
+                "algorithmic_changes": {
+                    "attempts": 2,
+                    "commits": 1,
+                    "best_speedup": 1.12,
+                    "best_step": 2,
+                    "last_speedup": 1.02,
+                    "last_kind": "committed",
+                },
+                "fused_operations": {
+                    "attempts": 1,
+                    "commits": 0,
+                    "best_speedup": None,
+                    "best_step": None,
+                    "last_speedup": None,
+                    "last_kind": "compile",
+                },
             },
             tried_on_version={"algorithmic_changes"},
         )
         self.assertIn("SELECTION POLICY", self.names(prompt))
-        self.assertIn("implemented 2x, committed 1x", prompt.text)
-        self.assertIn("2x did not compile/pass", prompt.text)
+        self.assertIn(
+            "algorithmic_changes: best 1.120x (step 2) over 2 attempts, "
+            "1 commits, last 1.020x",
+            prompt.text,
+        )
+        self.assertIn("fused_operations: no measurement yet", prompt.text)
         self.assertIn("tried on this code version", prompt.text)
         self.assertIn("not tried on this code version", prompt.text)
         self.assertIn(
@@ -663,6 +707,48 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Why this technique: scalar loads dominate", prompt.text)
         self.assertIn("COMMIT RULE", self.names(prompt))
         self.assertIn("1.05x FASTER", prompt.text)
+
+    def test_generation_prompt_carries_previous_attempts(self):
+        context = (
+            "best so far: 1.200x at step 3 (version V2)\n"
+            "attempts: 3, commits: 1"
+        )
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            attempt_context=context,
+        )
+        names = self.names(prompt)
+        self.assertIn("PREVIOUS ATTEMPTS WITH THIS TECHNIQUE", names)
+        self.assertIn(context, prompt.text)
+        self.assertLess(
+            names.index("APPLY THIS TECHNIQUE"),
+            names.index("PREVIOUS ATTEMPTS WITH THIS TECHNIQUE"),
+        )
+
+        without = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+        )
+        self.assertNotIn(
+            "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE", self.names(without)
+        )
 
     def test_commit_rule_text_matches_the_gate_the_agent_applies(self):
         """The prompt must state the configured gate with the operator in code.

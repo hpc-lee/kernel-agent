@@ -53,6 +53,7 @@ class RunState:
     vacuous: bool
     ncu_failures: int
     ncu_deterministic_failures: int
+    attempts: dict
 
 
 def save_state(folder: Path, state: RunState) -> None:
@@ -86,7 +87,11 @@ def load_state(folder: Path) -> RunState:
     known = {field.name: field for field in fields(RunState)}
     # Optional for backward compatibility: a state.json without the NCU
     # counters resumes from zero counts instead of being rejected.
-    optional = {"ncu_failures", "ncu_deterministic_failures"}
+    optional = {
+        "ncu_failures",
+        "ncu_deterministic_failures",
+        "attempts",
+    }
     missing = sorted(set(known) - set(payload) - optional)
     if missing:
         raise ResumeError(
@@ -95,6 +100,7 @@ def load_state(folder: Path) -> RunState:
     data = {name: payload[name] for name in known if name in payload}
     data.setdefault("ncu_failures", 0)
     data.setdefault("ncu_deterministic_failures", 0)
+    data.setdefault("attempts", {})
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:
