@@ -1067,6 +1067,46 @@ class PromptBoundaryTests(unittest.TestCase):
             "These are the exact declarations", section.text
         )
 
+    def test_generation_injects_reference_usage_with_provenance(self):
+        common = dict(
+            kb=self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="Use wgmma.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+        )
+        prompt = build_generation_prompt(
+            **common,
+            cute_example="__global__ void k() {}",
+            cute_example_provenance=(
+                "examples/cute/tutorial/x.cu:3-8"
+            ),
+        )
+        names = self.names(prompt)
+        reference = (
+            "REFERENCE USAGE (installed CUTLASS, "
+            "examples/cute/tutorial/x.cu:3-8)"
+        )
+        self.assertIn(reference, names)
+        self.assertLess(
+            names.index("APPLY THIS TECHNIQUE"), names.index(reference)
+        )
+        section = next(
+            section
+            for section in prompt.sections
+            if section.name == reference
+        )
+        self.assertIn("do not copy it verbatim", section.text)
+        self.assertIn("__global__ void k() {}", section.text)
+        without = build_generation_prompt(**common)
+        self.assertNotIn(
+            "REFERENCE USAGE", " ".join(self.names(without))
+        )
+
     def test_example_warning_exempts_the_cute_call_sequence(self):
         common = dict(
             kb=self.kb,

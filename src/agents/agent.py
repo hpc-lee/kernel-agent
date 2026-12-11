@@ -12,6 +12,7 @@ from ..config import config
 from . import (
     artifacts,
     cute_api,
+    cute_examples,
     cute_guard,
     cute_index,
     cute_probe,
@@ -1134,6 +1135,8 @@ class KernelAgent:
             identical_note = ""
             try:
                 in_cute_scope = choice.name in cute_api.TECHNIQUE_FAMILIES
+                cute_example = ""
+                cute_example_provenance = ""
                 if in_cute_scope:
                     cute_card = self._cute_probe_message or cute_api.card_for(
                         self.gpu_sm, [choice.name]
@@ -1142,6 +1145,40 @@ class KernelAgent:
                         cute_card = (
                             f"{self._cute_probe_notice}\n\n{cute_card}"
                         )
+                    if not self._cute_probe_message:
+                        compatible = cute_api.compatible_arches(
+                            self.gpu_sm
+                        )
+                        family = next(
+                            (
+                                int(tag[2:])
+                                for tag in compatible
+                                if tag.startswith("sm")
+                                and tag[2:].isdigit()
+                            ),
+                            None,
+                        )
+                        if family is not None:
+                            atoms = {
+                                entry["name"]
+                                for entry in cute_api.atom_entries(
+                                    self.gpu_sm
+                                )
+                            }
+                            try:
+                                (
+                                    cute_example,
+                                    cute_example_provenance,
+                                ) = cute_examples.reference_for(
+                                    self.gpu_sm,
+                                    family=family,
+                                    atoms=atoms,
+                                )
+                            except Exception as exc:
+                                self.agent_logger.warning(
+                                    "CuTe example lookup failed: "
+                                    f"{exc}"
+                                )
                 else:
                     cute_card = ""
                 candidate_code = await selection.generate(
@@ -1161,6 +1198,8 @@ class KernelAgent:
                     attempt_context=self._attempt_context(choice.name),
                     attempt_diff=self._attempt_diff(choice.name),
                     cute_card=cute_card,
+                    cute_example=cute_example,
+                    cute_example_provenance=cute_example_provenance,
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code

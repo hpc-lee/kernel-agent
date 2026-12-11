@@ -10,7 +10,13 @@ from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
-from src.agents import artifacts, cute_api, cute_index, cute_probe
+from src.agents import (
+    artifacts,
+    cute_api,
+    cute_examples,
+    cute_index,
+    cute_probe,
+)
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -610,6 +616,91 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             generate.await_args.kwargs["cute_card"],
             "Target SM: sm_86 card",
+        )
+
+    async def test_cute_scope_injects_the_installed_example(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        reference = Mock(
+            return_value=(
+                "__global__ void k() {}",
+                "examples/x.cu:1-3",
+            )
+        )
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
+        ), patch.object(
+            cute_api, "card_for", Mock(return_value="card")
+        ), patch.object(
+            cute_api,
+            "compatible_arches",
+            return_value=frozenset({"generic", "sm80"}),
+        ), patch.object(
+            cute_api,
+            "atom_entries",
+            return_value=[{"name": "SM80_ATOM"}],
+        ), patch.object(cute_examples, "reference_for", reference):
+            await self.agent.run()
+        self.assertEqual(
+            generate.await_args.kwargs["cute_example"],
+            "__global__ void k() {}",
+        )
+        self.assertEqual(
+            generate.await_args.kwargs["cute_example_provenance"],
+            "examples/x.cu:1-3",
+        )
+
+    async def test_non_cute_scope_skips_the_reference_usage(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        reference = Mock(return_value=("example", "x.cu:1-2"))
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
+        ), patch.object(cute_examples, "reference_for", reference):
+            await self.agent.run()
+        reference.assert_not_called()
+        self.assertEqual(
+            generate.await_args.kwargs["cute_example"], ""
         )
 
     async def test_unverified_probe_keeps_the_card_with_a_notice(self):

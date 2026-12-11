@@ -1169,6 +1169,8 @@ def build_generation_prompt(
     attempt_context: str = "",
     attempt_diff: str = "",
     cute_card: str = "",
+    cute_example: str = "",
+    cute_example_provenance: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1230,6 +1232,21 @@ def build_generation_prompt(
                 )
             )
             if cute_card
+            else "",
+        ),
+        _section(
+            (
+                f"REFERENCE USAGE (installed CUTLASS, "
+                f"{cute_example_provenance})"
+                if cute_example_provenance
+                else "REFERENCE USAGE"
+            ),
+            (
+                "This is the installed version's own code; use it to learn "
+                "the call shapes, do not copy it verbatim.\n\n"
+                f"{cute_example}"
+            )
+            if cute_example
             else "",
         ),
         _section(
