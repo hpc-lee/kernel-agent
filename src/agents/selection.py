@@ -1073,6 +1073,7 @@ async def repair_until_valid(
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
     precheck_issue: str = "",
+    fragment_api: str = "",
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure.
 
@@ -1294,6 +1295,7 @@ async def repair_until_valid(
                     target_kernel=target_kernel,
                     api_declarations=api_declarations,
                     failure_patterns=failure_patterns,
+                    fragment_api=fragment_api,
                     stage="diagnose",
                 )
                 try:
@@ -1329,6 +1331,7 @@ async def repair_until_valid(
                 target_kernel=target_kernel,
                 api_declarations=api_declarations,
                 failure_patterns=failure_patterns,
+                fragment_api=fragment_api,
                 stage="repair",
             )
             try:

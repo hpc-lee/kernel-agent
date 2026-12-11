@@ -1477,6 +1477,7 @@ def build_repair_prompt(
     target_kernel: str = "",
     api_declarations: str = "",
     failure_patterns: str = "",
+    fragment_api: str = "",
     stage: str = "repair",
 ) -> Prompt:
     """Repair one failing candidate, or diagnose it first.
@@ -1504,6 +1505,17 @@ def build_repair_prompt(
             _section("ERROR KIND", error_kind),
             _section("ERROR REPORT", f"```\n{error_report}\n```"),
             _section("API DECLARATIONS", api_declarations),
+            _section(
+                "FRAGMENT API",
+                (
+                    fragment_api
+                    + "\n\nIf the error is in the fragment call site, "
+                    "change only the Cfg parameters. Do not rewrite the "
+                    "fragment with hand-written CuTe calls."
+                )
+                if fragment_api
+                else "",
+            ),
             _section("KNOWN FAILURE PATTERN", failure_patterns),
             _section(
                 "REPAIR SCOPE",
@@ -1564,6 +1576,17 @@ def build_repair_prompt(
         _section("ERROR KIND", error_kind),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
         _section("API DECLARATIONS", api_declarations),
+        _section(
+            "FRAGMENT API",
+            (
+                fragment_api
+                + "\n\nIf the error is in the fragment call site, "
+                "change only the Cfg parameters. Do not rewrite the "
+                "fragment with hand-written CuTe calls."
+            )
+            if fragment_api
+            else "",
+        ),
         _section("KNOWN FAILURE PATTERN", failure_patterns),
         _section(
             "REPAIR SCOPE",

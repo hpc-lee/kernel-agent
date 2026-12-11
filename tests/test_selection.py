@@ -1377,6 +1377,34 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
             (self.folder / "repair_diagnoses.jsonl").exists()
         )
 
+    async def test_repair_prompt_carries_the_fragment_api(self):
+        chat = FakeChat(["```cuda\nfixed;\n```"])
+        evaluator = FakeEvaluator(fail_times=1)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code="broken",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                bottleneck="b",
+                technique="t",
+                logger=DummyLogger(),
+                max_attempts=3,
+                fragment_api="KA FRAGMENT API",
+            )
+        self.assertEqual(validation.attempt, 2)
+        self.assertIn("FRAGMENT API", chat.prompts[-1])
+        self.assertIn("KA FRAGMENT API", chat.prompts[-1])
+        self.assertIn(
+            "change only the Cfg parameters", chat.prompts[-1]
+        )
+
     async def test_repair_prompt_contains_the_matched_failure_pattern(self):
         class GemmErrorEvaluator:
             def __init__(self):

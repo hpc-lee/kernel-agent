@@ -28,6 +28,9 @@ namespace ka {
 //   float, bias (N) half, lda/ldb/ldc in elements.  Epilogue runs on fp32
 //   accumulators.  launch returns false when the configuration is invalid for
 //   this target (tile/atom divisibility, stage count, pointers, strides).
+//   Tile sizes must divide M/N/K; lda/ldb are multiples of 8 (half), ldc is
+//   a multiple of 4 (float).  No alpha/beta/batched/transpose support; B must
+//   be (N,K) row-major.
 // KA-API-END
 
 enum class Epilogue { Linear, Bias, Relu };
@@ -309,22 +312,29 @@ bool launch(GemmParams const& p, cudaStream_t stream) {
       Cfg::TM > 0 && Cfg::TN > 0 && Cfg::TK > 0 &&
       Cfg::TM % 16 == 0 && Cfg::TN % 8 == 0 && Cfg::TK % 16 == 0;
   if constexpr (!valid_stages) {
-    std::printf("ka: Stages must be in [1,6]\n");
+    std::fprintf(stderr, "ka: Stages must be in [1,6]\n");
     return false;
   } else if constexpr (!valid_tile) {
-    std::printf(
+    std::fprintf(
+        stderr,
         "ka: invalid tile, atom requires TM%%16==0, TN%%8==0, "
         "TK%%16==0\n");
     return false;
   } else if constexpr (detail::kThreads % 32 != 0) {
-    std::printf("ka: block size must be 32 * warps\n");
+    std::fprintf(stderr, "ka: block size must be 32 * warps\n");
     return false;
   } else {
     if (p.A == nullptr || p.B == nullptr || p.C == nullptr ||
         p.M <= 0 || p.N <= 0 || p.K <= 0 ||
         p.lda < p.K || p.ldb < p.K || p.ldc < p.N ||
-        p.lda % 8 != 0 || p.ldb % 8 != 0) {
-      std::printf("ka: invalid pointers or strides\n");
+        p.lda % 8 != 0 || p.ldb % 8 != 0 || p.ldc % 4 != 0) {
+      std::fprintf(stderr, "ka: invalid pointers or strides\n");
+      return false;
+    }
+    if (p.M % Cfg::TM != 0 || p.N % Cfg::TN != 0 ||
+        p.K % Cfg::TK != 0) {
+      std::fprintf(
+          stderr, "ka: M/N/K must be divisible by TM/TN/TK\n");
       return false;
     }
     dim3 block(detail::kThreads);

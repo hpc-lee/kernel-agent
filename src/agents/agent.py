@@ -1277,6 +1277,7 @@ class KernelAgent:
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
                     precheck_issue=guard_issue or "",
+                    fragment_api=fragment_api,
                 )
             except Exception as exc:
                 if isinstance(exc, cute_api.CuteIndexError):

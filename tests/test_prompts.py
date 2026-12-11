@@ -1035,6 +1035,28 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("REPAIR CONTRACT", self.names(prompt))
         self.assertNotIn("CANDIDATE CODE PITFALLS", self.names(prompt))
 
+    def test_repair_injects_fragment_api_and_cfg_note(self):
+        prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report="error: bad thing",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the error.",
+            error_kind="compile",
+            fragment_api="KA FRAGMENT API",
+        )
+        self.assertIn("FRAGMENT API", self.names(prompt))
+        self.assertIn("KA FRAGMENT API", prompt.text)
+        self.assertIn(
+            "change only the Cfg parameters", prompt.text
+        )
+        self.assertIn(
+            "Do not rewrite the fragment with hand-written CuTe calls",
+            prompt.text,
+        )
+
     def test_repair_and_diagnose_omit_every_technique_name(self):
         names = set(self.kb._strategy_docs)
         names.update(c.name for c in self.kb.all_combinations())
@@ -1050,6 +1072,7 @@ class PromptBoundaryTests(unittest.TestCase):
             error_kind="compile",
             api_declarations="- gemm: gemm(int a, int b);",
             failure_patterns="[1] gemm partition hierarchy",
+            fragment_api="KA FRAGMENT API",
         )
         for stage in ("diagnose", "repair"):
             prompt = build_repair_prompt(**common, stage=stage)
