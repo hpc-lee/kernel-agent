@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import cute_index
+from .cute_index import CuteIndexError
 
 # Architecture-independent allowlist.  The runtime index only contains the
 # names that actually exist in the installed CUTLASS headers; an SM100/SM120

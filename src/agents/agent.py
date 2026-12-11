@@ -1135,6 +1135,11 @@ class KernelAgent:
                     precheck_issue=guard_issue or "",
                 )
             except Exception as exc:
+                if isinstance(exc, cute_api.CuteIndexError):
+                    # A mapped technique needs the host CUTLASS index; a
+                    # missing install is a configuration error, not a
+                    # technique failure to retry.
+                    raise
                 report = extract_error_report(exc)
                 if isinstance(exc, NetworkError):
                     # The candidate was generated but never judged; retry the

@@ -21,6 +21,10 @@ from pathlib import Path
 
 from loguru import logger
 
+class CuteIndexError(RuntimeError):
+    """The installed CUTLASS headers cannot be located."""
+
+
 SYSTEM_INCLUDE = Path("/usr/include")
 CACHE_DIR = (
     Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
@@ -189,7 +193,7 @@ def _index(
 
 
 @lru_cache(maxsize=4)
-def _discover(env_include: str, system_include: str) -> Path | None:
+def _discover(env_include: str, system_include: str) -> Path:
     candidates = []
     if env_include:
         candidates.append(Path(env_include))
@@ -197,15 +201,15 @@ def _discover(env_include: str, system_include: str) -> Path | None:
     for candidate in candidates:
         if (candidate / "cute").is_dir():
             return candidate
-    logger.warning(
+    raise CuteIndexError(
         "CUTLASS headers not found (checked CUTLASS_INCLUDE and "
-        f"{system_include}); the CuTe API card is empty."
+        f"{system_include}). Set CUTLASS_INCLUDE to the CUTLASS include "
+        "directory: export CUTLASS_INCLUDE=<cutlass source root>/include"
     )
-    return None
 
 
-def discover_include() -> Path | None:
-    """The installed CUTLASS include root, or None when it is absent."""
+def discover_include() -> Path:
+    """The installed CUTLASS include root; raises when it is absent."""
     return _discover(
         os.environ.get("CUTLASS_INCLUDE", ""), str(SYSTEM_INCLUDE)
     )
@@ -214,8 +218,6 @@ def discover_include() -> Path | None:
 def build_index(allowlist) -> list[dict]:
     """Extract or load the runtime index for the installed CUTLASS."""
     include = discover_include()
-    if include is None:
-        return []
     allowlist = tuple(allowlist)
     key = _cache_key(include, allowlist)
     cached = _index(str(include), key, str(CACHE_DIR), allowlist)

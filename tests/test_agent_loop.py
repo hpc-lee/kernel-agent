@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from dataclasses import replace
@@ -9,7 +10,7 @@ from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
-from src.agents import artifacts
+from src.agents import artifacts, cute_index
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -437,6 +438,22 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 3)
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
+
+    async def test_missing_cutlass_aborts_on_a_cute_technique(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        patches = self._loop_patches(choose, [])
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch.dict(
+            os.environ, {"CUTLASS_INCLUDE": ""}
+        ), patch.object(
+            cute_index, "SYSTEM_INCLUDE", self.folder / "no-cutlass"
+        ):
+            with self.assertRaises(cute_index.CuteIndexError):
+                await self.agent.run()
 
     async def test_cute_guard_feeds_one_repair_with_the_reason(self):
         from tests.test_selection import FakeChat, FakeEvaluator

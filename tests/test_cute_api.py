@@ -154,16 +154,21 @@ class RuntimeCardTests(unittest.TestCase):
                 cute_api.card_for("sm_86", ["wgmma_async"]), ""
             )
 
-    def test_missing_include_returns_empty(self):
+    def test_missing_include_raises_cute_index_error(self):
         missing = self.root / "no-such-include"
         with patch.dict(
             os.environ, {"CUTLASS_INCLUDE": str(missing)}
         ), patch.object(
             cute_index, "SYSTEM_INCLUDE", self.root / "missing-system"
         ):
-            self.assertEqual(
-                cute_api.card_for("sm_86", ["wgmma_async"]), ""
-            )
+            cute_index._discover.cache_clear()
+            with self.assertRaises(cute_index.CuteIndexError) as caught:
+                cute_api.card_for("sm_86", ["wgmma_async"])
+        message = str(caught.exception)
+        self.assertIn("CUTLASS_INCLUDE", message)
+        self.assertIn(
+            "export CUTLASS_INCLUDE=<cutlass source root>/include", message
+        )
 
     def test_unrelated_technique_never_builds_the_index(self):
         with patch.object(cute_index, "build_index") as build:
