@@ -24,7 +24,10 @@ Not published; verify with `cudaDeviceProp`.
 Not published; no full SM-level specification is available.
 
 ## Hardware Notes
-- SM count, memory bandwidth, L2 size, TDP, dense FP4, FP8, INT8, FP64, and
-  clock figures are not published; omitted rather than estimated.
+- SM count, memory bandwidth, L2 size, TDP, dense FP4, FP8, INT8, and clock
+  figures are not published; omitted rather than estimated.
+- FP64 is drastically cut on Blackwell Ultra: the GB300 NVL72 rack spec lists
+  100 TFLOPS FP64 / FP64 Tensor Core for all 72 GPUs, i.e. roughly 1.4 TFLOPS
+  per GPU (B200: 37 TFLOPS). Do not assume B200-class FP64 throughput.
 - The `sm_103a` compile target follows the a-variant policy and must be
   confirmed with the installed CUDA toolchain.

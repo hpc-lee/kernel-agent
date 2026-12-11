@@ -40,5 +40,6 @@
 
 ## Hardware Notes
 - Same GB100 dual-die silicon as B100 with a higher power envelope (1000 W vs 700 W), hence higher clocks and throughput.
+- The FP32/FP64 figures above (75 / 37) are the B200 SXM clock. The same silicon in GB200 NVL72 runs at a higher clock and is listed as 80 / 40 TFLOPS per GPU; use the B200 numbers for a B200 part, not the superchip numbers.
 - tcgen05.mma with TMEM accumulators; TMEM is a scarce per-CTA resource (256 KB) that must be managed explicitly.
 - Memory bandwidth: 8 TB/s; some documents list 7.7 TB/s for the same HBM3e part.
