@@ -438,6 +438,47 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
 
+    async def test_cute_guard_feeds_one_repair_with_the_reason(self):
+        from tests.test_selection import FakeChat, FakeEvaluator
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        evaluator = FakeEvaluator(fail_times=0, e2e=0.5)
+        fake_compile = evaluator.compile_and_validate
+
+        async def compile_and_validate(path):
+            await fake_compile(path)
+            return str(self.folder / "bin")
+
+        evaluator.compile_and_validate = compile_and_validate
+        self.agent.evaluator = evaluator
+        self.agent.chat = FakeChat(["```cuda\nfixed;\n```"])
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [])
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate",
+            new=AsyncMock(return_value="cute::gemm(a, b, c);\n"),
+        ), patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            await self.agent.run()
+        self.assertEqual(self.agent.chat.calls, ["repair"])
+        self.assertIn(
+            "CuTe call without a TiledMMA/Tensor skeleton",
+            self.agent.chat.prompts[0],
+        )
+        errors = [
+            json.loads(line)
+            for line in (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual([error["stage"] for error in errors], ["cute_guard"])
+        self.assertEqual(errors[0]["reason"], "cute_guard")
+        self.assertEqual(self.agent.version_count, 2)
+
     async def test_commit_row_has_no_own_profile_yet(self):
         await self._initialize()
         self.agent.num_iterations = 1

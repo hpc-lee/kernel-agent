@@ -1181,6 +1181,7 @@ def build_generation_prompt(
     commit_rule: str = "",
     attempt_context: str = "",
     attempt_diff: str = "",
+    cute_card: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1209,6 +1210,16 @@ def build_generation_prompt(
         _section(
             "APPLY THIS TECHNIQUE",
             f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
+        ),
+        _section(
+            "CUTE API CARD",
+            (
+                "These are the exact declarations available in the installed "
+                "CUTLASS/CuTe. Use these names and signatures; do not invent "
+                "atom names.\n" + cute_card
+            )
+            if cute_card
+            else "",
         ),
         _section(
             "PREVIOUS ATTEMPT ON THIS TECHNIQUE",

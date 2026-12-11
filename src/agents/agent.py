@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 from ..config import config
-from . import artifacts, selection
+from . import artifacts, cute_api, cute_guard, selection
 from .adapters import load_gpu_info
 from .errors import NetworkError, NcuError, ServiceUnavailableAbort
 from .execution import (
@@ -1103,10 +1103,18 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     attempt_context=self._attempt_context(choice.name),
                     attempt_diff=self._attempt_diff(choice.name),
+                    cute_card=cute_api.card_for(
+                        self.gpu_sm, [choice.name]
+                    ),
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code
                 )
+                guard_issue = cute_guard.check(candidate_code, self.gpu_sm)
+                if guard_issue:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: cute_guard: {guard_issue}"
+                    )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
                     evaluator=self.evaluator,
@@ -1124,6 +1132,7 @@ class KernelAgent:
                     logger=self.agent_logger,
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
+                    precheck_issue=guard_issue or "",
                 )
             except Exception as exc:
                 report = extract_error_report(exc)

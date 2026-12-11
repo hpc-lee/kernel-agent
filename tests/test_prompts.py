@@ -1029,6 +1029,59 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertFalse(POLICIES["technique"].include_pitfalls)
 
 
+    def test_generation_includes_the_cute_api_card(self):
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="Use wgmma.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt_diff="- old\n+ new",
+            cute_card="- make_tensor: make_tensor(Iterator const& ptr)",
+        )
+        names = self.names(prompt)
+        self.assertIn("CUTE API CARD", names)
+        self.assertLess(
+            names.index("APPLY THIS TECHNIQUE"),
+            names.index("CUTE API CARD"),
+        )
+        self.assertLess(
+            names.index("CUTE API CARD"),
+            names.index("PREVIOUS ATTEMPT ON THIS TECHNIQUE"),
+        )
+        section = next(
+            section
+            for section in prompt.sections
+            if section.name == "CUTE API CARD"
+        )
+        self.assertTrue(
+            section.text.startswith(
+                "These are the exact declarations available in the installed "
+                "CUTLASS/CuTe. Use these names and signatures; do not invent "
+                "atom names."
+            )
+        )
+        self.assertIn("- make_tensor:", section.text)
+
+    def test_generation_without_a_cute_card_omits_the_section(self):
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="Use wgmma.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+        )
+        self.assertNotIn("CUTE API CARD", self.names(prompt))
+
+
 class PromptGoldenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

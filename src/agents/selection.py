@@ -10,6 +10,7 @@ from typing import Optional
 from . import artifacts
 from .adapters import compile_cu, lint_cu
 from .errors import (
+    CompileError,
     ContractError,
     FailureKind,
     FeedbackError,
@@ -1060,9 +1061,13 @@ async def repair_until_valid(
     route: str = "",
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
+    precheck_issue: str = "",
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure.
 
+    ``precheck_issue`` is a deterministic pre-compile finding (the CuTe
+    guard).  It is treated as attempt 1's failure so one repair request is
+    made with that exact reason; no separate LLM round is added.
     A report identical to the previous attempt's means the repair changed
     nothing observable; after ``REPEAT_ERROR_LIMIT`` such repeats the loop
     stops instead of spending the rest of the budget on the same defect.
@@ -1072,8 +1077,13 @@ async def repair_until_valid(
     repeats = 0
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
-        failed_stage = "contract"
+        issue = precheck_issue if attempt == 1 else ""
+        failed_stage = "cute_guard" if issue else "contract"
         try:
+            if issue:
+                error = CompileError(issue)
+                error.reason = "cute_guard"
+                raise error
             narrow = narrow_float_tokens(code, driver_code)
             if narrow:
                 dtype = harness_float_dtype(driver_code) or "wider-float"
@@ -1234,7 +1244,9 @@ async def repair_until_valid(
                 tag_repair_stop(exc, attempt, "repeated-error")
                 raise
             logger.warning(
-                f"Step {step}: validation failed ({error_type}); "
+                f"Step {step}: "
+                + ("cute_guard: " if failed_stage == "cute_guard" else "")
+                + f"validation failed ({error_type}); "
                 f"requesting repair: {report}"
             )
             pitfalls = kb.match_pitfall(report, kind=failure_kind)
