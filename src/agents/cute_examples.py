@@ -20,6 +20,9 @@ from . import cute_index
 CACHE_DIR = cute_index.CACHE_DIR.parent / "cute_examples"
 _MAX_FILES = 400
 _MAX_LINES = 60
+# Bump when the fragment strategy changes so an old cached fragment cannot
+# bypass the new selection rules.
+_FRAGMENT_REVISION = "2"
 _MAX_INCLUDES = 5
 _SIGNATURE_LINES = 4
 _ATOM = re.compile(r"\bSM\d+_[A-Za-z0-9_]+\b")
@@ -330,9 +333,8 @@ def _fragment_cache(
     atoms: set[str] | None,
 ) -> Path:
     digest = hashlib.sha1(
-        f"{key}|{family}|{sm}|{','.join(sorted(atoms or ()))}".encode(
-            "utf-8"
-        )
+        f"{_FRAGMENT_REVISION}|{key}|{family}|{sm}|"
+        f"{','.join(sorted(atoms or ()))}".encode("utf-8")
     ).hexdigest()[:16]
     return Path(CACHE_DIR) / key / f"fragment_{digest}.json"
 

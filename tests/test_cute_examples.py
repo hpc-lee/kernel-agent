@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -199,6 +201,30 @@ class CuteExampleTests(unittest.TestCase):
         fragment, _ = cute_examples.reference_for("sm_90a")
         self.assertIn("#include <cute/tensor.hpp>", fragment)
         self.assertNotIn("#include <cstdio>", fragment)
+
+    def test_pre_window_fragment_cache_is_ignored(self):
+        self.write("examples/cute/tutorial/x.cu")
+        _, key = cute_examples._load_index(self.root)
+        old_digest = hashlib.sha1(
+            f"{key}|90|sm_90a|".encode("utf-8")
+        ).hexdigest()[:16]
+        cache = (
+            self.root
+            / "cache"
+            / key
+            / f"fragment_{old_digest}.json"
+        )
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(
+            json.dumps(
+                {"text": "STALE", "provenance": "old"}
+            ),
+            encoding="utf-8",
+        )
+        text, provenance = cute_examples.reference_for("sm_90a")
+        self.assertNotEqual(text, "STALE")
+        self.assertIn("gemm(", text)
+        self.assertNotEqual(provenance, "old")
 
     def test_file_cap_warns_and_keeps_the_path_order(self):
         for name in ("a.cu", "b.cu", "c.cu"):
