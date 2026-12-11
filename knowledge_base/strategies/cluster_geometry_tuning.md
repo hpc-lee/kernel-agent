@@ -49,6 +49,13 @@ Typical cluster size choices:
 5. **Validation**:
    - Use NCU cluster-related metrics to verify efficiency
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) for the cluster GEMM mainloop.
+- Load: make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, gTile, smem_layout) + tma_partition to map the multicast tile onto the cluster; make_tma_copy packages the tensor map.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Sync: cluster_sync() for cluster-wide phases; PipelineTmaAsync mbarrier phases for per-stage readiness.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

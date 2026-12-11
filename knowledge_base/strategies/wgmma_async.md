@@ -60,6 +60,13 @@ Core) modes are supported, with precisions covering FP16, BF16, TF32, FP8 (e4m3/
    - `fence.proxy.async`: cross-proxy fence
    - There is an implicit generic-async proxy fence when the instruction completes
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN); SM90_64x128x16_F32F16F16_SS for fp16/bf16.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm; both operands stay in shared memory behind descriptors.
+- Load: stage tiles as swizzled smem tensors with make_tensor and make_smem_ptr; no copy atom is needed when the descriptors point at smem.
+- Sync: cute::gemm owns the wgmma commit/wait grouping; mbarrier stage barriers (PipelineTmaAsync) gate each new tile.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

@@ -49,14 +49,16 @@ STRATEGY_SECTIONS = (
     "Caveats",
     "Runtime Pitfalls",
 )
-# The combination documents use four sections; all checked-in combination
-# documents follow it.
+# The combination documents use four required sections.  A document that
+# carries a CuTe mapping adds an optional Implementation Notes section
+# immediately before Code Example; both layouts are accepted.
 COMBINATION_SECTIONS = (
     "Overview",
     "Principle",
     "Applicable Scenarios",
     "Code Example",
 )
+COMBINATION_OPTIONAL_SECTIONS = ("Implementation Notes",)
 GENERATION_SECTIONS = (
     "Principle",
     "Implementation Notes",
@@ -465,9 +467,15 @@ class KnowledgeBase:
         for path in sorted(directory.glob("*.md")):
             text = path.read_text(encoding="utf-8")
             sections = _parse_sections(text)
-            if tuple(sections) != COMBINATION_SECTIONS:
+            with_notes = (
+                COMBINATION_SECTIONS[:3]
+                + COMBINATION_OPTIONAL_SECTIONS
+                + COMBINATION_SECTIONS[3:]
+            )
+            if tuple(sections) not in (COMBINATION_SECTIONS, with_notes):
                 raise KnowledgeError(
-                    f"{path.name}: expected sections {COMBINATION_SECTIONS}, "
+                    f"{path.name}: expected sections {COMBINATION_SECTIONS} "
+                    f"(optionally with {COMBINATION_OPTIONAL_SECTIONS}), "
                     f"got {tuple(sections)}"
                 )
             _validate_code_example(path.name, sections)

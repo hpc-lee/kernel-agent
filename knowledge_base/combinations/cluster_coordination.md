@@ -16,6 +16,15 @@ Cluster primitives include cluster launch, `cluster_sync`, and shared-memory ran
 - the grid can be launched as clusters without exceeding the cluster-size limit
 - the algorithm needs inter-CTA synchronization
 
+## Implementation Notes
+
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) when the coordinated cluster runs a GEMM mainloop.
+- Load: make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, gTile, smem_layout) + tma_partition for the shared/multicast tile exchange.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm on each block's local tile.
+- Sync: cluster_sync() for cluster-wide phases; PipelineTmaAsync mbarrier phases gate the per-stage data handoff.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 Upstream reference: NVIDIA CUTLASS, commit `dc45f979ae336a235da1676b311f35efeb30149a` (BSD-3-Clause).

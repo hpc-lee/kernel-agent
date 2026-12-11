@@ -70,6 +70,13 @@ of the copy path.
    compute
 7. **shared->global copies**: TMA also supports the store direction, useful for output tiles
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN); use SM90_64x128x16_F32F16F16_SS for fp16/bf16.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Load: make_tma_atom(SM90_TMA_LOAD{}, gA, smem_layout) and make_tma_copy for A/B; SM90_TMA_STORE for the output tile.
+- Sync: PipelineTmaAsync per-stage mbarrier phases; consumers wait on the stage barrier before reading smem.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

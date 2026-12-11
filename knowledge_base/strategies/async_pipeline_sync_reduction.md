@@ -42,6 +42,13 @@ Compared with `__syncthreads()`, mbarrier/pipeline has the following advantages:
 7. Note that per-thread waits (e.g., `__pipeline_wait_prior`) do not make other threads' shared memory writes visible; a block-level barrier or an mbarrier-protected stage hand-off is still needed for cross-thread visibility
 8. Multi-stage pipelines can size their shared state with `cuda::pipeline_shared_state<cuda::thread_scope_block, Stages>`; keep 2-4 stages in flight so latency hiding is balanced against shared-memory use
 
+### CuTe mapping
+- Atom: SM80_16x8x16_F32F16F16F32_TN (fp16, m16n8k16) or SM80_16x8x8_F32TF32TF32F32_TN (TF32, m16n8k8).
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm in the consumer.
+- Load: make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) into per-stage smem buffers; the copy completion is the stage handoff.
+- Sync: cp_async_wait<Stages-1>() for the copy groups; the producer/consumer stage state stays in the mbarrier phase bit described above.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

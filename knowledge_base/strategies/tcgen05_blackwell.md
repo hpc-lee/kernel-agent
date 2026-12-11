@@ -69,6 +69,13 @@ multiplication with `tcgen05.mma`.
    - The accumulator is shared within the warpgroup's TMEM
    - Suitable for tiles with smaller M (32/64) x large N (64/128/256)
 
+### CuTe mapping
+- Atom: CUTLASS 3.5.1 has no SM100 CuTe atoms: keep the PTX tcgen05 form.
+- Skeleton: no CuTe mainloop variant exists in this release; keep the tcgen05.mma / tcgen05.ld / tcgen05.st sequence above.
+- Load: keep the TMA bulk-tensor PTX and mbarrier completion path; do not substitute an atom from another architecture.
+- Sync: keep the tcgen05 commit/wait and mbarrier phases of the PTX form.
+- Scope: the PTX description above is authoritative; do not mix CuTe atom names into the tcgen05 path.
+
 ## Code Example
 
 ```cuda

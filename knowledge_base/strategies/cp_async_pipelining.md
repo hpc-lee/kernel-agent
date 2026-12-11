@@ -46,6 +46,13 @@ For A100/A40 (sm_80/86) and newer architectures, this is an essential technique 
 5. Prefer `cuda::pipeline` (from `<cuda/pipeline>`, provided by libcu++),
    which wraps `cp.async` + barrier into a type-safe API
 
+### CuTe mapping
+- Atom: SM80_16x8x16_F32F16F16F32_TN (fp16, m16n8k16) or SM80_16x8x8_F32TF32TF32F32_TN (TF32, m16n8k8).
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Load: make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}, thr_layout, val_layout) into per-stage smem tensors (make_tensor with make_smem_ptr); SM80_CP_ASYNC_CACHEGLOBAL for streaming operands.
+- Sync: cp_async_wait<Stages-1>() makes the current tile visible; the stage index is the modulo-Stages buffer swap.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

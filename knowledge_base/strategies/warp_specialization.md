@@ -63,6 +63,13 @@ and shorter, which helps the compiler and the scheduler.
      (`mbarrier.arrive_and_drop()`) so consumers can make progress
    - Consumers exit after processing all buffers
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) in the consumer warpgroup.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Load: producer warps issue make_tma_atom(SM90_TMA_LOAD{}, gTensor, smem_layout) copies; make_tma_copy packages the tensor map.
+- Sync: PipelineTmaAsync mbarrier phases are the producer/consumer handoff; cluster_sync() only when a multicast cluster must agree on membership.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

@@ -46,6 +46,13 @@ Advantages of hardware swizzle:
 5. **Combine with TMA multicast**: Hopper's TMA also supports multi-block multicast, which can be
    combined with swizzle
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) for the consumer mainloop.
+- Load: make_tma_atom(SM90_TMA_LOAD{}, gTile, swizzled_smem_layout) or make_tma_copy; the swizzle mode lives in the tensor map and the smem layout passed to the copy.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm; consumers read only their local swizzled smem.
+- Sync: PipelineTmaAsync per-stage mbarrier phases; no extra barrier is needed for the load/compute handoff.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

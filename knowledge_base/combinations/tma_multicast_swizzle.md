@@ -40,6 +40,15 @@ Runtime traps for this combination:
 - Already on TMA-based loads; and everything else failed with the kernel within ~1.2x of
   roofline (only then is removing bank conflicts the right last step)
 
+## Implementation Notes
+
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) for the multicast GEMM mainloop.
+- Load: make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, gTile, swizzled_smem_layout) + tma_partition; the multicast mask is part of the TMA copy's cluster mapping, and SM90_TMA_STORE drains the output.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm; every block consumes its local swizzled copy.
+- Sync: cluster_sync() when the cluster must agree on membership; PipelineTmaAsync mbarrier phases signal each stage's completion.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

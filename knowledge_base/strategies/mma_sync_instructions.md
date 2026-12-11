@@ -57,6 +57,13 @@ Typical supported shapes and precisions (sm_80+):
 6. Warp synchronization: `mma.sync` is a warp-collective instruction; all participating threads must
    arrive together, which is normally implied by the warp-synchronous execution model
 
+### CuTe mapping
+- Atom: SM80_16x8x16_F32F16F16F32_TN (fp16, m16n8k16) or SM80_16x8x8_F32TF32TF32F32_TN (TF32, m16n8k8); the _TN suffix is part of the name.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm; make_fragment_A/B/C materialize the register fragments.
+- Load: make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) for smem staging, or local_partition + make_fragment_like for preloaded register fragments.
+- Sync: cp_async_wait<Stages-1>() when cp.async stages the operands; plain mma.sync on registers needs only warp-synchronous execution.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

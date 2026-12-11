@@ -24,6 +24,15 @@ per-stage slice and `set_tmem_offsets` relocates them at runtime. In 2-SM mode
 - TMEM allocation and the accumulator pipeline are the limiting resources
 - TMA multicast and the required cluster shapes are available
 
+## Implementation Notes
+
+### CuTe mapping
+- Atom: CUTLASS 3.5.1 has no SM100 CuTe atoms: keep the PTX tcgen05 form.
+- Skeleton: no CuTe mainloop variant exists in this release; keep the tcgen05.mma / tcgen05.ld / tcgen05.st sequence and the TMEM allocation instructions above.
+- Load: keep the TMA bulk-tensor PTX and mbarrier completion path; do not substitute an atom from another architecture.
+- Sync: keep the tcgen05 commit/wait sequence and the mbarrier phases of the PTX form.
+- Scope: the PTX description above is authoritative; do not mix CuTe atom names into the tcgen05 path.
+
 ## Code Example
 
 ```cuda

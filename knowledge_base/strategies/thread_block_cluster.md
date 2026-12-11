@@ -48,6 +48,13 @@ larger sizes are supported when the hardware allows.
 5. Query the optimal cluster size with `cudaOccupancyMaxPotentialClusterSize`
 6. Design the cluster shape (1D/2D/3D) to match the data access pattern
 
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) when the cluster runs a GEMM mainloop.
+- Load: make_tma_atom(SM90_TMA_LOAD_MULTICAST{}, gTile, smem_layout) + tma_partition, so every block receives the peer-shared tile into its own smem.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm on each block's local tile.
+- Sync: cluster_sync() for cluster-scope barriers; PipelineTmaAsync mbarrier phases for the per-stage load handoff.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

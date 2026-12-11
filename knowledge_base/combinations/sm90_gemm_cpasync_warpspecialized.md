@@ -37,6 +37,15 @@ path, not in tensor maps:
 - wgmma is available and the shared-memory operands fit
 - K is large enough to amortize pipeline fill
 
+## Implementation Notes
+
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN) in the wgmma consumer.
+- Load: make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}, thr_layout, val_layout) into the rank-3 smem stages; SM80_CP_ASYNC_CACHEGLOBAL for streaming operands.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Sync: cp_async_wait<Stages-1>() releases each stage's cp.async group; the mbarrier phase handoff remains the producer-consumer gate.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda

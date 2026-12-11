@@ -48,6 +48,15 @@ mbarrier / bulk-tensor PTX helpers verbatim:
 - producer and consumer warpgroups can be dedicated
 - a deep multi-stage pipeline fits in shared memory
 
+## Implementation Notes
+
+### CuTe mapping
+- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN); SM90_64x128x16_F32F16F16_SS for fp16/bf16.
+- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
+- Load: make_tma_atom(SM90_TMA_LOAD{}, gA, smem_layout) for A and B, with SM90_TMA_LOAD_MULTICAST when the cluster multicast mask applies; make_tma_copy packages the map.
+- Sync: PipelineTmaAsync full/empty mbarrier phases are the sole producer-consumer handoff; the consumer releases the previous stage after its wgmma batch.
+- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+
 ## Code Example
 
 ```cuda
