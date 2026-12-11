@@ -150,6 +150,56 @@ class CuteExampleTests(unittest.TestCase):
         second = cute_examples.reference_for("sm_90a")
         self.assertEqual(first, second)
 
+
+    def test_key_calls_survive_a_long_kernel(self):
+        lines = [
+            "#include <cute/tensor.hpp>",
+            "#include <cstdio>",
+            "__global__ void big(float* a) {",
+        ]
+        lines += [f"  float x{i} = a[{i}];" for i in range(20)]
+        lines.append(
+            "  auto tiled_mma = make_tiled_mma("
+            "SM90_64x64x16_F16F16F16_SS"
+            "<GMMA::Major::K, GMMA::Major::K>{});"
+        )
+        lines += [f"  x{i} = x{i} + 1.0f;" for i in range(150)]
+        lines.append("  gemm(tiled_mma, a, a, a);")
+        lines += ["  a[0] = x0;", "}"]
+        self.write(
+            "examples/cute/tutorial/e.cu", "\n".join(lines)
+        )
+        fragment, provenance = cute_examples.reference_for("sm_90a")
+        self.assertTrue(fragment)
+        self.assertTrue(provenance)
+        self.assertIn("gemm(", fragment)
+        self.assertIn("make_tiled_mma", fragment)
+        self.assertIn("// ...", fragment)
+        self.assertLessEqual(len(fragment.splitlines()), 60)
+        self.assertNotIn("#include <cstdio>", fragment)
+        self.assertIn("#include <cute/tensor.hpp>", fragment)
+
+    def test_copy_only_example_still_returns(self):
+        self.write(
+            "examples/cute/tutorial/f.cu",
+            "#include <cute/tensor.hpp>\n"
+            "__global__ void copy_only(float* a) {\n"
+            "  auto atom = SM90_TMA_LOAD{};\n"
+            "  copy(atom, a, a);\n"
+            "}\n",
+        )
+        fragment, provenance = cute_examples.reference_for("sm_90a")
+        self.assertTrue(fragment)
+        self.assertTrue(provenance)
+        self.assertIn("copy(", fragment)
+        self.assertLessEqual(len(fragment.splitlines()), 60)
+
+    def test_only_cute_headers_are_kept(self):
+        self.write("examples/cute/tutorial/g.cu")
+        fragment, _ = cute_examples.reference_for("sm_90a")
+        self.assertIn("#include <cute/tensor.hpp>", fragment)
+        self.assertNotIn("#include <cstdio>", fragment)
+
     def test_file_cap_warns_and_keeps_the_path_order(self):
         for name in ("a.cu", "b.cu", "c.cu"):
             self.write(f"examples/cute/tutorial/{name}")

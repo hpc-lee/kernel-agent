@@ -20,9 +20,21 @@ from . import cute_index
 CACHE_DIR = cute_index.CACHE_DIR.parent / "cute_examples"
 _MAX_FILES = 400
 _MAX_LINES = 60
-_MAX_INCLUDES = 6
+_MAX_INCLUDES = 5
+_SIGNATURE_LINES = 4
 _ATOM = re.compile(r"\bSM\d+_[A-Za-z0-9_]+\b")
-_INCLUDE = re.compile(r"^\s*#\s*include\b")
+# Only headers that describe CuTe/CUTLASS/CUDA itself; tutorial wrappers
+# (cstdio, thrust, ...) are noise in a call-shape anchor.
+_INCLUDE = re.compile(
+    r'^\s*#\s*include\s*[<"](?:cute/|cutlass/|cuda_|cuda/)'
+)
+_KEY_CALL = re.compile(
+    r"make_tiled_mma|partition_A|partition_B|partition_fragment_C|"
+    r"gemm\(|copy\(|cp_async|mbarrier|tma",
+    re.I,
+)
+_PROTECTED_CALL = re.compile(r"make_tiled_mma|gemm\(", re.I)
+_DROPPABLE_CALL = re.compile(r"copy\(|cp_async|mbarrier", re.I)
 # Lines that only exist to run or print a tutorial, never to define the
 # device computation.  They are removed before the fragment is injected.
 _STRIP_LINE = re.compile(
@@ -398,18 +410,141 @@ def _extract(
     if function is None:
         return None
     lines = text.splitlines()
-    includes = []
-    for line in lines:
-        if _INCLUDE.match(line):
-            includes.append(line.strip())
-            if len(includes) >= _MAX_INCLUDES:
-                break
-    body = lines[function["start"] - 1 : function["end"]]
-    kept = [
-        line for line in includes + body if not _STRIP_LINE.search(line)
+    total = len(lines)
+    includes = [
+        line.strip() for line in lines if _INCLUDE.match(line)
+    ][:_MAX_INCLUDES]
+    fstart, fend = function["start"], function["end"]
+    # The signature is always kept (at most four lines) and marked
+    # protected so neither cap loop can drop it.
+    intervals = [
+        (
+            fstart,
+            min(fend, fstart + _SIGNATURE_LINES - 1),
+            True,
+            False,
+        )
     ]
+    for line_no in range(fstart, fend + 1):
+        if not _KEY_CALL.search(lines[line_no - 1]):
+            continue
+        start = max(fstart, line_no - 3)
+        end = min(fend, line_no + 3)
+        block = "\n".join(lines[start - 1 : end])
+        protected = bool(_PROTECTED_CALL.search(block))
+        droppable = bool(_DROPPABLE_CALL.search(block)) and not protected
+        intervals.append((start, end, protected, droppable))
+    body_text = "\n".join(lines[fstart - 1 : fend])
+    # A real tutorial may construct its TiledMMA in the host wrapper
+    # outside the __global__; include that call shape when the body has
+    # none, so the anchor still shows how the atom becomes a tiled MMA.
+    for token, pattern in (
+        ("make_tiled_mma", re.compile("make_tiled_mma")),
+        ("gemm(", re.compile(r"gemm\(")),
+    ):
+        if token in body_text:
+            continue
+        file_hits = [
+            number
+            for number in range(1, total + 1)
+            if pattern.search(lines[number - 1])
+        ]
+        if file_hits:
+            line_no = file_hits[0]
+            intervals.append(
+                (
+                    max(1, line_no - 3),
+                    min(total, line_no + 3),
+                    True,
+                    False,
+                )
+            )
+    merged = []
+    for start, end, _, _ in sorted(intervals):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (
+                merged[-1][0],
+                max(merged[-1][1], end),
+            )
+        else:
+            merged.append((start, end))
+    classified = []
+    for start, end in merged:
+        block = "\n".join(lines[start - 1 : end])
+        protected = bool(_PROTECTED_CALL.search(block))
+        droppable = bool(_DROPPABLE_CALL.search(block)) and not protected
+        classified.append((start, end, protected, droppable))
+
+    def render(items):
+        output = list(includes)
+        for start, end, _, _ in items:
+            output.append("  // ...")
+            output.extend(lines[start - 1 : end])
+        return [
+            line for line in output if not _STRIP_LINE.search(line)
+        ]
+
+    # Budget: first drop copy/cp_async/mbarrier windows, then other
+    # non-protected windows; never drop gemm( or make_tiled_mma.
+    while len(render(classified)) > _MAX_LINES:
+        drop = next(
+            (
+                index
+                for index in range(len(classified) - 1, -1, -1)
+                if classified[index][3] and not classified[index][2]
+            ),
+            None,
+        )
+        if drop is None:
+            break
+        classified.pop(drop)
+    while len(render(classified)) > _MAX_LINES:
+        drop = next(
+            (
+                index
+                for index in range(len(classified) - 1, -1, -1)
+                if not classified[index][2]
+            ),
+            None,
+        )
+        if drop is None:
+            break
+        classified.pop(drop)
+    if len(render(classified)) > _MAX_LINES:
+        focused = []
+        for start, end, protected, _ in classified:
+            if not protected:
+                continue
+            key_lines = [
+                number
+                for number in range(start, end + 1)
+                if _PROTECTED_CALL.search(lines[number - 1])
+            ]
+            if key_lines:
+                for number in key_lines:
+                    focused.append(
+                        (max(1, number - 1), min(total, number + 1))
+                    )
+            else:
+                focused.append((start, min(end, start + 3)))
+        merged = []
+        for start, end in sorted(focused):
+            if merged and start <= merged[-1][1] + 1:
+                merged[-1] = (
+                    merged[-1][0],
+                    max(merged[-1][1], end),
+                )
+            else:
+                merged.append((start, end))
+        classified = [
+            (start, end, True, False) for start, end in merged
+        ]
+    kept = render(classified)
     if len(kept) > _MAX_LINES:
-        kept = kept[: _MAX_LINES - 1] + ["// ..."]
+        logger.warning(
+            "cute example fragment still exceeds the line cap; keeping "
+            "the protected gemm/make_tiled_mma calls"
+        )
     fragment = "\n".join(kept)
     provenance = (
         f"{entry['path']}:{function['start']}-{function['end']}"
