@@ -137,7 +137,7 @@ __device__ void tcgen05_gemm_conceptual() {
 
 // High-level structure (conceptual):
 //   a mainloop that issues the tcgen05 MMA op named for the tile shape,
-//   SM100_TCGEN05_128x128x32_F8F6F4_F32_TT,   // tcgen05 MMA op
+//   SM100_MMA_F8F6F4_SS,   // CUTLASS 4.x tcgen05 MMA op (fp8/fp6/fp4, single-SM, shared-shared)
 //   over the accumulated TMEM tile.
 ```
 

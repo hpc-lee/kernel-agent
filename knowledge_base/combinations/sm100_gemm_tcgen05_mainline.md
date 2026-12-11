@@ -58,7 +58,7 @@ void producer_loop() {
         mbarrier* bar = pipeline.producer_get_barrier(pipe);
         if (elect_one_sync()) {            // [tma_async_copy]
             tma_a.copy_async(sA[pipe], gA + k*BLK_K, bar, mcast_a);   // SM90_TMA_LOAD(_MULTICAST)
-            tma_b.copy_async(sB[pipe], gB + k*BLK_K, bar, mcast_b);   // or SM100_TMA_2SM_LOAD
+            tma_b.copy_async(sB[pipe], gB + k*BLK_K, bar, mcast_b);   // or SM100_TMA_2SM_LOAD (CUTLASS 4.x)
         }
         pipe = (pipe + 1) % STAGES;
     }

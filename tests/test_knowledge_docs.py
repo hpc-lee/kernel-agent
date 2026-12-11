@@ -105,13 +105,9 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
             self.assertLess(bounds[0], bounds[1], name)
         self.assertEqual(checked, len(SCOPED_DOCS))
 
-    def test_mapping_atom_names_are_verified(self):
+    def test_document_atom_names_are_verified(self):
         for name, text in self.docs.items():
-            bounds = self.mapping_bounds(text)
-            if bounds is None:
-                continue
-            mapping = text[bounds[0] : bounds[1]]
-            for atom in ATOM.findall(mapping):
+            for atom in ATOM.findall(text):
                 self.assertIn(atom, self.verified, f"{name}: {atom}")
 
     def test_non_suffix_sm90_atoms_carry_explicit_major_axes(self):
