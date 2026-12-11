@@ -31,6 +31,7 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["e2e_ms"], 1.5)
         self.assertIsNone(entry["kernel_ms"])
         self.assertIsNone(entry["non_kernel_ms"])
+        self.assertIsNone(entry["profiled_step"])
         self.assertNotIn("gate", entry)
         self.assertNotIn("verified", entry)
         self.assertTrue(entry["time"])
@@ -113,6 +114,7 @@ class ArtifactTests(unittest.TestCase):
         # backfilled by the next step.
         self.assertIsNone(version_entry["kernel_ms"])
         self.assertIsNone(version_entry["non_kernel_ms"])
+        self.assertIsNone(version_entry["profiled_step"])
 
     def test_update_version_profile_fills_the_matching_row(self):
         for version, e2e in ((0, 1.2), (1, 0.8)):
@@ -126,17 +128,19 @@ class ArtifactTests(unittest.TestCase):
                 message="m",
             )
         path = self.folder / "versions.jsonl"
-        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1)
+        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1, 2)
         rows = [
             json.loads(line)
             for line in path.read_text(encoding="utf-8").splitlines()
         ]
         self.assertIsNone(rows[0]["kernel_ms"])
+        self.assertIsNone(rows[0]["profiled_step"])
         self.assertEqual(rows[1]["kernel_ms"], 0.7)
         self.assertEqual(rows[1]["non_kernel_ms"], 0.1)
+        self.assertEqual(rows[1]["profiled_step"], 2)
         # Repeating the same backfill leaves the file byte-identical.
         first = path.read_bytes()
-        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1)
+        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1, 2)
         self.assertEqual(path.read_bytes(), first)
 
     def test_update_version_profile_accepts_old_rows(self):
@@ -154,17 +158,17 @@ class ArtifactTests(unittest.TestCase):
             # Written by an older revision; readers must tolerate it.
             "base_kernel_ms": 0.8,
             "base_non_kernel_ms": 0.2,
-            "profiled_step": 2,
             "message": "seed",
         }
         path.write_text(json.dumps(old) + "\n", encoding="utf-8")
-        artifacts.update_version_profile(self.folder, 0, 0.9, 0.1)
+        artifacts.update_version_profile(self.folder, 0, 0.9, 0.1, 1)
         row = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(row["kernel_ms"], 0.9)
         self.assertEqual(row["non_kernel_ms"], 0.1)
+        self.assertEqual(row["profiled_step"], 1)
         # An unknown version is a no-op, not an error.
         before = path.read_bytes()
-        artifacts.update_version_profile(self.folder, 99, 1.0, 0.0)
+        artifacts.update_version_profile(self.folder, 99, 1.0, 0.0, 2)
         self.assertEqual(path.read_bytes(), before)
 
     def test_log_check(self):

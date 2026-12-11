@@ -200,11 +200,10 @@ def log_version(
 ) -> None:
     """Append one committed-version row.
 
-    ``e2e_ms`` is the only timing measured at commit.  ``kernel_ms`` and
-    ``non_kernel_ms`` stay null: they describe this version's own NCU profile
-    and are filled by ``update_version_profile`` when the next step profiles
-    the committed code (commit step + 1).  If the run ends at the commit,
-    both stay null.
+    ``e2e_ms`` is the only timing measured at commit.  ``kernel_ms``,
+    ``non_kernel_ms`` and ``profiled_step`` stay null: they describe this
+    version's own NCU profile and are filled by ``update_version_profile``
+    once a later step profiles the committed code.
     """
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -218,6 +217,7 @@ def log_version(
             "e2e_ms": e2e_ms,
             "kernel_ms": None,
             "non_kernel_ms": None,
+            "profiled_step": None,
             "message": message,
         },
     )
@@ -228,15 +228,15 @@ def update_version_profile(
     version: int,
     kernel_ms,
     non_kernel_ms,
+    step: int,
 ) -> None:
     """Fill one committed version's own NCU profile, rewriting atomically.
 
     versions are committed with ``kernel_ms=None`` (only the incumbent was
-    profiled, see ``log_version``).  The step immediately after the commit
-    (commit step + 1) profiles the committed code and calls this with that
-    measurement; if there is no next step, the fields stay null.  Existing
-    values are replaced, and the whole file is rewritten through a temp file
-    so a reader never sees a partial row.
+    profiled, see ``log_version``).  The first step that profiles the
+    committed code calls this with that step's numbers.  Existing values are
+    replaced, and the whole file is rewritten through a temp file so a
+    reader never sees a partial row.
     """
     path = Path(folder) / "versions.jsonl"
     try:
@@ -252,6 +252,7 @@ def update_version_profile(
         if row.get("version") == version:
             row["kernel_ms"] = kernel_ms
             row["non_kernel_ms"] = non_kernel_ms
+            row["profiled_step"] = step
             found = True
     if not found:
         return
