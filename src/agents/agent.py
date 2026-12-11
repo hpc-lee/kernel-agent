@@ -796,9 +796,13 @@ class KernelAgent:
             return
         self._cute_probe_message = (
             f"CuTe mainloop probe failed on {self.gpu_sm} with the installed "
-            f"CUTLASS: {error}. CuTe cards are disabled for this run. Upgrade "
-            "CUTLASS to 3.9 or newer (3.5-3.8 declare cast_smem_ptr_to_uint "
-            "device-only, which breaks the host pass); 4.x is also fine."
+            f"CUTLASS: {error}. CuTe cards are disabled for this run. "
+            "CUTLASS 3.5.x cannot instantiate make_fragment_A/B and "
+            "partition_fragment_A/B in the host pass (cast_smem_ptr_to_uint "
+            "is device-only there). The partition_A -> partition_fragment_C "
+            "-> gemm skeleton works. Avoid the four "
+            "make_fragment/partition_fragment_A/B forms. Alternatively, "
+            "upgrade to CUTLASS 3.9+ (4.x is also fine)."
         )
         self.agent_logger.error(self._cute_probe_message)
 

@@ -504,6 +504,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             card.startswith("CuTe mainloop probe failed on sm_86")
         )
         self.assertIn("CuTe cards are disabled for this run", card)
+        self.assertIn("cannot instantiate make_fragment_A/B", card)
+        self.assertIn(
+            "Avoid the four make_fragment/partition_fragment_A/B forms", card
+        )
+        self.assertIn("upgrade to CUTLASS 3.9+", card)
         prompt = build_generation_prompt(
             self.kb,
             bottleneck="high_level_inefficiency",

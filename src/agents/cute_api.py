@@ -47,12 +47,7 @@ ALLOWLIST = (
     "partition_A",
     "partition_B",
     "partition_C",
-    "partition_fragment_A",
-    "partition_fragment_B",
     "partition_fragment_C",
-    "make_fragment_A",
-    "make_fragment_B",
-    "make_fragment_C",
     # Atoms.
     "SM80_16x8x8_F32TF32TF32F32_TN",
     "SM80_16x8x4_F32TF32TF32F32_TN",
@@ -134,26 +129,6 @@ _MEMBER_METHODS = {
     ),
     "partition_C": (
         "- thr_mma.partition_C(tensorC) -> partitioned smem tensor  "
-        "[member of ThrMMA]"
-    ),
-    "partition_fragment_A": (
-        "- thr_mma.partition_fragment_A(tensorA) -> accumulator-fragment "
-        "layout  [member of ThrMMA]"
-    ),
-    "partition_fragment_B": (
-        "- thr_mma.partition_fragment_B(tensorB) -> accumulator-fragment "
-        "layout  [member of ThrMMA]"
-    ),
-    "make_fragment_A": (
-        "- thr_mma.make_fragment_A(tensorA) -> register fragment  "
-        "[member of ThrMMA]"
-    ),
-    "make_fragment_B": (
-        "- thr_mma.make_fragment_B(tensorB) -> register fragment  "
-        "[member of ThrMMA]"
-    ),
-    "make_fragment_C": (
-        "- thr_mma.make_fragment_C(tensorC) -> accumulator fragment  "
         "[member of ThrMMA]"
     ),
     "get_slice": (
@@ -372,6 +347,18 @@ def available_atoms(sm: str) -> set[str]:
 _KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"
 
 
+def _document_names(root: Path) -> set[str]:
+    names: set[str] = set()
+    for directory in ("strategies", "combinations"):
+        base = root / directory
+        if not base.is_dir():
+            continue
+        for path in sorted(base.glob("*.md")):
+            if path.name.lower() != "readme.md":
+                names.add(path.stem)
+    return names
+
+
 def _mapped_document_names(root: Path) -> set[str]:
     names: set[str] = set()
     for directory in ("strategies", "combinations"):
@@ -385,15 +372,23 @@ def _mapped_document_names(root: Path) -> set[str]:
 
 
 def validate_doc_coverage(root) -> None:
-    """Every document with a CuTe mapping must have a technique mapping."""
-    missing = sorted(
-        _mapped_document_names(Path(root)) - set(TECHNIQUE_FAMILIES)
-    )
+    """Mapped documents and technique keys must name real documents."""
+    root = Path(root)
+    documents = _document_names(root)
+    missing = sorted(_mapped_document_names(root) - set(TECHNIQUE_FAMILIES))
+    unknown = sorted(set(TECHNIQUE_FAMILIES) - documents)
+    problems = []
     if missing:
-        raise RuntimeError(
+        problems.append(
             "CuTe mapping documents without a technique mapping: "
             + ", ".join(missing)
         )
+    if unknown:
+        problems.append(
+            "technique mappings without a document: " + ", ".join(unknown)
+        )
+    if problems:
+        raise RuntimeError("; ".join(problems))
 
 
 if _KB_ROOT.is_dir():

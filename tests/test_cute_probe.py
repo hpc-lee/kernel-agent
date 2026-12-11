@@ -34,6 +34,30 @@ class CuteProbeTests(unittest.TestCase):
             {"PATH": f"{self.bin}:{os.environ.get('PATH', '')}"},
         )
 
+    def test_sm90_probe_uses_the_compilable_form(self):
+        source = cute_probe._probe_source("sm_90a")
+        self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN<>", source)
+        self.assertIn("tfloat32_t* a", source)
+        self.assertIn("Layout_K_SW128_Atom<tfloat32_t>", source)
+        self.assertIn("thr_mma.partition_A(sA)", source)
+        self.assertIn("thr_mma.partition_fragment_C(sC)", source)
+        self.assertIn("gemm(tiled_mma, tCrA, tCrB, tCrC)", source)
+
+    def test_sm80_probe_uses_a_non_template_atom(self):
+        source = cute_probe._probe_source("sm_86")
+        self.assertIn(
+            "using Atom = SM80_16x8x8_F32TF32TF32F32_TN;", source
+        )
+        self.assertNotIn("SM80_16x8x8_F32TF32TF32F32_TN<>", source)
+        self.assertIn("tfloat32_t* a", source)
+        self.assertIn("Layout_K_SW128_Atom<tfloat32_t>", source)
+
+    def test_tcgen05_probe_is_a_header_availability_check(self):
+        source = cute_probe._probe_source("sm_100a")
+        self.assertIn("Header-availability probe", source)
+        self.assertIn("make_tiled_mma", source)
+        self.assertNotIn("gemm(", source)
+
     def test_probe_failure_returns_the_first_error_line(self):
         with self.fake_nvcc(
             "echo '/abs/path/probe.cu(12): error: host/device mismatch' >&2\n"

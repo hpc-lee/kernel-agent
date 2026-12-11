@@ -79,7 +79,14 @@ class RuntimeCardTests(unittest.TestCase):
             "{\n}\n"
             "\n"
             "  partition_A(ATensor&& atensor) const;\n"
-            "  get_slice(ThrIdx const& tid) const;\n",
+            "  get_slice(ThrIdx const& tid) const;\n"
+            "  make_fragment_A(ATensor&& atensor) const;\n"
+            "  make_fragment_B(BTensor&& btensor) const;\n"
+            "  make_fragment_C(CTensor&& ctensor) const;\n"
+            "  partition_fragment_A(ATensor&& atensor) const;\n"
+            "  partition_fragment_B(BTensor&& btensor) const;\n"
+            "partition_fragment_C(TiledMMA<Args...> const& mma, "
+            "Shape_MN const& shapeMN);\n",
             encoding="utf-8",
         )
         (self.include / "cute/swizzle_layout.hpp").write_text(
@@ -126,6 +133,34 @@ class RuntimeCardTests(unittest.TestCase):
 
     def test_a_local_variable_call_is_not_a_declaration(self):
         self.assertEqual(cute_index.build_index(("swizzle",)), [])
+
+    def test_unusable_fragment_forms_are_not_in_the_card(self):
+        card = cute_api.card_for("sm_86", ["wgmma_async"])
+        for name in (
+            "make_fragment_A",
+            "make_fragment_B",
+            "make_fragment_C",
+            "partition_fragment_A",
+            "partition_fragment_B",
+        ):
+            self.assertNotIn(name, card)
+        self.assertIn("partition_fragment_C", card)
+
+    def test_doc_coverage_validation_rejects_an_unknown_mapping_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "strategies").mkdir()
+            (root / "strategies" / "wgmma_async.md").write_text(
+                "# wgmma_async\n", encoding="utf-8"
+            )
+            with patch.dict(
+                cute_api.TECHNIQUE_FAMILIES,
+                {"ghost_technique": ("core",)},
+                clear=True,
+            ):
+                with self.assertRaises(RuntimeError) as caught:
+                    cute_api.validate_doc_coverage(root)
+        self.assertIn("ghost_technique", str(caught.exception))
 
     def test_member_helpers_render_as_member_calls(self):
         card = cute_api.card_for("sm_86", ["wgmma_async"])
