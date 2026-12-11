@@ -26,6 +26,9 @@ class CuteIndexError(RuntimeError):
 
 
 SYSTEM_INCLUDE = Path("/usr/include")
+# Bump when the extracted schema/semantics change, so old disk caches are
+# not reused.
+_INDEX_REVISION = "2"
 CACHE_DIR = (
     Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
     / "kernel-agent"
@@ -139,14 +142,113 @@ def _signature(code: str, atom: bool) -> str:
     return " ".join(line.split())
 
 
-def _find(name: str, loaded: list[tuple[Path, list[str]]]):
+def _full_signature(lines: list[str], index: int, start: int) -> str:
+    """The declaration through its balanced closing parenthesis."""
+    buf = lines[index].split("//", 1)[0][start:]
+    depth = buf.count("(") - buf.count(")")
+    nxt = index + 1
+    while depth > 0 and nxt < len(lines) and nxt <= index + 12:
+        piece = lines[nxt].split("//", 1)[0].strip()
+        buf += " " + piece
+        depth += piece.count("(") - piece.count(")")
+        nxt += 1
+    if depth == 0:
+        depth = 0
+        for pos, char in enumerate(buf):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return " ".join(buf[: pos + 1].split())
+    return " ".join(buf.split())
+
+
+def _param_count(full: str) -> int:
+    """Top-level comma count in the parameter list, plus one if non-empty."""
+    start = full.find("(")
+    if start < 0:
+        return 0
+    round_ = angle = square = brace = 0
+    commas = 0
+    content = False
+    for char in full[start + 1 :]:
+        if char == "(":
+            round_ += 1
+        elif char == ")":
+            if round_ == 0:
+                break
+            round_ -= 1
+        elif char == "<":
+            angle += 1
+        elif char == ">":
+            if angle > 0:
+                angle -= 1
+        elif char == "[":
+            square += 1
+        elif char == "]":
+            if square > 0:
+                square -= 1
+        elif char == "{":
+            brace += 1
+        elif char == "}":
+            if brace > 0:
+                brace -= 1
+        elif not (angle or square or brace):
+            if char == ",":
+                commas += 1
+            elif not char.isspace():
+                content = True
+    return 0 if not content and commas == 0 else commas + 1
+
+
+def _join_template(lines: list[str], start: int) -> str:
+    parts = []
+    probe = start
+    while probe < len(lines) and probe - start <= 12:
+        piece = lines[probe].split("//", 1)[0].strip()
+        if piece:
+            parts.append(piece)
+        if piece.endswith(">"):
+            break
+        probe += 1
+    return " ".join(" ".join(parts).split())
+
+
+def _template_info(lines: list[str], index: int) -> tuple[bool, str]:
+    """The template header directly above a declaration, if any."""
+    probe = index - 1
+    while probe >= 0 and index - probe <= 12:
+        stripped = lines[probe].split("//", 1)[0].strip()
+        if not stripped:
+            probe -= 1
+            continue
+        if stripped.startswith("template <"):
+            return True, _join_template(lines, probe)
+        if stripped.endswith((";", "{", "}")):
+            return False, ""
+        if stripped.startswith(("/*", "*")):
+            probe -= 1
+            continue
+        if _SIGNATURE_PREFIX.fullmatch(stripped):
+            probe -= 1
+            continue
+        return False, ""
+    return False, ""
+
+
+def _collect(name: str, loaded: list[tuple[Path, list[str]]]):
+    """Declarations for one name: one type, or up to three overloads."""
     atom = _arch(name) != "generic"
     patterns = (
         [_type_pattern(name)] if atom else _function_patterns(name)
     )
+    limit = 1 if atom else 3
     ordered = sorted(
         loaded, key=lambda item: (item[0].stem != name, str(item[0]))
     )
+    results = []
+    seen = set()
     for pattern in patterns:
         for path, lines in ordered:
             for index, line in enumerate(lines):
@@ -158,13 +260,31 @@ def _find(name: str, loaded: list[tuple[Path, list[str]]]):
                     continue
                 if not atom and not _declaration_context(lines, index):
                     continue
-                # The signature first line: type declarations are
-                # single-line in both trees; a continued struct/using is
-                # still best represented by its first line.
-                signature = _signature(lines[index], atom=atom)
-                if signature:
-                    return signature, path
-    return None, None
+                display = _signature(lines[index], atom=atom)
+                if not display:
+                    continue
+                full = _full_signature(lines, index, match.start())
+                key = " ".join(full.split())
+                if key in seen:
+                    continue
+                seen.add(key)
+                is_template, template_params = _template_info(lines, index)
+                results.append(
+                    {
+                        "display": display,
+                        "params": _param_count(full),
+                        "path": path,
+                        "is_template": is_template,
+                        "template_params": template_params,
+                    }
+                )
+                if len(results) >= limit:
+                    return results
+        if results:
+            # Prefer the file-scope declaration: the indented pattern would
+            # otherwise add member overloads/call sites for the same name.
+            return results
+    return results
 
 
 def _scan_headers(include: Path, allowlist: tuple[str, ...]) -> list[dict]:
@@ -179,17 +299,22 @@ def _scan_headers(include: Path, allowlist: tuple[str, ...]) -> list[dict]:
         loaded.append((path, lines))
     entries: list[dict] = []
     for name in allowlist:
-        signature, path = _find(name, loaded)
-        if signature is None:
+        found = _collect(name, loaded)
+        if not found:
             continue
-        header = path.relative_to(include).as_posix()
+        first = found[0]
+        header = first["path"].relative_to(include).as_posix()
         entries.append(
             {
                 "name": name,
-                "signature": signature,
+                "signature": first["display"],
+                "signatures": [item["display"] for item in found],
+                "signature_params": [item["params"] for item in found],
                 "header": header,
                 "arch": _arch(name),
                 "family": _family(header, name),
+                "is_template": first["is_template"],
+                "template_params": first["template_params"],
             }
         )
     return entries
@@ -197,6 +322,7 @@ def _scan_headers(include: Path, allowlist: tuple[str, ...]) -> list[dict]:
 
 def _cache_key(include: Path, allowlist: tuple[str, ...]) -> str:
     digest = hashlib.sha256()
+    digest.update(_INDEX_REVISION.encode("ascii"))
     digest.update(str(include).encode("utf-8"))
     for path in sorted(include.glob("cute/**/*.hpp")):
         try:

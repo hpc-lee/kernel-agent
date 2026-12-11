@@ -144,6 +144,7 @@ _MEMBER_METHODS = {
 # (last) goes before atoms, algorithms, partition helpers, and skeletons.
 _SKELETON_NAMES = {
     "make_tiled_mma",
+    "make_tiled_copy",
     "make_tensor",
     "make_layout",
     "make_smem_ptr",
@@ -163,10 +164,8 @@ _ATOM_NOTES = {
     "SM90_64x128x8_F32TF32TF32_SS_TN": (
         "tf32, m64n128k8, A row-major B col-major, shared-shared"
     ),
-    "SM90_64x128x16_F32F16F16_SS": (
-        "fp16/bf16, m64n128k16; template args have no default - write "
-        "SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{}"
-    ),
+    "SM90_64x128x16_F32F16F16_SS": "fp16/bf16, m64n128k16",
+    "SM90_64x128x16_F32BF16BF16_SS": "bf16, m64n128k16",
     "SM90_TMA_LOAD": "bulk tensor load gmem->smem, needs mbarrier",
     "SM90_TMA_STORE": "bulk tensor store smem->gmem",
     "SM100_MMA_TF32_SS": "tcgen05 tf32, single-SM, shared-shared",
@@ -194,29 +193,86 @@ def _clip_signature(signature: str) -> str:
     return signature
 
 
-def _needs_major_hint(name: str) -> bool:
-    """SM90 atoms without a _TN/_NT suffix have no default majors."""
-    return (
+def _split_template_params(raw: str) -> list[str]:
+    text = raw or ""
+    start = text.find("<")
+    end = text.rfind(">")
+    if start < 0 or end <= start:
+        return []
+    inner = text[start + 1 : end]
+    params = []
+    depth = 0
+    current = []
+    for char in inner:
+        if char in "<([{":
+            depth += 1
+        elif char in ">)]}":
+            if depth > 0:
+                depth -= 1
+        if char == "," and depth == 0:
+            params.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    tail = "".join(current).strip()
+    if tail:
+        params.append(tail)
+    return [param for param in params if param]
+
+
+def atom_form(entry: dict) -> tuple[str, str]:
+    """Constructible spelling of an atom, plus an optional binding note."""
+    name = entry["name"]
+    if not entry.get("is_template"):
+        return name, ""
+    params = _split_template_params(entry.get("template_params", ""))
+    if params and all("=" in param for param in params):
+        return f"{name}<>", ""
+    if name.startswith("SM80_CP_ASYNC_CACHE"):
+        return (
+            f"{name}<uint128_t>",
+            "half_t/float trigger a static_assert",
+        )
+    if (
         name.startswith("SM90_")
         and not name.endswith(("_TN", "_NT"))
         and name.endswith(("_SS", "_RS"))
+    ):
+        return f"{name}<GMMA::Major::K, GMMA::Major::K>", ""
+    header = entry.get("header") or ""
+    note = (
+        f"template parameters have no default - check {header}"
+        if header
+        else "template parameters have no default"
     )
+    return f"{name}<...>", note
 
 
-def _render_line(entry: dict) -> str:
+def _render_atom(entry: dict) -> str:
+    name = entry["name"]
+    form, extra = atom_form(entry)
+    note = _ATOM_NOTES.get(name) or f"struct {name}"
+    if extra:
+        note += "; " + extra
+    header = entry.get("header")
+    return f"- {form}: {note}  [{header}]" if header else f"- {form}: {note}"
+
+
+def _render_lines(entry: dict) -> list[str]:
     name = entry["name"]
     if name in _MEMBER_METHODS:
-        return _MEMBER_METHODS[name]
+        return [_MEMBER_METHODS[name]]
     if entry.get("family") in ("mma_atom", "copy_atom"):
-        note = _ATOM_NOTES.get(name) or f"struct {name}"
-        if _needs_major_hint(name) and (
-            "requires explicit GMMA::Major" not in note
-            and "template args have no default" not in note
-        ):
-            note += "  requires explicit GMMA::Major template arguments"
-        header = entry.get("header")
-        return f"- {name}: {note}  [{header}]" if header else f"- {name}: {note}"
-    return f"- {name}: {_clip_signature(entry['signature'])}"
+        return [_render_atom(entry)]
+    signatures = entry.get("signatures") or [entry.get("signature", "")]
+    counts = entry.get("signature_params") or [0] * len(signatures)
+    order = sorted(
+        range(len(signatures)), key=lambda index: counts[index], reverse=True
+    )
+    return [
+        f"- {name}: {_clip_signature(signatures[index])}"
+        for index in order
+    ]
 
 
 def _cutoff_priority(entry: dict) -> int:
@@ -286,15 +342,20 @@ def card_for(sm: str, techniques: list[str]) -> str:
     header_count = len(lines)
     used = sum(len(line) + 1 for line in lines)
     entry_lines = 0
+    stop = False
     for entry in chosen:
-        if len(lines) >= _MAX_LINES:
+        if stop:
             break
-        line = _render_line(entry)
-        if used + len(line) + 1 > _MAX_CHARS:
-            break
-        lines.append(line)
-        used += len(line) + 1
-        entry_lines += 1
+        for line in _render_lines(entry):
+            if (
+                len(lines) >= _MAX_LINES
+                or used + len(line) + 1 > _MAX_CHARS
+            ):
+                stop = True
+                break
+            lines.append(line)
+            used += len(line) + 1
+            entry_lines += 1
     atom_requested = bool(families & {"mma_atom", "copy_atom"})
     has_atom = any(
         entry.get("family") in ("mma_atom", "copy_atom")
@@ -319,29 +380,33 @@ def card_for(sm: str, techniques: list[str]) -> str:
     return "\n".join(lines)
 
 
-def first_atom(sm: str) -> str:
-    """First usable atom name for the target, or empty when none is known."""
-    compatible = _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
+def atom_entries(sm: str | None = None) -> list[dict]:
+    """Atom entries from the runtime index, optionally for one target."""
+    compatible = (
+        _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
+        if sm is not None
+        else None
+    )
+    entries = []
     for entry in cute_index.build_index(ALLOWLIST):
-        if (
-            entry.get("arch") in compatible
-            and entry.get("family") in ("mma_atom", "copy_atom")
-            and entry.get("name")
-        ):
-            return str(entry["name"])
+        if entry.get("family") not in ("mma_atom", "copy_atom"):
+            continue
+        if compatible is not None and entry.get("arch") not in compatible:
+            continue
+        entries.append(entry)
+    return entries
+
+
+def first_atom(sm: str) -> str:
+    """First usable atom spelling for the target, or empty."""
+    for entry in atom_entries(sm):
+        return atom_form(entry)[0]
     return ""
 
 
 def available_atoms(sm: str) -> set[str]:
     """Atom names usable on the target according to the runtime index."""
-    compatible = _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
-    return {
-        str(entry["name"])
-        for entry in cute_index.build_index(ALLOWLIST)
-        if entry.get("arch") in compatible
-        and entry.get("family") in ("mma_atom", "copy_atom")
-        and entry.get("name")
-    }
+    return {str(entry["name"]) for entry in atom_entries(sm)}
 
 
 _KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"

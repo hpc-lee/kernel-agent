@@ -52,12 +52,23 @@ class RuntimeCardTests(unittest.TestCase):
 
     def write_headers(self):
         (self.include / "cute/arch/mma_sm80.hpp").write_text(
-            "struct SM80_16x8x8_F32TF32TF32F32_TN\n{\n};\n",
+            "struct SM80_16x8x8_F32TF32TF32F32_TN\n{\n};\n"
+            "template <class T = float>\n"
+            "struct SM80_DEFAULT_ATOM\n{\n};\n"
+            "struct SM80_SAFE_ATOM\n{\n};\n",
             encoding="utf-8",
         )
         (self.include / "cute/arch/mma_sm90.hpp").write_text(
+            "template <GMMA::ScaleIn scaleA = GMMA::ScaleIn::One, "
+            "GMMA::ScaleIn scaleB = GMMA::ScaleIn::One>\n"
             "struct SM90_64x128x8_F32TF32TF32_SS_TN\n{\n};\n"
+            "template <GMMA::Major tnspA, GMMA::Major tnspB, "
+            "GMMA::ScaleIn scaleA = GMMA::ScaleIn::One, "
+            "GMMA::ScaleIn scaleB = GMMA::ScaleIn::One>\n"
             "struct SM90_64x128x16_F32F16F16_SS\n{\n};\n"
+            "template <GMMA::Major tnspA, GMMA::Major tnspB, "
+            "GMMA::ScaleIn scaleA = GMMA::ScaleIn::One, "
+            "GMMA::ScaleIn scaleB = GMMA::ScaleIn::One>\n"
             "struct SM90_64x128x16_F32BF16BF16_SS\n{\n};\n",
             encoding="utf-8",
         )
@@ -70,7 +81,10 @@ class RuntimeCardTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.include / "cute/arch/copy_sm80.hpp").write_text(
-            "struct SM80_CP_ASYNC_CACHEALWAYS\n{\n};\n",
+            "template <class TS, class TD = TS>\n"
+            "struct SM80_CP_ASYNC_CACHEALWAYS\n{\n};\n"
+            "template <class TS, class TD = TS>\n"
+            "struct SM80_CP_ASYNC_CACHEGLOBAL\n{\n};\n",
             encoding="utf-8",
         )
         (self.include / "cute/atom/mma_atom.hpp").write_text(
@@ -97,9 +111,9 @@ class RuntimeCardTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.include / "cute/algorithm/gemm.hpp").write_text(
-            "gemm(Tensor<TA, ALayout> const& A,\n"
-            "     Tensor<TB, BLayout> const& B)\n"
-            "{\n}\n",
+            "gemm(int a, int b);\n"
+            "gemm(int a, int b, int c);\n"
+            "gemm(int a, int b, int c, int d);\n",
             encoding="utf-8",
         )
         (self.include / "cute/tensor.hpp").write_text(
@@ -279,21 +293,27 @@ class RuntimeCardTests(unittest.TestCase):
         )
         self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", card)
 
-    def test_sm90_ss_atoms_without_majors_get_a_binding_hint(self):
+    def test_sm90_ss_atoms_render_explicit_major_arguments(self):
         card = cute_api.card_for("sm_90a", ["wgmma_async"])
         f16 = next(
             line
             for line in card.splitlines()
-            if line.startswith("- SM90_64x128x16_F32F16F16_SS:")
+            if "SM90_64x128x16_F32F16F16_SS" in line
+            and line.startswith("- ")
         )
-        self.assertIn("<GMMA::Major::K, GMMA::Major::K>{}", f16)
+        self.assertIn(
+            "SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>",
+            f16,
+        )
         bf16 = next(
             line
             for line in card.splitlines()
-            if line.startswith("- SM90_64x128x16_F32BF16BF16_SS:")
+            if "SM90_64x128x16_F32BF16BF16_SS" in line
+            and line.startswith("- ")
         )
         self.assertIn(
-            "requires explicit GMMA::Major template arguments", bf16
+            "SM90_64x128x16_F32BF16BF16_SS<GMMA::Major::K, GMMA::Major::K>",
+            bf16,
         )
 
     def test_atoms_render_between_partitions_and_algorithms(self):
@@ -325,10 +345,33 @@ class RuntimeCardTests(unittest.TestCase):
         line = next(
             line
             for line in card.splitlines()
-            if line.startswith("- SM80_CP_ASYNC_CACHEALWAYS:")
+            if line.startswith(
+                "- SM80_CP_ASYNC_CACHEALWAYS<uint128_t>:"
+            )
         )
         self.assertIn("cp.async gmem->smem", line)
         self.assertIn("[cute/arch/copy_sm80.hpp]", line)
+
+    def test_template_atoms_render_constructible_forms(self):
+        names = (
+            "SM80_DEFAULT_ATOM",
+            "SM80_CP_ASYNC_CACHEALWAYS",
+            "SM80_SAFE_ATOM",
+        )
+        with patch.object(cute_api, "ALLOWLIST", names):
+            card = cute_api.card_for("sm_86", ["warp_specialization"])
+        self.assertIn("- SM80_DEFAULT_ATOM<>:", card)
+        self.assertIn("- SM80_CP_ASYNC_CACHEALWAYS<uint128_t>:", card)
+        self.assertIn("- SM80_SAFE_ATOM:", card)
+        self.assertNotIn("SM80_SAFE_ATOM<", card)
+
+    def test_function_overloads_render_longest_first(self):
+        card = cute_api.card_for("sm_86", ["wgmma_async"])
+        four = card.index("gemm(int a, int b, int c, int d)")
+        three = card.index("gemm(int a, int b, int c)")
+        two = card.index("gemm(int a, int b)")
+        self.assertLess(four, three)
+        self.assertLess(three, two)
 
     def test_multiline_signatures_are_marked_as_continued(self):
         (self.include / "cute/algorithm/foo.hpp").write_text(
