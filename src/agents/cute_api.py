@@ -123,14 +123,21 @@ _ATOM_NOTES = {
 
 
 def _clip_signature(signature: str) -> str:
-    """Trim a long signature at a completed ')' or '>', never mid-template."""
-    if len(signature) <= _SIGNATURE_LIMIT:
-        return signature
-    window = signature[:_SIGNATURE_LIMIT]
-    cut = max(window.rfind(")"), window.rfind(">"))
-    if cut < 0:
-        return signature
-    return signature[: cut + 1] + " ..."
+    """Trim a long signature at a completed ')' or '>', never mid-template.
+
+    A declaration that continues past its first line ends in ',' or '(';
+    mark that explicitly so the reader does not take it for the whole
+    parameter list.
+    """
+    signature = signature.rstrip()
+    if len(signature) > _SIGNATURE_LIMIT:
+        window = signature[:_SIGNATURE_LIMIT]
+        cut = max(window.rfind(")"), window.rfind(">"))
+        if cut >= 0:
+            return signature[: cut + 1] + " ..."
+    if signature.endswith((",", "(")):
+        return signature.rstrip(",(").rstrip() + " ..."
+    return signature
 
 
 def _render_line(entry: dict) -> str:

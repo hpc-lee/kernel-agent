@@ -165,6 +165,26 @@ class RuntimeCardTests(unittest.TestCase):
         self.assertIn("cp.async gmem->smem", line)
         self.assertIn("[cute/arch/copy_sm80.hpp]", line)
 
+    def test_multiline_signatures_are_marked_as_continued(self):
+        (self.include / "cute/algorithm/foo.hpp").write_text(
+            "foo(int a,\n    int b);\n", encoding="utf-8"
+        )
+        with patch.object(
+            cute_api, "ALLOWLIST", cute_api.ALLOWLIST + ("foo",)
+        ):
+            card = cute_api.card_for(
+                "sm_86", ["shared_memory_tiled_swizzle"]
+            )
+        line = next(
+            line for line in card.splitlines() if line.startswith("- foo:")
+        )
+        self.assertEqual(line, "- foo: foo(int a ...")
+        for line in card.splitlines():
+            if line.startswith("- "):
+                self.assertFalse(
+                    line.rstrip().endswith((",", "(")), line
+                )
+
     def test_long_signatures_are_clipped_at_a_template_boundary(self):
         card = cute_api.card_for(
             "sm_86", ["shared_memory_tiled_swizzle"]
