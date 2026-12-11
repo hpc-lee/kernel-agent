@@ -140,13 +140,22 @@ your checkout if it lives elsewhere.
 output/<OUTPUT_MODEL_NAME>/<experiment>/<operator>/
 ├── state.json                 # resume checkpoint
 ├── V0/, V1/, .../init.cu     # committed versions (V0 = seed)
-├── versions.jsonl             # committed versions + e2e/kernel/non-kernel ms
-├── optimization_log.jsonl     # every step: bottleneck, technique, outcome
+├── versions.jsonl             # committed versions: e2e, own profile, base profile
+├── optimization_log.jsonl     # every step: bottleneck, technique, outcome, e2e
 ├── run.log                    # per-operator log
 ├── harness/                   # frozen driver copies used for every compile
 ├── llm_requests/, llm_responses/, llm_reasonings/
 └── errors/                    # raw service responses for failed attempts
 ```
+
+`optimization_log.jsonl` has one row per step; a committed or no-commit row
+carries the candidate's measured `e2e_ms` and `speedup`, while failed or
+aborted rows leave both null. In `versions.jsonl`, `e2e_ms` is the committed
+candidate's measurement, `base_kernel_ms`/`base_non_kernel_ms` are the
+incumbent profile that drove the decision (null if NCU was unavailable), and
+`kernel_ms`/`non_kernel_ms` are the committed code's own profile: they are
+null at commit and filled by the next step's measurement of that version,
+with `profiled_step` naming the step that took the profile.
 
 ## Tests and validation
 

@@ -287,6 +287,32 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.step_count, 5)
         self.assertEqual(choose2.await_count, 3)
 
+    async def test_resume_backfills_the_last_version_profile(self):
+        self.agent.num_iterations = 1
+        await self._initialize(self.agent)
+        resumed = self._make_agent()
+        resumed.num_iterations = 1
+        await resumed.initialize(resume=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [validation("c", 0.99)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await resumed.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(resumed.version_count, 1)
+        self.assertEqual(rows[0]["version"], 0)
+        self.assertEqual(rows[0]["kernel_ms"], 0.9)
+        self.assertEqual(rows[0]["non_kernel_ms"], 0.1)
+        self.assertEqual(rows[0]["profiled_step"], 1)
+
     async def test_resume_refuses_changed_harness(self):
         self.agent.num_iterations = 2
         await self._initialize(self.agent)

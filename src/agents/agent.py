@@ -618,6 +618,7 @@ class KernelAgent:
             technique=None,
             success=True,
             outcome="committed",
+            e2e_ms=validation.e2e_ms,
             message="initialization succeeded (seed)",
         )
         self.current_e2e = validation.e2e_ms
@@ -709,6 +710,51 @@ class KernelAgent:
         notes = [lesson for _, lesson in slow[:3]] + failures
         return "\n".join(f"- {note}" for note in notes)
 
+    def _backfill_version_profile(self, code: str, measurement) -> None:
+        """Give the last committed version its own profile, once.
+
+        A commit row carries only the incumbent's profile (``base_*``); the
+        committed code itself is profiled when the next step measures the
+        then-current code.  That first measurement fills the version row with
+        its own kernel/non-kernel times and the step that took them.
+        """
+        if measurement.kernel_ms is None or self.version_count <= 0:
+            return
+        version = self.version_count - 1
+        version_path = self.folder / f"V{version}" / "init.cu"
+        try:
+            if _sha256_file(version_path) != hashlib.sha256(
+                code.encode("utf-8")
+            ).hexdigest():
+                return
+            rows = [
+                json.loads(line)
+                for line in (self.folder / "versions.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            ]
+        except (OSError, ValueError):
+            return
+        row = next(
+            (item for item in rows if item.get("version") == version), None
+        )
+        if row is None or row.get("kernel_ms") is not None:
+            return
+        try:
+            artifacts.update_version_profile(
+                self.folder,
+                version=version,
+                kernel_ms=measurement.kernel_ms,
+                non_kernel_ms=measurement.non_kernel_ms,
+                step=self.step_count,
+            )
+        except OSError as exc:
+            # Logging must never turn a disk problem into a step failure.
+            self.agent_logger.warning(
+                f"Could not backfill the profile of V{version}: {exc}"
+            )
+
     def _diagnosis_history(self) -> str:
         """What this kernel already diagnosed, and what it produced."""
         lines = []
@@ -763,6 +809,9 @@ class KernelAgent:
                         profiler=self.profiler,
                         logger=self.agent_logger,
                         force_kernel=force_kernel,
+                    )
+                    self._backfill_version_profile(
+                        current_code, measurement_cache[key]
                     )
                 return measurement_cache[key]
 
@@ -1234,9 +1283,10 @@ class KernelAgent:
                     code=validation.code,
                     e2e_ms=candidate_e2e,
                     # Step-start incumbent profiling: the candidate itself
-                    # was measured e2e only, never profiled with NCU.
-                    kernel_ms=measurement.kernel_ms,
-                    non_kernel_ms=measurement.non_kernel_ms,
+                    # was measured e2e only, never profiled with NCU. Its own
+                    # profile is backfilled by the next step's measurement.
+                    base_kernel_ms=measurement.kernel_ms,
+                    base_non_kernel_ms=measurement.non_kernel_ms,
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     message=(
@@ -1268,6 +1318,8 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     outcome="committed",
+                    e2e_ms=candidate_e2e,
+                    speedup=speedup,
                     message=(
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
@@ -1321,6 +1373,8 @@ class KernelAgent:
                     technique=choice.name,
                     success=True,
                     outcome="no_commit",
+                    e2e_ms=candidate_e2e,
+                    speedup=speedup,
                     message=(
                         f"step {self.step_count}: passed, no commit, "
                         f"speedup {speedup:.3f}x "

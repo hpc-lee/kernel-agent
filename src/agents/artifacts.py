@@ -29,6 +29,7 @@ __all__ = [
     "log_check",
     "log_error",
     "log_version",
+    "update_version_profile",
     "save_attempt_code",
     "commit_version",
     "write_current",
@@ -63,13 +64,16 @@ def log_step(
     retry=None,
     retry_max=None,
     outcome: str = "",
-    failure_kind: str = "",
+    failure_kind: str | None = None,
+    e2e_ms: float | None = None,
+    speedup: float | None = None,
 ) -> None:
-    """Append one optimization_log row (process fields only).
+    """Append one optimization_log row.
 
-    Timings are deliberately not recorded here: they belong to committed
-    versions only, in versions.jsonl (see ``log_version``).  Read that file
-    for e2e/kernel/non-kernel times.
+    Every step records its candidate's measured ``e2e_ms`` and ``speedup``;
+    failed or aborted paths leave both null.  Kernel and non-kernel times
+    remain version-only data in versions.jsonl (see ``log_version``).
+    ``failure_kind`` is null on rows without a failure.
     """
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
@@ -83,6 +87,8 @@ def log_step(
             "success": success,
             "outcome": outcome,
             "failure_kind": failure_kind,
+            "e2e_ms": e2e_ms,
+            "speedup": speedup,
             "message": message,
         },
     )
@@ -191,17 +197,22 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
-    kernel_ms=None,
-    non_kernel_ms=None,
+    base_kernel_ms=None,
+    base_non_kernel_ms=None,
 ) -> None:
-    """Append one versions row; the only artifact carrying timings.
+    """Append one committed-version row.
 
     ``e2e_ms`` is the committed candidate's end-to-end time.
-    ``kernel_ms`` (sum of NCU durations) and ``non_kernel_ms`` (e2e minus
-    kernel) describe the incumbent code profiled at the step start: only the
-    step-start code is profiled with NCU, the candidate is measured e2e only,
-    so these are NOT candidate kernel times.  They are null whenever NCU data
-    is unavailable (never 0 or an estimate).
+    ``base_kernel_ms`` / ``base_non_kernel_ms`` are the incumbent's NCU
+    profile (sum of kernel durations / the non-kernel remainder) taken at the
+    step start - the profile that drove this decision.  The candidate itself
+    is measured e2e only, never profiled with NCU, so the base values are
+    null whenever NCU data is unavailable (never 0 or an estimate).
+
+    ``kernel_ms`` / ``non_kernel_ms`` describe the committed code itself and
+    stay null here: ``update_version_profile`` fills them from the first
+    profile of this version (taken by the next step on the same code), with
+    ``profiled_step`` naming the step that took it.
     """
     append_jsonl(
         Path(folder) / "versions.jsonl",
@@ -213,11 +224,55 @@ def log_version(
             "technique": technique,
             "success": True,
             "e2e_ms": e2e_ms,
-            "kernel_ms": kernel_ms,
-            "non_kernel_ms": non_kernel_ms,
+            "kernel_ms": None,
+            "non_kernel_ms": None,
+            "profiled_step": None,
+            "base_kernel_ms": base_kernel_ms,
+            "base_non_kernel_ms": base_non_kernel_ms,
             "message": message,
         },
     )
+
+
+def update_version_profile(
+    folder: Path,
+    version: int,
+    kernel_ms,
+    non_kernel_ms,
+    step: int,
+) -> None:
+    """Fill one committed version's own NCU profile, rewriting atomically.
+
+    versions are committed with ``kernel_ms=None`` (only the incumbent was
+    profiled, see ``log_version``).  The first step that profiles the
+    committed code calls this with that step's numbers.  Existing values are
+    replaced, and the whole file is rewritten through a temp file so a
+    reader never sees a partial row.
+    """
+    path = Path(folder) / "versions.jsonl"
+    try:
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except (OSError, ValueError):
+        return
+    found = False
+    for row in rows:
+        if row.get("version") == version:
+            row["kernel_ms"] = kernel_ms
+            row["non_kernel_ms"] = non_kernel_ms
+            row["profiled_step"] = step
+            found = True
+    if not found:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    tmp.replace(path)
 
 
 def commit_version(
@@ -230,8 +285,8 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
-    kernel_ms=None,
-    non_kernel_ms=None,
+    base_kernel_ms=None,
+    base_non_kernel_ms=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -245,8 +300,8 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
-        kernel_ms=kernel_ms,
-        non_kernel_ms=non_kernel_ms,
+        base_kernel_ms=base_kernel_ms,
+        base_non_kernel_ms=base_non_kernel_ms,
     )
     return target
 

@@ -331,7 +331,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(measured), 1)
         self.assertIn("committed V1", measured[0]["message"])
         self.assertIn("UNVERIFIED", measured[0]["message"])
-        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms", "verified"):
+        self.assertEqual(measured[0]["e2e_ms"], 0.5)
+        self.assertAlmostEqual(measured[0]["speedup"], 2.0)
+        self.assertIsNone(measured[0]["failure_kind"])
+        for key in ("kernel_ms", "non_kernel_ms", "verified"):
             self.assertNotIn(key, measured[0])
 
     async def test_sound_verification_leaves_no_marker(self):
@@ -369,7 +372,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             if row["step"] == 0 and "event" not in row
         ]
         self.assertTrue(step0)
-        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms", "verified"):
+        self.assertEqual(step0[-1]["e2e_ms"], 1.0)
+        self.assertIsNone(step0[-1]["speedup"])
+        self.assertIsNone(step0[-1]["failure_kind"])
+        for key in ("kernel_ms", "non_kernel_ms", "verified"):
             self.assertNotIn(key, step0[-1])
 
     async def test_unknown_verification_does_not_block_commits(self):
@@ -431,6 +437,131 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.version_count, 3)
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
+
+    async def test_commit_row_keeps_only_the_base_profile(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        patches = self._loop_patches(
+            AsyncMock(return_value=choice()), [validation("candidate", 0.5)]
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(len(rows), 2)
+        # V0 is the code this step started from: it gained its own profile.
+        self.assertEqual(rows[0]["kernel_ms"], 0.9)
+        self.assertEqual(rows[0]["non_kernel_ms"], 0.1)
+        self.assertEqual(rows[0]["profiled_step"], 1)
+        v1 = rows[1]
+        self.assertEqual(v1["version"], 1)
+        self.assertEqual(v1["e2e_ms"], 0.5)
+        self.assertIsNone(v1["kernel_ms"])
+        self.assertIsNone(v1["non_kernel_ms"])
+        self.assertIsNone(v1["profiled_step"])
+        self.assertEqual(v1["base_kernel_ms"], 0.9)
+        self.assertEqual(v1["base_non_kernel_ms"], 0.1)
+
+    async def test_next_step_backfills_the_committed_version(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        patches = self._loop_patches(
+            choose, [validation("c1", 0.5), validation("c2", 0.99)]
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        path = self.folder / "versions.jsonl"
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(rows[0]["profiled_step"], 1)
+        self.assertEqual(rows[1]["version"], 1)
+        self.assertEqual(rows[1]["kernel_ms"], 0.9)
+        self.assertEqual(rows[1]["non_kernel_ms"], 0.1)
+        self.assertEqual(rows[1]["profiled_step"], 2)
+        # Repeating the same backfill is byte-identical.
+        before = path.read_bytes()
+        artifacts.update_version_profile(self.folder, 1, 0.9, 0.1, 2)
+        self.assertEqual(path.read_bytes(), before)
+
+    async def test_same_code_is_profiled_once_across_steps(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        measure = AsyncMock(return_value=measurement())
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+            ]
+        )
+        patches = self._loop_patches(
+            choose,
+            [validation("c1", 0.99), validation("c2", 0.99)],
+            measure=measure,
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        # measure_and_route is the profiling entry point; the code-sha cache
+        # must keep two steps on the same code down to one profile.
+        self.assertEqual(measure.await_count, 1)
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(rows[0]["profiled_step"], 1)
+
+    async def test_step_log_records_candidate_e2e_and_null_failure_kind(self):
+        await self._initialize()
+        self.agent.num_iterations = 3
+        choose = AsyncMock(
+            side_effect=[
+                TechniqueChoice("algorithmic_changes", "single", "", "g"),
+                TechniqueChoice("stream_compaction", "single", "", "g"),
+                TechniqueChoice("fused_operations", "single", "", "g"),
+            ]
+        )
+        patches = self._loop_patches(
+            choose,
+            [
+                validation("c1", 0.5),
+                validation("c2", 0.99),
+                CompileError("error: bad thing"),
+            ],
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if json.loads(line)["step"] > 0
+        ]
+        committed = next(row for row in rows if row["outcome"] == "committed")
+        no_commit = next(row for row in rows if row["outcome"] == "no_commit")
+        failed = next(row for row in rows if row["outcome"] == "failed")
+        self.assertEqual(committed["e2e_ms"], 0.5)
+        self.assertAlmostEqual(committed["speedup"], 2.0)
+        self.assertIsNone(committed["failure_kind"])
+        self.assertEqual(no_commit["e2e_ms"], 0.99)
+        self.assertAlmostEqual(no_commit["speedup"], 0.5 / 0.99)
+        self.assertIsNone(no_commit["failure_kind"])
+        self.assertIsNone(failed["e2e_ms"])
+        self.assertIsNone(failed["speedup"])
+        self.assertTrue(failed["failure_kind"])
 
     async def test_launcher_no_bottleneck_reprofiles_kernel(self):
         await self._initialize()

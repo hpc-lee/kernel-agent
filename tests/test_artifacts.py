@@ -31,6 +31,9 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["e2e_ms"], 1.5)
         self.assertIsNone(entry["kernel_ms"])
         self.assertIsNone(entry["non_kernel_ms"])
+        self.assertIsNone(entry["profiled_step"])
+        self.assertIsNone(entry["base_kernel_ms"])
+        self.assertIsNone(entry["base_non_kernel_ms"])
         self.assertNotIn("gate", entry)
         self.assertNotIn("verified", entry)
         self.assertTrue(entry["time"])
@@ -54,8 +57,12 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(entry["retry_max"], 10)
         self.assertEqual(entry["bottleneck"], "b")
         self.assertFalse(entry["success"])
-        # Process rows carry no timings; those live in versions.jsonl only.
-        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms"):
+        # A failed step has no measurement and no failure-kind string.
+        self.assertIsNone(entry["failure_kind"])
+        self.assertIsNone(entry["e2e_ms"])
+        self.assertIsNone(entry["speedup"])
+        # Kernel/non-kernel timings remain version-only data.
+        for key in ("kernel_ms", "non_kernel_ms"):
             self.assertNotIn(key, entry)
 
     def test_rows_carry_only_result_fields(self):
@@ -66,6 +73,8 @@ class ArtifactTests(unittest.TestCase):
             technique="t",
             success=True,
             message="committed",
+            e2e_ms=0.8,
+            speedup=1.2,
         )
         artifacts.log_version(
             self.folder,
@@ -75,8 +84,8 @@ class ArtifactTests(unittest.TestCase):
             technique="t",
             e2e_ms=1.2,
             message="committed",
-            kernel_ms=0.9,
-            non_kernel_ms=0.3,
+            base_kernel_ms=0.9,
+            base_non_kernel_ms=0.3,
         )
         removed = (
             "driver_sha",
@@ -85,7 +94,6 @@ class ArtifactTests(unittest.TestCase):
             "shapes",
             "gate",
             "verified",
-            "base_kernel_ms",
         )
         for name in ("optimization_log.jsonl", "versions.jsonl"):
             entry = json.loads(
@@ -101,12 +109,73 @@ class ArtifactTests(unittest.TestCase):
         version_entry = json.loads(
             (self.folder / "versions.jsonl").read_text(encoding="utf-8")
         )
-        for key in ("e2e_ms", "kernel_ms", "non_kernel_ms"):
+        self.assertEqual(log_entry["e2e_ms"], 0.8)
+        self.assertEqual(log_entry["speedup"], 1.2)
+        for key in ("kernel_ms", "non_kernel_ms"):
             self.assertNotIn(key, log_entry)
-            self.assertIsNone(log_entry.get(key))
         self.assertEqual(version_entry["e2e_ms"], 1.2)
-        self.assertEqual(version_entry["kernel_ms"], 0.9)
-        self.assertEqual(version_entry["non_kernel_ms"], 0.3)
+        # The commit row carries the incumbent (base) profile only; the
+        # version's own profile is backfilled by the next step.
+        self.assertIsNone(version_entry["kernel_ms"])
+        self.assertIsNone(version_entry["non_kernel_ms"])
+        self.assertIsNone(version_entry["profiled_step"])
+        self.assertEqual(version_entry["base_kernel_ms"], 0.9)
+        self.assertEqual(version_entry["base_non_kernel_ms"], 0.3)
+
+    def test_update_version_profile_fills_the_matching_row(self):
+        for version, e2e in ((0, 1.2), (1, 0.8)):
+            artifacts.log_version(
+                self.folder,
+                step=version,
+                version=version,
+                bottleneck="b",
+                technique="t",
+                e2e_ms=e2e,
+                message="m",
+                base_kernel_ms=0.9,
+                base_non_kernel_ms=0.3,
+            )
+        path = self.folder / "versions.jsonl"
+        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1, 2)
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertIsNone(rows[0]["kernel_ms"])
+        self.assertIsNone(rows[0]["profiled_step"])
+        self.assertEqual(rows[1]["kernel_ms"], 0.7)
+        self.assertEqual(rows[1]["non_kernel_ms"], 0.1)
+        self.assertEqual(rows[1]["profiled_step"], 2)
+        # Repeating the same backfill leaves the file byte-identical.
+        first = path.read_bytes()
+        artifacts.update_version_profile(self.folder, 1, 0.7, 0.1, 2)
+        self.assertEqual(path.read_bytes(), first)
+
+    def test_update_version_profile_accepts_old_rows(self):
+        path = self.folder / "versions.jsonl"
+        old = {
+            "time": "2026-01-01 00:00:00",
+            "step": 0,
+            "version": 0,
+            "bottleneck": None,
+            "technique": None,
+            "success": True,
+            "e2e_ms": 1.0,
+            "kernel_ms": None,
+            "non_kernel_ms": None,
+            "message": "seed",
+        }
+        path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+        artifacts.update_version_profile(self.folder, 0, 0.9, 0.1, 1)
+        row = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(row["kernel_ms"], 0.9)
+        self.assertEqual(row["non_kernel_ms"], 0.1)
+        self.assertEqual(row["profiled_step"], 1)
+        self.assertIsNone(row.get("base_kernel_ms"))
+        # An unknown version is a no-op, not an error.
+        before = path.read_bytes()
+        artifacts.update_version_profile(self.folder, 99, 1.0, 0.0, 2)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_log_check(self):
         artifacts.log_check(
