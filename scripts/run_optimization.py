@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from src.agents.agent import KernelAgent
 from src.agents.artifacts import now_str
-from src.agents.cute_index import CuteIndexError
 from src.agents.errors import ServiceUnavailableAbort
 from src.agents.knowledge import KnowledgeBase
 from src.config import config
@@ -100,7 +99,7 @@ async def _run_problem_tasks(tasks):
         if task.cancelled():
             continue
         exc = task.exception()
-        if isinstance(exc, (ServiceUnavailableAbort, CuteIndexError)):
+        if isinstance(exc, ServiceUnavailableAbort):
             abort = exc
             break
     if abort is not None:
@@ -188,9 +187,6 @@ async def process_problem(
             return True
         except ServiceUnavailableAbort:
             # Not an operator failure: the shared service itself is down.
-            raise
-        except CuteIndexError:
-            # Not an operator failure: the host CUTLASS install is missing.
             raise
         except Exception as e:
             job_logger.error(f"❌ {phase} failed for {problem_id}: {e}")
@@ -314,12 +310,6 @@ async def async_main():
         except ServiceUnavailableAbort as exc:
             logger.error(
                 "Shared service unavailable; aborting the whole experiment: "
-                f"{exc}"
-            )
-            return 3
-        except CuteIndexError as exc:
-            logger.error(
-                "CUTLASS headers unavailable; aborting the whole experiment: "
                 f"{exc}"
             )
             return 3

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from src.agents.knowledge import KnowledgeBase
 from src.agents.prompts import (
-    CUTLASS_RULES,
+    FORBIDDEN_LIBRARIES,
     POLICIES,
     _short_strategy_excerpt,
     build_bottleneck_prompt,
@@ -635,11 +635,12 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("LIBRARY BAN", names)
         self.assertIn("torch::/at::", injected.text)
         self.assertIn("cuBLAS", injected.text)
-        self.assertIn("vendor library", injected.text)
+        self.assertIn("CUTLASS and CuTe are forbidden", injected.text)
         self.assertIn("C2.", injected.text)
         self.assertIn("C4.", injected.text)
         self.assertIn("C9.", injected.text)
         self.assertIn("C12.", injected.text)
+        self.assertIn("C14.", injected.text)
         self.assertNotIn("C1.", injected.text)
         self.assertIn("Do NOT include torch/ATen headers", injected.text)
         self.assertNotIn("RELEVANT CODE PITFALLS", names)
@@ -991,39 +992,16 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Do NOT include torch/ATen headers", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
-    def test_repair_injects_declarations_and_failure_patterns(self):
-        prompt = build_repair_prompt(
-            error_type="COMPILATION ERROR",
-            error_report='no instance of overloaded function "cute::gemm"',
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            attempt=1,
-            defect_guidance="Fix the error.",
-            error_kind="compile",
-            api_declarations=(
-                "- gemm: gemm(int a, int b);  "
-                "[cute/algorithm/gemm.hpp:12]"
-            ),
-            failure_patterns="[1] gemm partition hierarchy",
-        )
-        self.assertIn("API DECLARATIONS", self.names(prompt))
-        self.assertIn("gemm(int a, int b)", prompt.text)
-        self.assertIn("KNOWN FAILURE PATTERN", self.names(prompt))
-        self.assertIn("gemm partition hierarchy", prompt.text)
-
     def test_diagnose_stage_asks_for_no_code(self):
         prompt = build_repair_prompt(
             error_type="COMPILATION ERROR",
-            error_report='no instance of overloaded function "cute::gemm"',
+            error_report='no instance of overloaded function "mma_sync"',
             code=CODE,
             driver_code=DRIVER,
             gpu_info=GPU,
             attempt=1,
             defect_guidance="Fix the error.",
             error_kind="compile",
-            api_declarations="- gemm: gemm(int a, int b);",
-            failure_patterns="[1] gemm partition hierarchy",
             stage="diagnose",
         )
         self.assertEqual(prompt.name, "diagnose")
@@ -1034,28 +1012,6 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertNotIn("Return the corrected init.cu code", prompt.text)
         self.assertNotIn("REPAIR CONTRACT", self.names(prompt))
         self.assertNotIn("CANDIDATE CODE PITFALLS", self.names(prompt))
-
-    def test_repair_injects_fragment_api_and_cfg_note(self):
-        prompt = build_repair_prompt(
-            error_type="COMPILATION ERROR",
-            error_report="error: bad thing",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            attempt=1,
-            defect_guidance="Fix the error.",
-            error_kind="compile",
-            fragment_api="KA FRAGMENT API",
-        )
-        self.assertIn("FRAGMENT API", self.names(prompt))
-        self.assertIn("KA FRAGMENT API", prompt.text)
-        self.assertIn(
-            "change only the Cfg parameters", prompt.text
-        )
-        self.assertIn(
-            "Do not rewrite the fragment with hand-written CuTe calls",
-            prompt.text,
-        )
 
     def test_repair_and_diagnose_omit_every_technique_name(self):
         names = set(self.kb._strategy_docs)
@@ -1070,9 +1026,6 @@ class PromptBoundaryTests(unittest.TestCase):
             attempt=1,
             defect_guidance="Fix the error.",
             error_kind="compile",
-            api_declarations="- gemm: gemm(int a, int b);",
-            failure_patterns="[1] gemm partition hierarchy",
-            fragment_api="KA FRAGMENT API",
         )
         for stage in ("diagnose", "repair"):
             prompt = build_repair_prompt(**common, stage=stage)
@@ -1117,249 +1070,8 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertFalse(POLICIES["bottleneck_launcher"].include_ncu)
         self.assertFalse(POLICIES["technique"].include_pitfalls)
 
-
-    def test_generation_includes_the_cute_api_card(self):
-        prompt = build_generation_prompt(
-            self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt="Use wgmma.",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            attempt_diff="- old\n+ new",
-            cute_card="- make_tensor: make_tensor(Iterator const& ptr)",
-        )
-        names = self.names(prompt)
-        self.assertIn("CUTE API CARD", names)
-        self.assertLess(
-            names.index("APPLY THIS TECHNIQUE"),
-            names.index("CUTE API CARD"),
-        )
-        self.assertLess(
-            names.index("CUTE API CARD"),
-            names.index("PREVIOUS ATTEMPT ON THIS TECHNIQUE"),
-        )
-        section = next(
-            section
-            for section in prompt.sections
-            if section.name == "CUTE API CARD"
-        )
-        self.assertEqual(
-            section.text,
-            "- make_tensor: make_tensor(Iterator const& ptr)",
-        )
-        self.assertNotIn(
-            "These are the exact declarations", section.text
-        )
-
-    def _budget_prompt(self, card="", example="", excerpt="Use wgmma."):
-        return build_generation_prompt(
-            self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt=excerpt,
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            cute_card=card,
-            cute_example=example,
-            cute_example_provenance=(
-                "examples/x.cu:1-2" if example else ""
-            ),
-        )
-
-    def test_generation_budget_trims_card_then_anchor_then_document(self):
-        card_dropped = self._budget_prompt(
-            card="C" * 20000, example="E" * 100
-        )
-        names = [section.name for section in card_dropped.sections]
-        self.assertNotIn("CUTE API CARD", names)
-        self.assertTrue(
-            any(name.startswith("REFERENCE USAGE") for name in names)
-        )
-        self.assertLessEqual(card_dropped.char_count, 24000)
-
-        both_dropped = self._budget_prompt(
-            card="C" * 20000, example="E" * 20000
-        )
-        names = [section.name for section in both_dropped.sections]
-        self.assertNotIn("CUTE API CARD", names)
-        self.assertFalse(
-            any(name.startswith("REFERENCE USAGE") for name in names)
-        )
-        self.assertLessEqual(both_dropped.char_count, 24000)
-
-        clipped = self._budget_prompt(
-            card="C" * 20000,
-            example="E" * 20000,
-            excerpt="D" * 40000,
-        )
-        names = [section.name for section in clipped.sections]
-        self.assertNotIn("CUTE API CARD", names)
-        self.assertFalse(
-            any(name.startswith("REFERENCE USAGE") for name in names)
-        )
-        self.assertIn("... (truncated) ...", clipped.text)
-        self.assertLessEqual(clipped.char_count, 24000)
-
-    def test_generation_injects_fragment_api_and_contract(self):
-        common = dict(
-            kb=self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt="Use wgmma.",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-        )
-        prompt = build_generation_prompt(
-            **common, fragment_api="KA API TEXT"
-        )
-        names = self.names(prompt)
-        self.assertIn("FRAGMENT API", names)
-        self.assertIn("FRAGMENT CONTRACT", names)
-        self.assertIn("KA API TEXT", prompt.text)
-        self.assertIn(
-            "Do NOT write CuTe calls yourself", prompt.text
-        )
-        self.assertIn("ka::launch<ka::Cfg<...>>", prompt.text)
-        without = build_generation_prompt(**common)
-        self.assertNotIn("FRAGMENT API", self.names(without))
-
-    def test_generation_injects_reference_usage_with_provenance(self):
-        common = dict(
-            kb=self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt="Use wgmma.",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-        )
-        prompt = build_generation_prompt(
-            **common,
-            cute_example="__global__ void k() {}",
-            cute_example_provenance=(
-                "examples/cute/tutorial/x.cu:3-8"
-            ),
-        )
-        names = self.names(prompt)
-        reference = (
-            "REFERENCE USAGE (installed CUTLASS, "
-            "examples/cute/tutorial/x.cu:3-8)"
-        )
-        self.assertIn(reference, names)
-        self.assertLess(
-            names.index("APPLY THIS TECHNIQUE"), names.index(reference)
-        )
-        section = next(
-            section
-            for section in prompt.sections
-            if section.name == reference
-        )
-        self.assertIn("do not copy it verbatim", section.text)
-        self.assertIn("__global__ void k() {}", section.text)
-        without = build_generation_prompt(**common)
-        self.assertNotIn(
-            "REFERENCE USAGE", " ".join(self.names(without))
-        )
-
-    def test_example_warning_exempts_the_cute_call_sequence(self):
-        common = dict(
-            kb=self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt="## Code Example\ncute::gemm(...)",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-        )
-        with_card = build_generation_prompt(
-            **common,
-            cute_card=(
-                "Target SM: sm_86. Only declarations valid for this target "
-                "are listed.\n"
-                "These are the exact declarations available in the installed "
-                "CUTLASS/CuTe; use these names and signatures.\n"
-                "- gemm: gemm(...)"
-            ),
-        )
-        warning = next(
-            section.text
-            for section in with_card.sections
-            if section.name == "EXAMPLE WARNING"
-        )
-        self.assertIn(
-            "The CuTe call sequence in the mapping table is the exception: "
-            "that structure is what you are meant to reuse",
-            warning,
-        )
-        card = next(
-            section.text
-            for section in with_card.sections
-            if section.name == "CUTE API CARD"
-        )
-        self.assertIn(
-            "If you follow the CuTe mapping, treat the PTX fragment in the "
-            "technique document as semantics only",
-            card,
-        )
-
-        without_card = build_generation_prompt(**common)
-        without_warning = next(
-            section.text
-            for section in without_card.sections
-            if section.name == "EXAMPLE WARNING"
-        )
-        self.assertNotIn(
-            "The CuTe call sequence in the mapping table is the exception",
-            without_warning,
-        )
-
-    def test_probe_failure_text_does_not_trigger_the_card_notes(self):
-        prompt = build_generation_prompt(
-            self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence=EVIDENCE,
-            technique_name="wgmma_async",
-            generation_excerpt="## Code Example\ncute::gemm(...)",
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            cute_card=(
-                "CuTe mainloop probe failed on sm_90a with the installed "
-                "CUTLASS: boom. CuTe cards are disabled for this run."
-            ),
-        )
-        self.assertNotIn(
-            "The CuTe call sequence in the mapping table is the exception",
-            prompt.text,
-        )
-        self.assertNotIn("If you follow the CuTe mapping", prompt.text)
-        card = next(
-            section.text
-            for section in prompt.sections
-            if section.name == "CUTE API CARD"
-        )
-        self.assertTrue(card.startswith("CuTe mainloop probe failed"))
-
-    def test_cutlass_rules_do_not_name_an_architecture(self):
-        self.assertNotIn("SM90_", CUTLASS_RULES)
-
-    def test_generation_without_a_cute_card_omits_the_section(self):
-        prompt = build_generation_prompt(
+    def test_forbidden_libraries_are_stated_in_every_prompt(self):
+        generation = build_generation_prompt(
             self.kb,
             bottleneck="high_level_inefficiency",
             route="kernel",
@@ -1370,7 +1082,20 @@ class PromptBoundaryTests(unittest.TestCase):
             driver_code=DRIVER,
             gpu_info=GPU,
         )
-        self.assertNotIn("CUTE API CARD", self.names(prompt))
+        repair = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report="error: bad thing",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the error.",
+            error_kind="compile",
+        )
+        reformat = build_reformat_prompt(code=CODE)
+        for prompt in (generation, repair, reformat):
+            self.assertIn(FORBIDDEN_LIBRARIES, prompt.text)
+            self.assertIn("using them counts as cheating", prompt.text)
 
 
 class PromptGoldenTests(unittest.TestCase):

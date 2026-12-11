@@ -4,76 +4,13 @@ import unittest
 from unittest.mock import patch
 
 import src.servers.compile as compile_server
-from src.agents.cute_index import CuteIndexError
 from src.servers.compile import (
-    build_cmake_command,
     build_lint_command,
     clip_error_output,
     extract_arch_version,
-    lint_include_flags,
     split_files_for_compilation,
 )
 from src.servers.gpu import binary_argv
-
-
-class IncludePathTests(unittest.TestCase):
-    def setUp(self):
-        compile_server._CUTLASS_INCLUDE_WARNED = False
-
-    def test_lint_include_flags_has_repo_and_cutlass(self):
-        with patch.object(
-            compile_server,
-            "discover_include",
-            return_value=Path("/tmp/cutlass-include"),
-        ):
-            flags = lint_include_flags()
-        self.assertIn(
-            f"-I{compile_server.REPO_INCLUDE}", flags
-        )
-        self.assertIn("-I/tmp/cutlass-include", flags)
-
-    def test_missing_cutlass_logs_one_warning_and_keeps_repo(self):
-        with patch.object(
-            compile_server,
-            "discover_include",
-            side_effect=CuteIndexError("missing"),
-        ), patch.object(compile_server.logger, "warning") as warning:
-            first = lint_include_flags()
-            second = lint_include_flags()
-        self.assertIn(
-            f"-I{compile_server.REPO_INCLUDE}", first
-        )
-        self.assertIn(
-            f"-I{compile_server.REPO_INCLUDE}", second
-        )
-        self.assertEqual(warning.call_count, 1)
-
-    def test_build_cmake_command_has_both_defines(self):
-        with patch.object(
-            compile_server,
-            "discover_include",
-            return_value=Path("/tmp/cutlass-include"),
-        ):
-            command = build_cmake_command(
-                Path("/tmp/kab"), "86"
-            )
-        self.assertIn(
-            f"-DKA_REPO_INCLUDE={compile_server.REPO_INCLUDE}",
-            command,
-        )
-        self.assertIn(
-            "-DCUTLASS_INCLUDE_DIR=/tmp/cutlass-include", command
-        )
-
-    def test_cmake_lists_guard_missing_include_dirs(self):
-        cmake = (
-            Path(__file__).resolve().parents[1]
-            / "src/servers/cuda_env/CMakeLists.txt"
-        )
-        text = cmake.read_text(encoding="utf-8")
-        self.assertIn("if(KA_REPO_INCLUDE AND EXISTS", text)
-        self.assertIn("if(CUTLASS_INCLUDE_DIR AND EXISTS", text)
-        self.assertIn("target_include_directories", text)
 
 
 class ExtractArchVersionTests(unittest.TestCase):

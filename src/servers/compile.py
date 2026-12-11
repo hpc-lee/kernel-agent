@@ -16,27 +16,10 @@ import sysconfig
 
 from .server_logging import get_log_config
 from .utils.process_management import safe_kill_process
-from ..agents.cute_index import CuteIndexError, discover_include
 from ..agents.execution import inject_stability_stress
 from ..agents.protocol import find_kernel_launch_header
 
 logger = logging.getLogger("uvicorn")
-
-REPO_INCLUDE = Path(__file__).resolve().parents[2] / "include"
-_CUTLASS_INCLUDE_WARNED = False
-
-
-def _cutlass_include() -> str | None:
-    global _CUTLASS_INCLUDE_WARNED
-    try:
-        return str(discover_include())
-    except CuteIndexError as exc:
-        if not _CUTLASS_INCLUDE_WARNED:
-            logger.warning(
-                "CUTLASS headers not found for compile includes: %s", exc
-            )
-            _CUTLASS_INCLUDE_WARNED = True
-        return None
 
 QUEUE = asyncio.Queue()
 CUDA_ENV_PATH = Path(__file__).parent / "cuda_env"
@@ -106,19 +89,12 @@ def build_cmake_command(
     arch_version: str,
     build_type: str = "Release",
 ) -> str:
-    flags = [
-        f"-DKA_REPO_INCLUDE={REPO_INCLUDE}",
-    ]
-    cutlass = _cutlass_include()
-    if cutlass is not None:
-        flags.append(f"-DCUTLASS_INCLUDE_DIR={cutlass}")
     return (
         f"mkdir -p {sm_build_dir} && cd {sm_build_dir} && "
         f"cmake -DCMAKE_PREFIX_PATH={get_cmake_prefix_path()} "
         f"-DCMAKE_BUILD_TYPE={build_type} "
         f'-DGPU_ARCH_VERSION="{arch_version}" '
-        + " ".join(flags)
-        + " .."
+        ".."
     )
 
 
@@ -218,25 +194,16 @@ def split_files_for_lint(
 
 
 def lint_include_flags() -> str:
-    """Include paths for torch/python plus the repo/CUTLASS headers."""
-    paths = []
-    abi = None
+    """Include paths for torch/python, in case a candidate includes them."""
     try:
         from torch.utils.cpp_extension import include_paths
         import torch
 
         paths = include_paths() + [sysconfig.get_path("include")]
         abi = int(torch._C._GLIBCXX_USE_CXX11_ABI)
+        return " ".join(f"-I{p}" for p in paths) + f" -D_GLIBCXX_USE_CXX11_ABI={abi}"
     except Exception:
-        pass
-    paths.append(str(REPO_INCLUDE))
-    cutlass = _cutlass_include()
-    if cutlass is not None:
-        paths.append(cutlass)
-    flags = " ".join(f"-I{p}" for p in paths)
-    if abi is not None:
-        flags += f" -D_GLIBCXX_USE_CXX11_ABI={abi}"
-    return flags
+        return ""
 
 
 # Cached result of the one-time nvcc feature probe. CUDA 12 supports the

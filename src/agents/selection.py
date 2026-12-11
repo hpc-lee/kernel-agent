@@ -7,12 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import (
-    artifacts,
-    cute_api,
-    cute_failure_patterns,
-    cute_symbols,
-)
+from . import artifacts
 from .adapters import compile_cu, lint_cu
 from .errors import (
     CompileError,
@@ -994,9 +989,6 @@ async def generate(
     verification_warning: str = "",
     attempt_context: str = "",
     attempt_diff: str = "",
-    cute_example: str = "",
-    cute_example_provenance: str = "",
-    fragment_api: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1018,9 +1010,6 @@ async def generate(
         commit_rule=commit_rule,
         attempt_context=attempt_context,
         attempt_diff=attempt_diff,
-        cute_example=cute_example,
-        cute_example_provenance=cute_example_provenance,
-        fragment_api=fragment_api,
     )
     text = await chat.complete(
         prompt.text, step=step, purpose="generate"    )
@@ -1073,13 +1062,12 @@ async def repair_until_valid(
     target_kernel: str = "",
     max_attempts: int = MAX_FIX_ATTEMPTS,
     precheck_issue: str = "",
-    fragment_api: str = "",
 ) -> Validation:
     """Lint + compile + run + numerics + stability, repairing on failure.
 
-    ``precheck_issue`` is a deterministic pre-compile finding (the CuTe
-    guard).  It is treated as attempt 1's failure so one repair request is
-    made with that exact reason; no separate LLM round is added.
+    ``precheck_issue`` is a deterministic pre-compile finding (the
+    anti-cheat guard).  It is treated as attempt 1's failure so one repair
+    request is made with that exact reason; no separate LLM round is added.
     A report identical to the previous attempt's means the repair changed
     nothing observable; after ``REPEAT_ERROR_LIMIT`` such repeats the loop
     stops instead of spending the rest of the budget on the same defect.
@@ -1090,11 +1078,11 @@ async def repair_until_valid(
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
         issue = precheck_issue if attempt == 1 else ""
-        failed_stage = "cute_guard" if issue else "contract"
+        failed_stage = "anti_cheat" if issue else "contract"
         try:
             if issue:
                 error = CompileError(issue)
-                error.reason = "cute_guard"
+                error.reason = "anti_cheat"
                 raise error
             narrow = narrow_float_tokens(code, driver_code)
             if narrow:
@@ -1257,7 +1245,11 @@ async def repair_until_valid(
                 raise
             logger.warning(
                 f"Step {step}: "
-                + ("cute_guard: " if failed_stage == "cute_guard" else "")
+                + (
+                    "anti-cheat: "
+                    if failed_stage == "anti_cheat"
+                    else ""
+                )
                 + f"validation failed ({error_type}); "
                 f"requesting repair: {report}"
             )
@@ -1265,21 +1257,7 @@ async def repair_until_valid(
             guidance = repair_guidance(
                 error_type, attempt, code, report
             )
-            api_declarations = ""
-            failure_patterns = cute_failure_patterns.render(
-                cute_failure_patterns.load(
-                    report, kind=failure_kind.value
-                ),
-                limit=2,
-            )
             if failure_kind == FailureKind.COMPILE:
-                extracted = cute_symbols.extract(report)
-                try:
-                    api_declarations = cute_api.declarations_for(
-                        extracted.symbols, gpu_sm
-                    )
-                except cute_api.CuteIndexError:
-                    api_declarations = ""
                 diagnosis_prompt = build_repair_prompt(
                     error_type=error_type,
                     error_report=report,
@@ -1293,9 +1271,6 @@ async def repair_until_valid(
                     max_attempts=max(1, max_attempts - 1),
                     route=route,
                     target_kernel=target_kernel,
-                    api_declarations=api_declarations,
-                    failure_patterns=failure_patterns,
-                    fragment_api=fragment_api,
                     stage="diagnose",
                 )
                 try:
@@ -1329,9 +1304,6 @@ async def repair_until_valid(
                 max_attempts=max(1, max_attempts - 1),
                 route=route,
                 target_kernel=target_kernel,
-                api_declarations=api_declarations,
-                failure_patterns=failure_patterns,
-                fragment_api=fragment_api,
                 stage="repair",
             )
             try:

@@ -37,27 +37,13 @@ __all__ = [
     "extract_host_launch_function",
 ]
 
-# Shared by the generation, repair and reformat prompts: CUTLASS/CuTe are
-# header-only building blocks, not a finished operator. Keep all three
+# Shared by the generation, repair and reformat prompts. Keep all three
 # copies identical so the model sees one contract.
-# Generation prompts are capped; the trim order is card -> anchor -> doc.
-_MAX_GENERATION_CHARS = 24000
-
-FRAGMENT_CONTRACT = (
-    "Do NOT write CuTe calls yourself. Include <ka/ka_cute.hpp>, choose "
-    "the fragment and its Cfg parameters, and call "
-    "ka::launch<ka::Cfg<...>>(...). If the fragment is unavailable on this "
-    "target, fall back to the PTX path."
-)
-
-CUTLASS_RULES = (
-    "- CUTLASS and CuTe ARE allowed as header-only building blocks (layout "
-    "algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished "
-    "operator.\n"
-    "- Do NOT call a device-level implementation that performs the operator "
-    "for you (cutlass::gemm::device::Gemm, cutlass::conv::*, or any "
-    "collective that computes the whole result) - that is a vendor library "
-    "call in disguise."
+FORBIDDEN_LIBRARIES = (
+    "- CUTLASS and CuTe are forbidden: using them counts as cheating.\n"
+    "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS/CuTe, CUB, "
+    "Thrust, NCCL.\n"
+    "- Write plain CUDA C++ (or PTX) yourself."
 )
 
 
@@ -1178,18 +1164,9 @@ def build_generation_prompt(
     commit_rule: str = "",
     attempt_context: str = "",
     attempt_diff: str = "",
-    cute_card: str = "",
-    cute_example: str = "",
-    cute_example_provenance: str = "",
-    fragment_api: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
-    card_with_example = (
-        bool(cute_card)
-        and "These are the exact declarations" in cute_card
-        and "## Code Example" in generation_excerpt
-    )
     example_warning = (
         "Any code example inside the technique document is a "
         "WHOLE-KERNEL illustration for context only — adapt only the "
@@ -1198,12 +1175,6 @@ def build_generation_prompt(
         if "## Code Example" in generation_excerpt
         else ""
     )
-    if card_with_example:
-        example_warning += (
-            " The CuTe call sequence in the mapping table is the exception: "
-            "that structure is what you are meant to reuse - copy the order, "
-            "not the entry function or harness setup of the example."
-        )
     sections = [
         _section(
             "ROLE",
@@ -1229,41 +1200,6 @@ def build_generation_prompt(
         _section(
             "APPLY THIS TECHNIQUE",
             f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
-        ),
-        _section(
-            "CUTE API CARD",
-            (
-                cute_card
-                + (
-                    "\nIf you follow the CuTe mapping, treat the PTX fragment "
-                    "in the technique document as semantics only - do not "
-                    "transcribe its register handling."
-                    if card_with_example
-                    else ""
-                )
-            )
-            if cute_card
-            else "",
-        ),
-        _section(
-            (
-                f"REFERENCE USAGE (installed CUTLASS, "
-                f"{cute_example_provenance})"
-                if cute_example_provenance
-                else "REFERENCE USAGE"
-            ),
-            (
-                "This is the installed version's own code; use it to learn "
-                "the call shapes, do not copy it verbatim.\n\n"
-                f"{cute_example}"
-            )
-            if cute_example
-            else "",
-        ),
-        _section("FRAGMENT API", fragment_api),
-        _section(
-            "FRAGMENT CONTRACT",
-            FRAGMENT_CONTRACT if fragment_api else "",
         ),
         _section(
             "PREVIOUS ATTEMPT ON THIS TECHNIQUE",
@@ -1354,12 +1290,10 @@ def build_generation_prompt(
             "HARD CONSTRAINTS:\n"
             "- Implement the operator in CUDA. Do NOT include torch/ATen "
             "headers or call torch::/at:: APIs.\n"
-            "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, "
-            "or any vendor library that performs the operator for you.\n"
-            + CUTLASS_RULES + "\n"
+            + FORBIDDEN_LIBRARIES + "\n"
             "- Do NOT wrap the driver's reference implementation.\n"
             "- Only the CUDA runtime, the C++ standard library, compiler "
-            "intrinsics, inline PTX, CUTLASS and CuTe are allowed.",
+            "intrinsics, and inline PTX are allowed.",
         ),
         _section("ANTI-CHEAT", cheating),
         _section(
@@ -1390,46 +1324,7 @@ def build_generation_prompt(
             "the thinking short so the complete kernel fits the output limit.",
         ),
     ]
-    return _fit_generation_budget(_make_prompt("generation", sections))
-
-
-def _fit_generation_budget(prompt: Prompt) -> Prompt:
-    """Enforce the generation cap: drop card, then anchor, then clip docs."""
-    if prompt.char_count <= _MAX_GENERATION_CHARS:
-        return prompt
-    sections = [
-        section
-        for section in prompt.sections
-        if section.name != "CUTE API CARD"
-    ]
-    prompt = _make_prompt("generation", sections)
-    if prompt.char_count <= _MAX_GENERATION_CHARS:
-        return prompt
-    sections = [
-        section
-        for section in sections
-        if not section.name.startswith("REFERENCE USAGE")
-    ]
-    prompt = _make_prompt("generation", sections)
-    if prompt.char_count <= _MAX_GENERATION_CHARS:
-        return prompt
-    for index, section in enumerate(sections):
-        if section.name != "APPLY THIS TECHNIQUE":
-            continue
-        excess = prompt.char_count - _MAX_GENERATION_CHARS
-        target = max(80, len(section.text) - excess - 64)
-        if target < len(section.text):
-            sections[index] = PromptSection(
-                section.name, _clip_text(section.text, target)
-            )
-        break
-    prompt = _make_prompt("generation", sections)
-    if prompt.char_count <= _MAX_GENERATION_CHARS:
-        return prompt
-    # The remaining sections alone exceed the cap; clip the rendered text as
-    # the last resort so the budget is never violated.
-    text = _clip_text(prompt.text, _MAX_GENERATION_CHARS)
-    return Prompt(prompt.name, prompt.sections, text, len(text))
+    return _make_prompt("generation", sections)
 
 
 def _repair_scope(route: str, target_kernel: str) -> str:
@@ -1475,9 +1370,6 @@ def build_repair_prompt(
     max_attempts: int = 10,
     route: str = "",
     target_kernel: str = "",
-    api_declarations: str = "",
-    failure_patterns: str = "",
-    fragment_api: str = "",
     stage: str = "repair",
 ) -> Prompt:
     """Repair one failing candidate, or diagnose it first.
@@ -1504,19 +1396,6 @@ def build_repair_prompt(
             ),
             _section("ERROR KIND", error_kind),
             _section("ERROR REPORT", f"```\n{error_report}\n```"),
-            _section("API DECLARATIONS", api_declarations),
-            _section(
-                "FRAGMENT API",
-                (
-                    fragment_api
-                    + "\n\nIf the error is in the fragment call site, "
-                    "change only the Cfg parameters. Do not rewrite the "
-                    "fragment with hand-written CuTe calls."
-                )
-                if fragment_api
-                else "",
-            ),
-            _section("KNOWN FAILURE PATTERN", failure_patterns),
             _section(
                 "REPAIR SCOPE",
                 _repair_scope(route, target_kernel),
@@ -1547,11 +1426,10 @@ def build_repair_prompt(
         "inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work "
         "to a private stream outside the timed window. Fix the real defect "
         "instead.\n"
-        "- Do NOT include torch/ATen headers or call torch::/at:: APIs, and "
-        "do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, "
-        "NCCL, or any vendor library. Use only the CUDA runtime, the C++ "
-        "standard library, compiler intrinsics, and inline PTX.\n"
-        + CUTLASS_RULES + "\n"
+        "- Do NOT include torch/ATen headers or call torch::/at:: APIs.\n"
+        + FORBIDDEN_LIBRARIES + "\n"
+        "- Use only the CUDA runtime, the C++ standard library, compiler "
+        "intrinsics, and inline PTX.\n"
         "- Change the minimum necessary to clear the error and pass "
         "validation. The rest of the code is presumed correct — leave it "
         "byte-for-byte identical where it is not implicated in the error.\n"
@@ -1575,19 +1453,6 @@ def build_repair_prompt(
         ),
         _section("ERROR KIND", error_kind),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
-        _section("API DECLARATIONS", api_declarations),
-        _section(
-            "FRAGMENT API",
-            (
-                fragment_api
-                + "\n\nIf the error is in the fragment call site, "
-                "change only the Cfg parameters. Do not rewrite the "
-                "fragment with hand-written CuTe calls."
-            )
-            if fragment_api
-            else "",
-        ),
-        _section("KNOWN FAILURE PATTERN", failure_patterns),
         _section(
             "REPAIR SCOPE",
             _repair_scope(route, target_kernel),
@@ -1758,11 +1623,10 @@ def build_reformat_prompt(
         _section("CURRENT KERNEL", _kernel_text(code)),
         _section(
             "LIBRARY BAN",
-            "Preserve the kernel-only constraint: do NOT use torch/ATen, "
-            "cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or "
+            "Preserve the kernel-only constraint: do NOT use torch/ATen or "
             "any vendor library. Use plain CUDA, the C++ standard library, "
             "intrinsics, and inline PTX.\n"
-            + CUTLASS_RULES,
+            + FORBIDDEN_LIBRARIES,
         ),
         _section("FORMAT PROBLEM", _format_problem(format_issue)),
         _section(

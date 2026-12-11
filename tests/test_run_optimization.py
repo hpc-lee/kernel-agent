@@ -89,17 +89,6 @@ class ServiceAbortTests(unittest.IsolatedAsyncioTestCase):
             await _run_problem_tasks(tasks)
         self.assertTrue(cancelled)
 
-    async def test_cute_index_error_aborts_the_experiment(self):
-        from src.agents.cute_index import CuteIndexError
-
-        async def fail():
-            await asyncio.sleep(0)
-            raise CuteIndexError("CUTLASS headers not found")
-
-        tasks = [asyncio.create_task(fail())]
-        with self.assertRaises(CuteIndexError):
-            await _run_problem_tasks(tasks)
-
     async def test_operator_results_are_kept_in_order(self):
         async def ok():
             return True

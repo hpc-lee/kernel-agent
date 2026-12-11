@@ -46,53 +46,24 @@ Advantages of hardware swizzle:
 5. **Combine with TMA multicast**: Hopper's TMA also supports multi-block multicast, which can be
    combined with swizzle
 
-### CuTe mapping
-The call sequence is the same on every architecture; only the atom and the load primitive change. Read the row that matches the compile target - this section is not tied to one GPU.
-
-| Target | Constructible atom (tf32 / fp16) | Load |
-| --- | --- | --- |
-| sm_80 / sm_86 / sm_89 | SM80_16x8x8_F32TF32TF32F32_TN / SM80_16x8x16_F32F16F16F32_TN | SM80_CP_ASYNC_CACHEALWAYS<uint128_t>{} — bulk async copy of 16B per thread, then wait for the pipeline's remaining stages |
-| sm_90a | SM90_64x128x8_F32TF32TF32_SS_TN{} / SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{} | SM90_TMA_LOAD{} — bulk tensor load with a per-stage mbarrier |
-| sm_100a (CUTLASS 3.8+) | SM100_MMA_TF32_SS<float, float, float, 128, 128, UMMA::Major::K, UMMA::Major::K>{} / SM100_MMA_F16BF16_SS<half_t, half_t, float, 128, 128, UMMA::Major::K, UMMA::Major::K>{} | SM100_TMA_2SM_LOAD |
-| sm_120 (CUTLASS 4.x) | SM120_16x8x32_TN<float_e2m1_t, float_e2m1_t, float>{} | SM80_CP_ASYNC_CACHEALWAYS<uint128_t>{} — bulk async copy of 16B per thread |
-
-- On a target without TMA, the cp.async row is the load path; do not emulate TMA with inline PTX.
-- On every row: build the TiledMMA from the atom, form per-thread shared-memory views (partition_A / partition_B), size the register accumulator with partition_C, then issue the multiply-accumulate through CuTe's gemm.
-- If the target has no tensor-core path at all, keep the scalar/vectorized form described above; do not force an atom onto it.
-- Scope: this is the CuTe variant; the PTX description above remains authoritative for instruction semantics - do not mix the two.
 
 ## Code Example
 
 ```cuda
-// TMA swizzle via CuTe: on sm_90+ the TMA load itself writes a bank-conflict-free
-// shared-memory layout, so no manual padding is needed.
-#include <cute/tensor.hpp>
-#include <cute/atom/copy_traits_sm90_tma.hpp>
-#include <cute/arch/copy_sm90_tma.hpp>
-
-using namespace cute;
-
-void configure_tma_with_swizzle() {
-  // Global tensor: row-major, unswizzled.
-  auto gA_shape  = make_shape(128, 128);            // (M, K)
-  auto gA_layout = make_layout(gA_shape, GenRowMajor{});
-  auto gA        = make_tensor(make_gmem_ptr((half_t*)nullptr), gA_layout);
-
-  // Shared-memory tensor: 128-byte swizzle.
-  // Swizzle<B,M,S> encodes 2^B banks x 2^M-byte atom x 2^S-atom period:
-  //   <1,4,3> = 32B (SW32), <2,4,3> = 64B (SW64), <3,4,3> = 128B (SW128)
-  //   <3,4,3> matches CU_TENSOR_MAP_SWIZZLE_128B.
-  auto sA_shape  = make_shape(128, 128);
-  auto swizzle   = Swizzle<3, 4, 3>{};
-  auto sA_layout = composition(swizzle, make_layout(sA_shape, GenRowMajor{}));
-
-  // The TMA copy object carries the swizzle mode; the hardware applies it during
-  // the copy, so the data lands in shared memory already swizzled and conflict-free.
-  // to_CUtensorMapSwizzle() is what maps Swizzle<3,4,3> to CU_TENSOR_MAP_SWIZZLE_128B
-  // when the descriptor is encoded on the host.
-  auto tma_copy = make_tma_copy(SM90_TMA_LOAD{}, gA, sA_layout);
-  (void)tma_copy;
-}
+// Tensor-map descriptor fields for a 128-byte-swizzled FP16 tile.
+// The swizzle mode is part of the host-side descriptor; the TMA engine
+// applies it while writing shared memory, so the smem tile is dense and
+// bank-conflict-free without manual padding.
+//
+//   data type    = CU_TENSOR_MAP_DATA_TYPE_FLOAT16
+//   rank         = 2
+//   global dims  = {128, 128}          // (M, K), row-major
+//   box dims     = {128, 128}
+//   swizzle      = CU_TENSOR_MAP_SWIZZLE_128B
+//   interleave   = CU_TENSOR_MAP_INTERLEAVE_NONE
+//
+// The device-side TMA load uses the resulting descriptor; the consumer
+// addresses the swizzled tile with the XOR mapping described below.
 ```
 
 Consumer side: a swizzled tile is addressed with the XOR mapping

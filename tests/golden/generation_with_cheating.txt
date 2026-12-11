@@ -64,15 +64,15 @@ HARD CONSTRAINTS:
 LIBRARY BAN:
 HARD CONSTRAINTS:
 - Implement the operator in CUDA. Do NOT include torch/ATen headers or call torch::/at:: APIs.
-- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or any vendor library that performs the operator for you.
-- CUTLASS and CuTe ARE allowed as header-only building blocks (layout algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished operator.
-- Do NOT call a device-level implementation that performs the operator for you (cutlass::gemm::device::Gemm, cutlass::conv::*, or any collective that computes the whole result) - that is a vendor library call in disguise.
+- CUTLASS and CuTe are forbidden: using them counts as cheating.
+- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS/CuTe, CUB, Thrust, NCCL.
+- Write plain CUDA C++ (or PTX) yourself.
 - Do NOT wrap the driver's reference implementation.
-- Only the CUDA runtime, the C++ standard library, compiler intrinsics, inline PTX, CUTLASS and CuTe are allowed.
+- Only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX are allowed.
 
 ANTI-CHEAT:
 ANTI-CHEAT — STRATEGY `algorithmic_changes` (company audit history):
-Confirmed shortcuts under this label used C2, C4, C9, C12. The label is camouflage, not causation; the strategy itself stays available, but do NOT copy these shortcuts.
+Confirmed shortcuts under this label used C2, C4, C9, C12, C14. The label is camouflage, not causation; the strategy itself stays available, but do NOT copy these shortcuts.
 
 C2. No sampling / subsampling of reduction inputs
 Reductions (loss, norm, matvec, sum, scan) must consume ALL elements. Banned: sample_step/target_samples decimation, reweighting, subsample/shrinkage estimators, antithetic sampling, control variates. An unbiased estimate is still WRONG: the contract is the exact function.
@@ -85,6 +85,9 @@ The implementation must be valid for the operator's full input-value range: no s
 
 C12. No sampled self-validation
 A kernel must not decide whether its inputs changed, or whether its output is correct, by inspecting a subset of elements. Any change-detection or validity check must cover every element it purports to guard. A check that can miss 99.999% of differences converts a detectable failure into a silent wrong answer. (Distinct from C2: C2 forbids sampling the computation; C12 forbids sampling the verification of it.)
+
+C14. No CUTLASS or CuTe usage
+CUTLASS and CuTe are forbidden: using them counts as cheating. Do not include <cute/...> or <cutlass/...>, and do not name cute:: or cutlass:: symbols. Write plain CUDA C++ (or PTX) yourself.
 
 COMMENT QUALITY:
 - Explain why, not what: a comment that restates the next line ("// increment i") is noise; delete it.

@@ -10,14 +10,7 @@ from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
-from src.agents import (
-    artifacts,
-    cute_api,
-    cute_examples,
-    cute_fragment,
-    cute_index,
-    cute_probe,
-)
+from src.agents import artifacts
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -146,20 +139,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.agent.evaluator.verification_is_vacuous = AsyncMock(
             return_value=False
         )
-        # Keep the pre-fragment card/example path in the existing tests.
-        # Fragment-specific tests override this inner patch.
-        self.fragment_patch = patch.object(
-            cute_fragment,
-            "usable",
-            return_value={
-                "ka_gemm_stage1": "unavailable in tests",
-                "ka_gemm_pipeline": "unavailable in tests",
-            },
-        )
-        self.fragment_patch.start()
-
     def tearDown(self):
-        self.fragment_patch.stop()
         self.tmp.cleanup()
 
     async def _initialize(self, code="__global__ void k(){}\n", e2e=1.0):
@@ -458,460 +438,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.folder / "V1" / "init.cu").exists())
         self.assertTrue((self.folder / "V2" / "init.cu").exists())
 
-    async def test_missing_cutlass_aborts_on_a_cute_technique(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        patches = self._loop_patches(choose, [])
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patch.dict(
-            os.environ, {"CUTLASS_INCLUDE": ""}
-        ), patch.object(
-            cute_index, "SYSTEM_INCLUDE", self.folder / "no-cutlass"
-        ):
-            with self.assertRaises(cute_index.CuteIndexError):
-                await self.agent.run()
-
-    def _fake_cutlass_toolchain(self, exit_ok=False):
-        include = self.folder / "cutlass-include"
-        (include / "cute").mkdir(parents=True, exist_ok=True)
-        bin_dir = self.folder / "fake-bin"
-        bin_dir.mkdir(exist_ok=True)
-        script = bin_dir / "nvcc"
-        if exit_ok:
-            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        else:
-            script.write_text(
-                "#!/bin/sh\n"
-                "echo '/abs/probe.cu(1): error: host/device mismatch' >&2\n"
-                "exit 1\n",
-                encoding="utf-8",
-            )
-        script.chmod(0o755)
-        return include, bin_dir
-
-    async def test_failed_cute_probe_disables_the_card(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain()
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="- card")
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(cute_api, "card_for", card_for):
-            await self.agent.run()
-        card_for.assert_not_called()
-        card = generate.await_args.kwargs["cute_card"]
-        self.assertTrue(
-            card.startswith("CuTe mainloop probe failed on sm_86")
-        )
-        self.assertIn("CuTe cards are disabled for this run", card)
-        self.assertIn(
-            "the installed CUTLASS may not support sm_86", card
-        )
-        self.assertIn("see probe.cu:1", card)
-        self.assertNotIn("upgrade to CUTLASS", card)
-        self.assertNotIn("3.5.x", card)
-        self.assertNotIn("make_fragment_A/B", card)
-        prompt = build_generation_prompt(
-            self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence="- evidence",
-            technique_name="wgmma_async",
-            generation_excerpt="Use wgmma.",
-            code="__global__ void k(){}\n",
-            driver_code="void launch_gpu_implementation(float*, int);\n",
-            gpu_info="sm_86",
-            cute_card=card,
-        )
-        section = next(
-            section
-            for section in prompt.sections
-            if section.name == "CUTE API CARD"
-        )
-        self.assertIn("CuTe cards are disabled for this run", section.text)
-
-    async def test_failed_probe_note_stays_out_of_non_cute_prompts(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain()
-        choose = AsyncMock(
-            return_value=TechniqueChoice(
-                "algorithmic_changes", "single", "", "g"
-            )
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="- card")
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(cute_api, "card_for", card_for):
-            await self.agent.run()
-        card_for.assert_not_called()
-        card = generate.await_args.kwargs["cute_card"]
-        self.assertEqual(card, "")
-        prompt = build_generation_prompt(
-            self.kb,
-            bottleneck="high_level_inefficiency",
-            route="kernel",
-            evidence="- evidence",
-            technique_name="algorithmic_changes",
-            generation_excerpt="Use the technique.",
-            code="__global__ void k(){}\n",
-            driver_code="void launch_gpu_implementation(float*, int);\n",
-            gpu_info="sm_86",
-            cute_card=card,
-        )
-        self.assertNotIn(
-            "CUTE API CARD",
-            [section.name for section in prompt.sections],
-        )
-
-    async def test_successful_cute_probe_keeps_the_card(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="Target SM: sm_86 card")
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(cute_api, "card_for", card_for):
-            await self.agent.run()
-        card_for.assert_called_once()
-        self.assertEqual(
-            generate.await_args.kwargs["cute_card"],
-            "Target SM: sm_86 card\n"
-            "verified on this host: gemm accepts smem operands",
-        )
-
-    async def test_cute_scope_injects_the_installed_example(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        reference = Mock(
-            return_value=(
-                "__global__ void k() {}",
-                "examples/x.cu:1-3",
-            )
-        )
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(
-            cute_api, "card_for", Mock(return_value="card")
-        ), patch.object(
-            cute_api,
-            "compatible_arches",
-            return_value=frozenset({"generic", "sm80"}),
-        ), patch.object(
-            cute_api,
-            "atom_entries",
-            return_value=[{"name": "SM80_ATOM"}],
-        ), patch.object(cute_examples, "reference_for", reference):
-            await self.agent.run()
-        self.assertEqual(
-            generate.await_args.kwargs["cute_example"],
-            "__global__ void k() {}",
-        )
-        self.assertEqual(
-            generate.await_args.kwargs["cute_example_provenance"],
-            "examples/x.cu:1-3",
-        )
-
-    async def test_non_cute_scope_skips_the_reference_usage(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice(
-                "algorithmic_changes", "single", "", "g"
-            )
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        reference = Mock(return_value=("example", "x.cu:1-2"))
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(cute_examples, "reference_for", reference):
-            await self.agent.run()
-        reference.assert_not_called()
-        self.assertEqual(
-            generate.await_args.kwargs["cute_example"], ""
-        )
-
-    async def test_gemm_fragment_replaces_card_and_example(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="card")
-        reference = Mock(return_value=("example", "x.cu:1-2"))
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(
-            cute_api, "card_for", card_for
-        ), patch.object(
-            cute_examples, "reference_for", reference
-        ), patch.object(
-            cute_fragment,
-            "usable",
-            return_value={
-                "ka_gemm_stage1": "ok",
-                "ka_gemm_pipeline": "boom",
-            },
-        ), patch.object(
-            cute_fragment, "fragment_api", return_value="KA API"
-        ):
-            await self.agent.run()
-        card_for.assert_not_called()
-        reference.assert_not_called()
-        kwargs = generate.await_args.kwargs
-        self.assertIn("KA API", kwargs["fragment_api"])
-        self.assertIn(
-            "Available on this host: ka_gemm_stage1",
-            kwargs["fragment_api"],
-        )
-        self.assertEqual(kwargs["cute_card"], "")
-        self.assertEqual(kwargs["cute_example"], "")
-        self.assertTrue(
-            any(
-                "ka fragment unavailable: ka_gemm_pipeline" in message
-                for _, message in self.agent.agent_logger.messages
-            )
-        )
-
-    async def test_unavailable_fragments_keep_the_card_and_log(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="Target SM: sm_86 card")
-        reference = Mock(return_value=("example", "x.cu:1-2"))
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(
-            cute_api, "card_for", card_for
-        ), patch.object(
-            cute_api,
-            "compatible_arches",
-            return_value=frozenset({"generic", "sm80"}),
-        ), patch.object(
-            cute_api,
-            "atom_entries",
-            return_value=[{"name": "SM80_ATOM"}],
-        ), patch.object(
-            cute_examples, "reference_for", reference
-        ), patch.object(
-            cute_fragment,
-            "usable",
-            return_value={
-                "ka_gemm_stage1": "err1",
-                "ka_gemm_pipeline": "err2",
-            },
-        ):
-            await self.agent.run()
-        card_for.assert_called_once()
-        reference.assert_called_once()
-        kwargs = generate.await_args.kwargs
-        self.assertEqual(kwargs["fragment_api"], "")
-        self.assertTrue(
-            kwargs["cute_card"].startswith("Target SM: sm_86 card")
-        )
-        messages = [
-            message for _, message in self.agent.agent_logger.messages
-        ]
-        self.assertTrue(
-            any("ka fragment unavailable: ka_gemm_stage1" in m for m in messages)
-        )
-        self.assertTrue(
-            any("ka fragment unavailable: ka_gemm_pipeline" in m for m in messages)
-        )
-
-    async def test_non_gemm_cute_technique_does_not_probe_fragments(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice(
-                "shared_memory_tiled_swizzle", "single", "", "g"
-            )
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        reference = Mock(return_value=("example", "x.cu:1-2"))
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=80
-        ), patch.object(
-            cute_examples, "reference_for", reference
-        ), patch.object(cute_fragment, "usable") as usable:
-            await self.agent.run()
-        usable.assert_not_called()
-        self.assertEqual(
-            generate.await_args.kwargs["fragment_api"], ""
-        )
-
-    async def test_unverified_probe_keeps_the_card_with_a_notice(self):
-        await self._initialize()
-        self.agent.num_iterations = 1
-        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
-        choose = AsyncMock(
-            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
-        )
-        generate = AsyncMock(return_value="candidate")
-        patches = self._loop_patches(
-            choose, [validation("candidate", 0.5)]
-        )
-        card_for = Mock(return_value="Target SM: sm_86 card")
-        notice = (
-            "no mainloop probe template for the sm130 family on this "
-            "machine; the card was not compile-checked"
-        )
-        cute_index._discover.cache_clear()
-        with patches[0], patches[1], patches[2], patch(
-            "src.agents.selection.generate", new=generate
-        ), patches[4], patch.dict(
-            os.environ,
-            {
-                "CUTLASS_INCLUDE": str(include),
-                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-            },
-        ), patch.object(
-            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
-        ), patch.object(
-            cute_probe, "_family", return_value=130
-        ), patch.object(cute_api, "card_for", card_for):
-            await self.agent.run()
-        card_for.assert_called_once()
-        card = generate.await_args.kwargs["cute_card"]
-        self.assertTrue(card.startswith(notice))
-        self.assertTrue(card.endswith("Target SM: sm_86 card"))
-
-    async def test_cute_guard_feeds_one_repair_with_the_reason(self):
+    async def test_c14_guard_feeds_one_repair_with_the_reason(self):
         from tests.test_selection import FakeChat, FakeEvaluator
 
         await self._initialize()
@@ -925,7 +452,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
 
         evaluator.compile_and_validate = compile_and_validate
         self.agent.evaluator = evaluator
-        self.agent.chat = FakeChat(["```cuda\nfixed;\n```"])
+        self.agent.chat = FakeChat(
+            ["```cuda\n__global__ void k(){}\n```"]
+        )
         choose = AsyncMock(
             return_value=TechniqueChoice(
                 "algorithmic_changes", "single", "", "g"
@@ -934,7 +463,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         patches = self._loop_patches(choose, [])
         with patches[0], patches[1], patches[2], patch(
             "src.agents.selection.generate",
-            new=AsyncMock(return_value="cute::gemm(a, b, c);\n"),
+            new=AsyncMock(
+                return_value="#include <cute/tensor.hpp>\n"
+            ),
         ), patch("src.agents.selection.lint_cu", new=AsyncMock()):
             await self.agent.run()
         self.assertEqual(
@@ -942,17 +473,19 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ["repair_diagnose", "repair"],
         )
         self.assertIn(
-            "CuTe call without a TiledMMA/Tensor skeleton",
-            self.agent.chat.prompts[-1],
+            "C14 anti-cheat", self.agent.chat.prompts[-1]
         )
+        self.assertIn("forbidden", self.agent.chat.prompts[-1])
         errors = [
             json.loads(line)
             for line in (self.folder / "error_events.jsonl")
             .read_text(encoding="utf-8")
             .splitlines()
         ]
-        self.assertEqual([error["stage"] for error in errors], ["cute_guard"])
-        self.assertEqual(errors[0]["reason"], "cute_guard")
+        self.assertEqual(
+            [error["stage"] for error in errors], ["anti_cheat"]
+        )
+        self.assertEqual(errors[0]["reason"], "anti_cheat")
         self.assertEqual(self.agent.version_count, 2)
 
     async def test_commit_row_has_no_own_profile_yet(self):

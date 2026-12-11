@@ -88,7 +88,6 @@ _MAX_WIDE_LINE_CHARS = 1200
 # for a pathological log.
 _MAX_REPORT_CHARS = 64000
 _MAX_COMPILE_CLASSES = 30
-_MAX_LIBRARY_COMPILE_LINES = 2
 _MAX_DEFECT_LOCS = 12
 _MAX_NUMERIC_LINES = 30
 _MAX_RUNTIME_LINES = 60
@@ -318,19 +317,12 @@ def _extract_compile(lines: list[str], *, lint: bool) -> str:
         return _format(link_lines, max_lines=40)
 
     kept: list[str] = []
-    library_lines = 0
     for line in lines:
         if "<error-type>" in line:
             # Template-argument deduction cascade; it names no defect.
             continue
         if not (_INCLUDE_CONTEXT.search(line) or _DIAGNOSTIC.search(line)):
             continue
-        if "/usr/include/cute" in line or "/usr/include/cutlass" in line:
-            # Header-library instantiation context, not the candidate's
-            # defect; a couple of lines are enough to locate the call site.
-            if library_lines >= _MAX_LIBRARY_COMPILE_LINES:
-                continue
-            library_lines += 1
         kept.append(line)
     if not kept:
         tail = 40 if lint else _MAX_FALLBACK_LINES

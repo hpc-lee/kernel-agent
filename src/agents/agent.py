@@ -11,12 +11,7 @@ from pathlib import Path
 from ..config import config
 from . import (
     artifacts,
-    cute_api,
-    cute_examples,
-    cute_fragment,
-    cute_guard,
-    cute_index,
-    cute_probe,
+    cheating_guard,
     selection,
 )
 from .adapters import load_gpu_info
@@ -143,15 +138,6 @@ class KernelAgent:
         # experiments). No per-GPU calibration may change the commit gate.
         self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
         self._harness_changed_warned = False
-        # One CuTe toolchain probe per run; a failure replaces the card with
-        # an explicit "cards are disabled" message in the prompt.  A family
-        # without a mainloop template keeps the card and prepends a notice
-        # that it was not compile-checked.
-        self._cute_probe_checked = False
-        self._cute_probe_message: str | None = None
-        self._cute_probe_notice: str | None = None
-        self._cute_verified_shape: str | None = None
-        self._ka_fragments: dict[str, str] | None = None
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -787,57 +773,11 @@ class KernelAgent:
             lines.extend(f"- {lesson}" for lesson in self.lessons[-6:])
         return "\n".join(lines)
 
-    def _check_cute_capability(self) -> None:
-        """Disable CuTe cards when the toolchain cannot compile the mainloop."""
-        if self._cute_probe_checked:
-            return
-        self._cute_probe_checked = True
-        try:
-            include = cute_index.discover_include()
-        except cute_api.CuteIndexError:
-            # The index error is reported when a mapped technique asks for
-            # a card; without headers there is nothing to probe.
-            return
-        result = cute_probe.probe(str(include), self.gpu_sm)
-        self._cute_verified_shape = cute_probe.verified_shape(
-            str(include), self.gpu_sm
-        )
-        if not result:
-            return
-        if cute_probe.is_unverified(result):
-            self._cute_probe_notice = result
-            self.agent_logger.warning(result)
-            return
-        location = re.search(r"([^\s:()]+)\((\d+)\)", result)
-        where = (
-            f"see {location.group(1)}:{location.group(2)}"
-            if location
-            else "see the nvcc error above"
-        )
-        self._cute_probe_message = (
-            f"CuTe mainloop probe failed on {self.gpu_sm} with the installed "
-            f"CUTLASS: {result}. CuTe cards are disabled for this run; "
-            f"the installed CUTLASS may not support {self.gpu_sm}; {where}."
-        )
-        self.agent_logger.error(self._cute_probe_message)
-
-    def _ka_fragment_statuses(self) -> dict[str, str]:
-        """Probe the fragments once and log every unavailable one."""
-        if self._ka_fragments is None:
-            self._ka_fragments = cute_fragment.usable(self.gpu_sm)
-            for fragment_id, status in self._ka_fragments.items():
-                if status != "ok":
-                    self.agent_logger.warning(
-                        f"ka fragment unavailable: {fragment_id} ({status})"
-                    )
-        return self._ka_fragments
-
     # ------------------------------------------------------------------
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
             raise RuntimeError("initialize() must be called before run()")
-        self._check_cute_capability()
         current_code = self.init_code
         current_e2e = (
             self.current_e2e
@@ -1151,85 +1091,6 @@ class KernelAgent:
             step_phase = "generate"
             identical_note = ""
             try:
-                in_cute_scope = choice.name in cute_api.TECHNIQUE_FAMILIES
-                cute_example = ""
-                cute_example_provenance = ""
-                fragment_api = ""
-                gemm_scope = (
-                    in_cute_scope
-                    and cute_fragment.gemm_technique(choice.name)
-                )
-                if gemm_scope and not self._cute_probe_message:
-                    statuses = self._ka_fragment_statuses()
-                    available = [
-                        fragment_id
-                        for fragment_id, status in statuses.items()
-                        if status == "ok"
-                    ]
-                    api = cute_fragment.fragment_api()
-                    if available and api:
-                        fragment_api = (
-                            f"{api}\n\nAvailable on this host: "
-                            + ", ".join(available)
-                        )
-                if in_cute_scope and not fragment_api:
-                    cute_card = self._cute_probe_message or cute_api.card_for(
-                        self.gpu_sm, [choice.name]
-                    )
-                    if cute_card and self._cute_probe_notice:
-                        cute_card = (
-                            f"{self._cute_probe_notice}\n\n{cute_card}"
-                        )
-                    if cute_card and self._cute_verified_shape:
-                        label = (
-                            "smem"
-                            if self._cute_verified_shape == "smem"
-                            else "register-fragment"
-                        )
-                        cute_card = (
-                            f"{cute_card}\nverified on this host: gemm "
-                            f"accepts {label} operands"
-                        )
-                    if not self._cute_probe_message:
-                        compatible = cute_api.compatible_arches(
-                            self.gpu_sm
-                        )
-                        family = next(
-                            (
-                                int(tag[2:])
-                                for tag in compatible
-                                if tag.startswith("sm")
-                                and tag[2:].isdigit()
-                            ),
-                            None,
-                        )
-                        if family is not None:
-                            atoms = {
-                                entry["name"]
-                                for entry in cute_api.atom_entries(
-                                    self.gpu_sm
-                                )
-                            }
-                            try:
-                                (
-                                    cute_example,
-                                    cute_example_provenance,
-                                ) = cute_examples.reference_for(
-                                    self.gpu_sm,
-                                    family=family,
-                                    atoms=atoms,
-                                )
-                            except Exception as exc:
-                                self.agent_logger.warning(
-                                    "CuTe example lookup failed: "
-                                    f"{exc}"
-                                )
-                else:
-                    cute_card = ""
-                if fragment_api:
-                    cute_card = ""
-                    cute_example = ""
-                    cute_example_provenance = ""
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -1246,18 +1107,14 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     attempt_context=self._attempt_context(choice.name),
                     attempt_diff=self._attempt_diff(choice.name),
-                    cute_card=cute_card,
-                    cute_example=cute_example,
-                    cute_example_provenance=cute_example_provenance,
-                    fragment_api=fragment_api,
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code
                 )
-                guard_issue = cute_guard.check(candidate_code, self.gpu_sm)
+                guard_issue = cheating_guard.check(candidate_code)
                 if guard_issue:
                     self.agent_logger.warning(
-                        f"Step {self.step_count}: cute_guard: {guard_issue}"
+                        f"Step {self.step_count}: anti-cheat: {guard_issue}"
                     )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -1277,14 +1134,8 @@ class KernelAgent:
                     route=diagnosis.route.value,
                     target_kernel=diagnosis.target_kernel or "",
                     precheck_issue=guard_issue or "",
-                    fragment_api=fragment_api,
                 )
             except Exception as exc:
-                if isinstance(exc, cute_api.CuteIndexError):
-                    # A mapped technique needs the host CUTLASS index; a
-                    # missing install is a configuration error, not a
-                    # technique failure to retry.
-                    raise
                 report = extract_error_report(exc)
                 if isinstance(exc, NetworkError):
                     # The candidate was generated but never judged; retry the

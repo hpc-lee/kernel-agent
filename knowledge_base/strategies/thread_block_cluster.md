@@ -48,20 +48,6 @@ larger sizes are supported when the hardware allows.
 5. Query the optimal cluster size with `cudaOccupancyMaxPotentialClusterSize`
 6. Design the cluster shape (1D/2D/3D) to match the data access pattern
 
-### CuTe mapping
-The call sequence is the same on every architecture; only the atom and the load primitive change. Read the row that matches the compile target - this section is not tied to one GPU.
-
-| Target | Constructible atom (tf32 / fp16) | Load |
-| --- | --- | --- |
-| sm_80 / sm_86 / sm_89 | SM80_16x8x8_F32TF32TF32F32_TN / SM80_16x8x16_F32F16F16F32_TN | SM80_CP_ASYNC_CACHEALWAYS<uint128_t>{} — bulk async copy of 16B per thread, then wait for the pipeline's remaining stages |
-| sm_90a | SM90_64x128x8_F32TF32TF32_SS_TN{} / SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{} | SM90_TMA_LOAD{} — bulk tensor load with a per-stage mbarrier |
-| sm_100a (CUTLASS 3.8+) | SM100_MMA_TF32_SS<float, float, float, 128, 128, UMMA::Major::K, UMMA::Major::K>{} / SM100_MMA_F16BF16_SS<half_t, half_t, float, 128, 128, UMMA::Major::K, UMMA::Major::K>{} | SM100_TMA_2SM_LOAD |
-| sm_120 (CUTLASS 4.x) | SM120_16x8x32_TN<float_e2m1_t, float_e2m1_t, float>{} | SM80_CP_ASYNC_CACHEALWAYS<uint128_t>{} — bulk async copy of 16B per thread |
-
-- Sync: cluster_sync() for cluster-wide phases; cluster launch requires the attribute at launch time; the atom choice is unchanged.
-- On every row: build the TiledMMA from the atom, form per-thread shared-memory views (partition_A / partition_B), size the register accumulator with partition_C, then issue the multiply-accumulate through CuTe's gemm.
-- If the target has no tensor-core path at all, keep the scalar/vectorized form described above; do not force an atom onto it.
-- Scope: this is the CuTe variant; the PTX description above remains authoritative for instruction semantics - do not mix the two.
 
 ## Code Example
 

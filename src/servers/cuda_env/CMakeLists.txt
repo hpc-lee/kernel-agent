@@ -42,12 +42,6 @@ function(add_cuda_executable TARGET_NAME)
     target_include_directories(${TARGET_NAME} PRIVATE
         "${Python3_INCLUDE_DIRS}"
     )
-    if(KA_REPO_INCLUDE AND EXISTS ${KA_REPO_INCLUDE})
-        target_include_directories(${TARGET_NAME} PRIVATE ${KA_REPO_INCLUDE})
-    endif()
-    if(CUTLASS_INCLUDE_DIR AND EXISTS ${CUTLASS_INCLUDE_DIR})
-        target_include_directories(${TARGET_NAME} PRIVATE ${CUTLASS_INCLUDE_DIR})
-    endif()
     # Link base libraries
     # CUDA::cuda_driver provides cuTensorMapEncodeTiled for TMA descriptors.
     target_link_libraries(${TARGET_NAME} "${TORCH_LIBRARIES}" ${Python3_LIBRARIES} CUDA::cuda_driver)

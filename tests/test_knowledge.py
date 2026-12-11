@@ -49,15 +49,15 @@ class KnowledgeLoadTests(unittest.TestCase):
             "strategy_docs": 99,
             "combination_docs": 35,
             "bind_rules": 1,
-            "constraints": 13,
+            "constraints": 14,
             "cheat_mappings": 99,
-            "pitfalls": 18,
+            "pitfalls": 15,
             "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
 
     def test_new_anti_cheat_constraints_are_loaded(self):
-        for cid in ("C11", "C12", "C13"):
+        for cid in ("C11", "C12", "C13", "C14"):
             self.assertIn(cid, self.kb._constraints)
             self.assertTrue(self.kb._constraints[cid]["text"])
 
@@ -123,19 +123,22 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertTrue(doc.sections["Code Example"])
         self.assertNotIn("## Code Example", doc.generation_excerpt)
 
-    def test_sm90_cute_example_is_injected(self):
-        # sm_90+ documents may carry a local CuTe example; it is injected into
-        # the generation prompt instead of an upstream pointer.
+    def test_sm90_tma_swizzle_example_is_injected(self):
+        # sm_90+ documents may carry a local native-CUDA example; it is
+        # injected into the generation prompt instead of an upstream pointer.
         doc = self.kb.strategy_doc("tma_swizzle_bank_conflicts")
         self.assertTrue(doc.include_code_example)
-        self.assertIn("make_tma_copy", doc.sections["Code Example"])
+        self.assertIn(
+            "CU_TENSOR_MAP_SWIZZLE_128B",
+            doc.sections["Code Example"],
+        )
+        self.assertNotIn("make_tma_copy", doc.sections["Code Example"])
         self.assertIn("## Code Example", doc.generation_excerpt)
 
     def test_vendor_names_and_links_stay_out_of_the_prompt(self):
         # The prompt keeps the implementation approach and the API/instruction
         # names, including the new local Code Examples, but never banned
-        # vendor library names (CUTLASS/CuTe are permitted), upstream URLs,
-        # or commit hashes.
+        # vendor library names, upstream URLs, or commit hashes.
         doc = self.kb.combination_doc("sm90_gemm_tma_warpspecialized")
         excerpt = doc.generation_excerpt
         self.assertIn("wgmma.mma_async", excerpt)
@@ -178,9 +181,10 @@ class KnowledgeLoadTests(unittest.TestCase):
 
     def test_code_examples_are_native_cuda(self):
         # Comments count too: a banned vendor name in a comment still steers
-        # the model toward that library. CUTLASS and CuTe are permitted.
+        # the model toward that library.
         pattern = re.compile(
-            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b)",
+            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b|"
+            r"\bcute\b|\bcutlass\b)",
             re.I,
         )
         for directory in ("strategies", "combinations"):
@@ -232,7 +236,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         )
         _validate_code_example(
             "ref.md",
-            {"Code Example": "Upstream reference: NVIDIA CUTLASS ..."},
+            {"Code Example": "Upstream reference: NVIDIA implementation ..."},
         )
         for sections in (
             {"Code Example": "```cuda\nint x;\n"},  # unterminated
@@ -533,14 +537,6 @@ class KnowledgeLoadTests(unittest.TestCase):
         ):
             self.assertIn(token, text)
 
-    def test_arch_matrix_doc_matches_knowledge_base(self):
-        from scripts.render_arch_matrix import render
-
-        path = Path(__file__).resolve().parents[1] / "docs" / (
-            "knowledge-base-arch-matrix.md"
-        )
-        self.assertEqual(render(self.kb), path.read_text(encoding="utf-8"))
-
     def test_cheat_mappings_must_reference_existing_constraints(self):
         _validate_cheat_ids({"s": ["C1"]}, {"C1": {}})
         with self.assertRaises(KnowledgeError):
@@ -552,10 +548,9 @@ class KnowledgeLoadTests(unittest.TestCase):
                 self.assertNotIn("http", doc.generation_excerpt.lower(), name)
 
     def test_generation_excerpts_are_vendor_free(self):
-        # Ban the still-forbidden vendor libraries only; CUTLASS and CuTe
-        # are permitted template libraries.
         pattern = re.compile(
-            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b)",
+            r"(cublas|cudnn|cusparse|cufft|thrust|\bcub\b|"
+            r"\bcute\b|\bcutlass\b)",
             re.I,
         )
         for docs in (self.kb._strategy_docs, self.kb._combinations):
@@ -867,40 +862,6 @@ class MatcherTests(unittest.TestCase):
             "ptxas error: .L2::evict_last requires a 256-bit vector access"
         )
         self.assertIn("Pitfall 15", text)
-
-    def test_pitfall_17_does_not_claim_every_gmma_atom_has_a_suffix(self):
-        text = self.kb.match_pitfall(
-            'identifier "SM90_64x128x8_F32TF32TF32_SS" is undefined'
-        )
-        self.assertIn("Pitfall 17", text)
-        self.assertNotIn("All SM90 GMMA atoms end", text)
-        self.assertIn("GMMA::Major::K", text)
-
-    def test_cute_pitfalls_16_to_18_are_registered(self):
-        self.assertIn(
-            "Pitfall 16",
-            self.kb.match_pitfall(
-                'no instance of overloaded function "cute::gemm" matches '
-                "the argument list"
-            ),
-        )
-        self.assertIn(
-            "Pitfall 17",
-            self.kb.match_pitfall(
-                'identifier "SM90_64x128x8_F32TF32TF32_SS" is undefined'
-            ),
-        )
-        # The real atom name ends in _TN and must not trigger the pitfall.
-        self.assertEqual(
-            self.kb.match_pitfall("SM90_64x128x8_F32TF32TF32_SS_TN"), ""
-        )
-        self.assertIn(
-            "Pitfall 18",
-            self.kb.match_pitfall(
-                'incomplete type "cute::MMA_Atom<WgmmaAtom>" used in nested '
-                "name specifier"
-            ),
-        )
 
     def test_pitfall_prefers_matching_failure_kind(self):
         text = (

@@ -42,9 +42,9 @@ STRATEGY_SECTIONS = (
     "Caveats",
     "Runtime Pitfalls",
 )
-# The combination documents use four required sections.  A document that
-# carries a CuTe mapping adds an optional Implementation Notes section
-# immediately before Code Example; both layouts are accepted.
+# The combination documents use four required sections.  A document may add
+# an optional Implementation Notes section immediately before Code Example;
+# both layouts are accepted.
 COMBINATION_SECTIONS = (
     "Overview",
     "Principle",
@@ -348,8 +348,8 @@ def _needs_code_example(
     Documents whose Code Example is an upstream reference are documentation
     only and are never injected. Otherwise, code that uses an explicit
     low-level API gets the example; common patterns do not. Calls to banned
-    vendor libraries are excluded (CUTLASS and CuTe are permitted), but
-    vendor names in comments do not disqualify an otherwise native example.
+    vendor libraries are excluded, but vendor names in comments do not
+    disqualify an otherwise native example.
     """
     if name in _HIDE_CODE_EXAMPLES:
         return False
@@ -557,9 +557,9 @@ class KnowledgeBase:
             str(k).strip().lower(): _cheat_ids(v)
             for k, v in raw.get("by_strategy", {}).items()
         }
-        if len(self._constraints) != 13:
+        if len(self._constraints) != 14:
             raise KnowledgeError(
-                f"expected 13 anti-cheat constraints, got {len(self._constraints)}"
+                f"expected 14 anti-cheat constraints, got {len(self._constraints)}"
             )
         technique_names = {
             technique.name
@@ -584,9 +584,9 @@ class KnowledgeBase:
             raise KnowledgeError(f"pitfall data not found: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
         self._pitfalls = raw.get("pitfalls", [])
-        if len(self._pitfalls) != 18:
+        if len(self._pitfalls) != 15:
             raise KnowledgeError(
-                f"expected 18 pitfalls, got {len(self._pitfalls)}"
+                f"expected 15 pitfalls, got {len(self._pitfalls)}"
             )
         valid_kinds = {kind.value for kind in FailureKind}
         for pitfall in self._pitfalls:
@@ -775,9 +775,9 @@ class KnowledgeBase:
             "strategy_docs": 99,
             "combination_docs": 35,
             "bind_rules": 1,
-            "constraints": 13,
+            "constraints": 14,
             "cheat_mappings": 99,
-            "pitfalls": 18,
+            "pitfalls": 15,
             "playbooks": 5,
         }
         mismatches = [
@@ -910,7 +910,7 @@ class KnowledgeBase:
     # Matchers
     # ------------------------------------------------------------------
     def match_cheating(self, name: str) -> str:
-        """Return only the matched C constraints, never the full C1-C13 list."""
+        """Return only the matched C constraints, never the full C1-C14 list."""
         requested = (name or "").strip()
         if not requested:
             return ""
