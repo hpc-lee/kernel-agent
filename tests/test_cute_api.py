@@ -288,9 +288,15 @@ class RuntimeCardTests(unittest.TestCase):
         card = cute_api.card_for("sm_90", ["wgmma_async"])
         self.assertNotIn("No CuTe atom is available", card)
         self.assertIn(
-            "sm_90 without the 'a' suffix cannot use the wgmma/TMA atoms",
+            "sm_90 without the 'a' suffix cannot use the wgmma atoms; "
+            "they require sm_90a.",
             card,
         )
+        self.assertIn(
+            "TMA and thread-block cluster are available from sm_90 on.",
+            card,
+        )
+        self.assertNotIn("wgmma/TMA atoms", card)
         self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", card)
 
     def test_sm90_ss_atoms_render_explicit_major_arguments(self):

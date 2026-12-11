@@ -300,8 +300,11 @@ def _card_header(sm: str) -> str:
     ]
     if sm == "sm_90":
         lines.append(
-            "sm_90 without the 'a' suffix cannot use the wgmma/TMA atoms; "
+            "sm_90 without the 'a' suffix cannot use the wgmma atoms; "
             "they require sm_90a."
+        )
+        lines.append(
+            "TMA and thread-block cluster are available from sm_90 on."
         )
     return "\n".join(lines) + "\n"
 
