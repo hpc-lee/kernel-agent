@@ -660,3 +660,62 @@ class RuntimeFamilyDerivationTests(unittest.TestCase):
             }
         self.assertEqual(names103, {"SM100_TEST_ATOM"})
         self.assertEqual(names110, set())
+
+
+class DeclarationTests(unittest.TestCase):
+    ENTRIES = [
+        {
+            "name": "gemm",
+            "arch": "generic",
+            "family": "algorithm",
+            "signature": "gemm(int a, int b);",
+            "header": "cute/algorithm/gemm.hpp",
+            "line": 12,
+            "is_template": False,
+        },
+        {
+            "name": "make_tensor",
+            "arch": "generic",
+            "family": "core",
+            "signature": "make_tensor(Iterator const& ptr);",
+            "header": "cute/tensor.hpp",
+            "line": 34,
+            "is_template": False,
+        },
+    ]
+
+    def test_exact_symbol_is_rendered_with_header_and_line(self):
+        with patch.object(
+            cute_index, "build_index", return_value=self.ENTRIES
+        ):
+            text = cute_api.declarations_for(["gemm"], "sm_86")
+        self.assertIn("- gemm: gemm(int a, int b);", text)
+        self.assertIn("[cute/algorithm/gemm.hpp:12]", text)
+
+    def test_unknown_symbol_gets_a_close_match(self):
+        with patch.object(
+            cute_index, "build_index", return_value=self.ENTRIES
+        ):
+            text = cute_api.declarations_for(["gem"], "sm_86")
+        self.assertIn("closest gemm", text)
+        self.assertIn("[cute/algorithm/gemm.hpp:12]", text)
+
+    def test_unknown_symbol_without_a_close_match(self):
+        with patch.object(
+            cute_index, "build_index", return_value=self.ENTRIES
+        ):
+            text = cute_api.declarations_for(["zzzzzz"], "sm_86")
+        self.assertIn("not found in the installed CUTLASS", text)
+
+    def test_output_is_capped_at_the_requested_lines(self):
+        symbols = [f"unknown_{i}" for i in range(60)]
+        with patch.object(
+            cute_index, "build_index", return_value=self.ENTRIES
+        ):
+            text = cute_api.declarations_for(
+                symbols, "sm_86", limit=40
+            )
+        self.assertLessEqual(len(text.splitlines()), 40)
+
+    def test_empty_symbols_render_nothing(self):
+        self.assertEqual(cute_api.declarations_for([], "sm_86"), "")

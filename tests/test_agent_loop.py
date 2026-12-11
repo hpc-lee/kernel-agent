@@ -765,10 +765,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             new=AsyncMock(return_value="cute::gemm(a, b, c);\n"),
         ), patch("src.agents.selection.lint_cu", new=AsyncMock()):
             await self.agent.run()
-        self.assertEqual(self.agent.chat.calls, ["repair"])
+        self.assertEqual(
+            self.agent.chat.calls,
+            ["repair_diagnose", "repair"],
+        )
         self.assertIn(
             "CuTe call without a TiledMMA/Tensor skeleton",
-            self.agent.chat.prompts[0],
+            self.agent.chat.prompts[-1],
         )
         errors = [
             json.loads(line)
@@ -1184,7 +1187,12 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         final = rows[-1]
         self.assertEqual(self.agent.evaluator.calls, 3)
-        self.assertEqual(len(self.agent.chat.calls), 2)
+        self.assertEqual(
+            self.agent.chat.calls.count("repair"), 2
+        )
+        self.assertEqual(
+            self.agent.chat.calls.count("repair_diagnose"), 2
+        )
         self.assertIn("after 3 attempts", final["message"])
         self.assertIn("same error", final["message"])
         self.assertNotIn("exhausted", final["message"])

@@ -991,6 +991,71 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Do NOT include torch/ATen headers", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
+    def test_repair_injects_declarations_and_failure_patterns(self):
+        prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report='no instance of overloaded function "cute::gemm"',
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the error.",
+            error_kind="compile",
+            api_declarations=(
+                "- gemm: gemm(int a, int b);  "
+                "[cute/algorithm/gemm.hpp:12]"
+            ),
+            failure_patterns="[1] gemm partition hierarchy",
+        )
+        self.assertIn("API DECLARATIONS", self.names(prompt))
+        self.assertIn("gemm(int a, int b)", prompt.text)
+        self.assertIn("KNOWN FAILURE PATTERN", self.names(prompt))
+        self.assertIn("gemm partition hierarchy", prompt.text)
+
+    def test_diagnose_stage_asks_for_no_code(self):
+        prompt = build_repair_prompt(
+            error_type="COMPILATION ERROR",
+            error_report='no instance of overloaded function "cute::gemm"',
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the error.",
+            error_kind="compile",
+            api_declarations="- gemm: gemm(int a, int b);",
+            failure_patterns="[1] gemm partition hierarchy",
+            stage="diagnose",
+        )
+        self.assertEqual(prompt.name, "diagnose")
+        self.assertIn("STEP:", prompt.text)
+        self.assertIn("CAUSE:", prompt.text)
+        self.assertIn("LINE:", prompt.text)
+        self.assertIn("Do not return code", prompt.text)
+        self.assertNotIn("Return the corrected init.cu code", prompt.text)
+        self.assertNotIn("REPAIR CONTRACT", self.names(prompt))
+        self.assertNotIn("CANDIDATE CODE PITFALLS", self.names(prompt))
+
+    def test_repair_and_diagnose_omit_every_technique_name(self):
+        names = set(self.kb._strategy_docs)
+        names.update(c.name for c in self.kb.all_combinations())
+        error = "cuda_model.cu:10:5: error: bad thing"
+        common = dict(
+            error_type="COMPILATION ERROR",
+            error_report=error,
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            attempt=1,
+            defect_guidance="Fix the error.",
+            error_kind="compile",
+            api_declarations="- gemm: gemm(int a, int b);",
+            failure_patterns="[1] gemm partition hierarchy",
+        )
+        for stage in ("diagnose", "repair"):
+            prompt = build_repair_prompt(**common, stage=stage)
+            for name in names:
+                self.assertNotIn(name, prompt.text, f"{stage}: {name}")
+
     def test_repair_numerics_explains_driver_format(self):
         prompt = build_repair_prompt(
             error_type="NUMERICS VERIFICATION FAILURE",

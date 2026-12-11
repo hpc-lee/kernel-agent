@@ -129,6 +129,12 @@ class FakeChat:
         self.steps.append((step, purpose, attempt))
         self.prompts.append(prompt)
         self.format_issues.append(format_issue)
+        if purpose == "repair_diagnose":
+            return (
+                "STEP: the line named by the compiler\n"
+                "CAUSE: the reported symbol\n"
+                "LINE: the line named by the error"
+            )
         return self.responses.pop(0)
 
 
@@ -1285,7 +1291,18 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(validation.e2e_ms, 0.8)
         self.assertEqual(validation.attempt, 2)
-        self.assertEqual(chat.steps, [(1, "repair", 1)])
+        self.assertEqual(
+            chat.steps,
+            [(1, "repair_diagnose", 1), (1, "repair", 1)],
+        )
+        diagnoses = [
+            json.loads(line)
+            for line in (
+                self.folder / "repair_diagnoses.jsonl"
+            ).read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(len(diagnoses), 1)
+        self.assertIn("STEP:", diagnoses[0]["diagnosis"])
         lines = (
             self.folder / "optimization_log.jsonl"
         ).read_text(encoding="utf-8").splitlines()
@@ -1324,6 +1341,41 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(errors[0]["attempt"], 1)
         for key in ("raw_path", "report_path", "code_path"):
             self.assertTrue((self.folder / errors[0][key]).exists())
+
+    async def test_diagnosis_failure_does_not_block_repair(self):
+        class DiagnosisFailingChat(FakeChat):
+            async def complete(self, prompt, **kwargs):
+                if kwargs.get("purpose") == "repair_diagnose":
+                    self.calls.append("repair_diagnose")
+                    raise RuntimeError("diagnosis unavailable")
+                return await super().complete(prompt, **kwargs)
+
+        chat = DiagnosisFailingChat(["```cuda\nfixed;\n```"])
+        evaluator = FakeEvaluator(fail_times=1, e2e=0.8)
+        with patch("src.agents.selection.lint_cu", new=AsyncMock()):
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=self.kb,
+                driver_path=Path("driver.cpp"),
+                gpu_sm="sm_86",
+                code="broken",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                bottleneck="b",
+                technique="t",
+                logger=DummyLogger(),
+                max_attempts=3,
+            )
+        self.assertEqual(validation.attempt, 2)
+        self.assertEqual(
+            chat.calls, ["repair_diagnose", "repair"]
+        )
+        self.assertFalse(
+            (self.folder / "repair_diagnoses.jsonl").exists()
+        )
 
     async def test_narrow_float_candidate_is_rejected_before_compiling(self):
         """An fp16 split on an fp32 harness goes to repair without a GPU run."""
@@ -1392,7 +1444,8 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                     logger=DummyLogger(),
                 )
         self.assertEqual(evaluator.calls, 11)
-        self.assertEqual(len(chat.calls), 10)
+        self.assertEqual(chat.calls.count("repair"), 10)
+        self.assertEqual(chat.calls.count("repair_diagnose"), 10)
 
     async def test_repeated_identical_error_stops_early(self):
         chat = FakeChat(["```cuda\nfixed;\n```"] * 10)
@@ -1416,7 +1469,8 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                 )
         # first failure + two identical repeats, then the loop gives up
         self.assertEqual(evaluator.calls, 3)
-        self.assertEqual(len(chat.calls), 2)
+        self.assertEqual(chat.calls.count("repair"), 2)
+        self.assertEqual(chat.calls.count("repair_diagnose"), 2)
 
     async def _fail_until_stop(self, evaluator, chat=None):
         with patch("src.agents.selection.lint_cu", new=AsyncMock()):
@@ -1485,7 +1539,12 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(validation.e2e_ms, 0.8)
         self.assertEqual(validation.attempt, 2)
         self.assertEqual(
-            chat.steps, [(1, "repair", 1), (1, "reformat", 1)]
+            chat.steps,
+            [
+                (1, "repair_diagnose", 1),
+                (1, "repair", 1),
+                (1, "reformat", 1),
+            ],
         )
 
     def test_generation_phase_text_does_not_claim_repairs(self):
@@ -1536,7 +1595,10 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
                     max_attempts=2,
                 )
         self.assertEqual(evaluator.calls, 2)
-        self.assertEqual(chat.steps, [(1, "repair", 1)])
+        self.assertEqual(
+            chat.steps,
+            [(1, "repair_diagnose", 1), (1, "repair", 1)],
+        )
 
 
 class _CapturingEvaluator:
@@ -1646,7 +1708,9 @@ class AdvisoryLintTests(unittest.IsolatedAsyncioTestCase):
             lint, "__global__ void k() { mbarrier_t bar; }\n", evaluator, chat
         )
 
-        self.assertEqual(chat.calls, ["repair"])
+        self.assertEqual(
+            chat.calls, ["repair_diagnose", "repair"]
+        )
         self.assertEqual(validation.attempt, 2)
         self.assertEqual(evaluator.calls, 2)
 

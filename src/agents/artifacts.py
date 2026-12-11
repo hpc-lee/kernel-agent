@@ -28,6 +28,7 @@ __all__ = [
     "log_step",
     "log_check",
     "log_error",
+    "log_repair_diagnosis",
     "log_version",
     "update_version_profile",
     "save_attempt_code",
@@ -186,6 +187,26 @@ def log_error(
         )
     except Exception as exc:
         logger.warning(f"failed to write error event under {folder}: {exc}")
+
+
+def log_repair_diagnosis(
+    folder: Path, *, step: int, attempt: int, text: str
+) -> None:
+    """Append the no-code diagnosis for one failed attempt."""
+    try:
+        append_jsonl(
+            Path(folder) / "repair_diagnoses.jsonl",
+            {
+                "time": now_str(),
+                "step": step,
+                "attempt": attempt,
+                "diagnosis": text or "",
+            },
+        )
+    except Exception as exc:
+        logger.warning(
+            f"failed to write repair diagnosis under {folder}: {exc}"
+        )
 
 
 def log_version(

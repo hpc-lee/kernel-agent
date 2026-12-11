@@ -1,6 +1,7 @@
 """Per-architecture CuTe API cards rendered from the runtime host index."""
 from __future__ import annotations
 
+import difflib
 import re
 from pathlib import Path
 
@@ -448,6 +449,69 @@ def atom_entries(sm: str | None = None) -> list[dict]:
             continue
         entries.append(entry)
     return entries
+
+
+def _location(entry: dict) -> str:
+    header = entry.get("header") or ""
+    line = entry.get("line")
+    if not header:
+        return ""
+    return f"  [{header}:{line}]" if line else f"  [{header}]"
+
+
+def _declaration_line(entry: dict, name: str) -> str:
+    signature = entry.get("signature") or ""
+    return f"- {name}: {signature}{_location(entry)}".rstrip()
+
+
+def declarations_for(
+    symbols, sm: str, limit: int = 40
+) -> str:
+    """Exact declarations for the symbols in a compiler error.
+
+    Only declarations usable on ``sm`` are considered.  A missing symbol
+    gets a close match from the same installed index, so the repair prompt
+    contains a real name instead of a guess.  The result is capped at
+    ``limit`` lines.
+    """
+    wanted = []
+    for symbol in symbols or []:
+        name = str(symbol).split("::")[-1].strip()
+        if name and name not in wanted:
+            wanted.append(name)
+    if not wanted:
+        return ""
+    entries = cute_index.build_index(ALLOWLIST)
+    compatible = compatible_arches(sm)
+    usable = [
+        entry
+        for entry in entries
+        if entry.get("arch") in compatible and entry.get("name")
+    ]
+    by_name = {}
+    for entry in usable:
+        by_name.setdefault(entry["name"], entry)
+    lines = []
+    for name in wanted:
+        entry = by_name.get(name)
+        if entry is not None:
+            lines.append(_declaration_line(entry, name))
+            continue
+        close = difflib.get_close_matches(
+            name, sorted(by_name), n=1, cutoff=0.6
+        )
+        if close:
+            suggestion = by_name[close[0]]
+            lines.append(
+                f"- {name}: not found; closest {close[0]}: "
+                f"{suggestion.get('signature', '')}"
+                f"{_location(suggestion)}"
+            )
+        else:
+            lines.append(
+                f"- {name}: not found in the installed CUTLASS for {sm}"
+            )
+    return "\n".join(lines[: max(0, limit)])
 
 
 _KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"

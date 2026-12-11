@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import artifacts
+from . import artifacts, cute_api, cute_symbols
 from .adapters import compile_cu, lint_cu
 from .errors import (
     CompileError,
@@ -1254,6 +1254,54 @@ async def repair_until_valid(
                 f"requesting repair: {report}"
             )
             pitfalls = kb.match_pitfall(report, kind=failure_kind)
+            guidance = repair_guidance(
+                error_type, attempt, code, report
+            )
+            api_declarations = ""
+            failure_patterns = ""
+            if failure_kind == FailureKind.COMPILE:
+                extracted = cute_symbols.extract(report)
+                try:
+                    api_declarations = cute_api.declarations_for(
+                        extracted.symbols, gpu_sm
+                    )
+                except cute_api.CuteIndexError:
+                    api_declarations = ""
+                diagnosis_prompt = build_repair_prompt(
+                    error_type=error_type,
+                    error_report=report,
+                    code=code,
+                    driver_code=driver_code,
+                    gpu_info=gpu_info,
+                    attempt=attempt,
+                    defect_guidance=guidance,
+                    error_kind=failure_kind.value,
+                    pitfalls=pitfalls,
+                    max_attempts=max(1, max_attempts - 1),
+                    route=route,
+                    target_kernel=target_kernel,
+                    api_declarations=api_declarations,
+                    failure_patterns=failure_patterns,
+                    stage="diagnose",
+                )
+                try:
+                    diagnosis = await chat.complete(
+                        diagnosis_prompt.text,
+                        step=step,
+                        purpose="repair_diagnose",
+                        attempt=attempt,
+                    )
+                    artifacts.log_repair_diagnosis(
+                        folder,
+                        step=step,
+                        attempt=attempt,
+                        text=diagnosis,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"Step {step}: repair diagnosis failed ({exc}); "
+                        "continuing with the repair"
+                    )
             prompt = build_repair_prompt(
                 error_type=error_type,
                 error_report=report,
@@ -1261,14 +1309,15 @@ async def repair_until_valid(
                 driver_code=driver_code,
                 gpu_info=gpu_info,
                 attempt=attempt,
-                defect_guidance=repair_guidance(
-                    error_type, attempt, code, report
-                ),
+                defect_guidance=guidance,
                 error_kind=failure_kind.value,
                 pitfalls=pitfalls,
                 max_attempts=max(1, max_attempts - 1),
                 route=route,
                 target_kernel=target_kernel,
+                api_declarations=api_declarations,
+                failure_patterns=failure_patterns,
+                stage="repair",
             )
             try:
                 text = await chat.complete(

@@ -1420,13 +1420,54 @@ def build_repair_prompt(
     max_attempts: int = 10,
     route: str = "",
     target_kernel: str = "",
+    api_declarations: str = "",
+    failure_patterns: str = "",
+    stage: str = "repair",
 ) -> Prompt:
-    """Repair one failing candidate.
+    """Repair one failing candidate, or diagnose it first.
 
     The signature deliberately has no strategy, bottleneck, NCU, history, or
-    anti-cheat parameter: those cannot leak into the repair prompt. Route and
-    target kernel only define the allowed modification scope.
+    anti-cheat parameter: those cannot leak into either stage. Route and
+    target kernel only define the allowed modification scope.  ``stage`` is
+    ``"diagnose"`` for the no-code diagnosis round and ``"repair"`` for the
+    patch round.
     """
+    if stage not in ("diagnose", "repair"):
+        raise ValueError(f"unknown repair stage: {stage!r}")
+    if stage == "diagnose":
+        diagnosis_sections = [
+            _section(
+                "ROLE",
+                "You are an expert CUDA debugging engineer. Diagnose the "
+                "reported failure only; do not write or rewrite code.",
+            ),
+            _section(
+                "ERROR TYPE",
+                f"{error_type} — diagnostic pass for attempt "
+                f"{attempt}/{max_attempts}",
+            ),
+            _section("ERROR KIND", error_kind),
+            _section("ERROR REPORT", f"```\n{error_report}\n```"),
+            _section("API DECLARATIONS", api_declarations),
+            _section("KNOWN FAILURE PATTERN", failure_patterns),
+            _section(
+                "REPAIR SCOPE",
+                _repair_scope(route, target_kernel),
+            ),
+            _section(
+                "CURRENT KERNEL IMPLEMENTATION",
+                f"```cuda\n{code}\n```",
+            ),
+            _section(
+                "RESPONSE FORMAT",
+                "Return exactly three short lines and nothing else:\n"
+                "STEP: the failing step, function or line\n"
+                "CAUSE: why it failed\n"
+                "LINE: the single line you will change\n"
+                "Do not return code, a patch, or an explanation.",
+            ),
+        ]
+        return _make_prompt("diagnose", diagnosis_sections)
     repair_contract = (
         "Your job is to fix the defect ONLY:\n"
         "- Do NOT rewrite, restructure, or 'improve' the implementation.\n"
@@ -1467,6 +1508,8 @@ def build_repair_prompt(
         ),
         _section("ERROR KIND", error_kind),
         _section("ERROR REPORT", f"```\n{error_report}\n```"),
+        _section("API DECLARATIONS", api_declarations),
+        _section("KNOWN FAILURE PATTERN", failure_patterns),
         _section(
             "REPAIR SCOPE",
             _repair_scope(route, target_kernel),

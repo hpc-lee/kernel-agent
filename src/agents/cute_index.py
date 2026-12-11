@@ -28,7 +28,7 @@ class CuteIndexError(RuntimeError):
 SYSTEM_INCLUDE = Path("/usr/include")
 # Bump when the extracted schema/semantics change, so old disk caches are
 # not reused.
-_INDEX_REVISION = "2"
+_INDEX_REVISION = "3"
 CACHE_DIR = (
     Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
     / "kernel-agent"
@@ -274,6 +274,7 @@ def _collect(name: str, loaded: list[tuple[Path, list[str]]]):
                         "display": display,
                         "params": _param_count(full),
                         "path": path,
+                        "line": index + 1,
                         "is_template": is_template,
                         "template_params": template_params,
                     }
@@ -311,6 +312,7 @@ def _scan_headers(include: Path, allowlist: tuple[str, ...]) -> list[dict]:
                 "signatures": [item["display"] for item in found],
                 "signature_params": [item["params"] for item in found],
                 "header": header,
+                "line": first["line"],
                 "arch": _arch(name),
                 "family": _family(header, name),
                 "is_template": first["is_template"],
