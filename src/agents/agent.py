@@ -9,7 +9,7 @@ from pathlib import Path
 from ..config import config
 from . import artifacts, selection
 from .adapters import load_gpu_info
-from .errors import NetworkError, NcuError
+from .errors import NetworkError, NcuError, ServiceUnavailableAbort
 from .execution import (
     KernelEvaluator,
     classify_error,
@@ -114,6 +114,11 @@ class KernelAgent:
         # How many of those are deterministic (no kernels collected or an
         # unparseable CSV). Observability only: it never gates the run.
         self.ncu_deterministic_failures = 0
+        # Consecutive shared-service failures on one step. Unlike a code
+        # defect, a dead service means every operator would fail, so a
+        # sustained outage aborts the whole run.
+        self._outage_step: int | None = None
+        self._outage_count = 0
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
@@ -250,6 +255,23 @@ class KernelAgent:
             ncu_failures=self.ncu_failures,
             ncu_deterministic_failures=self.ncu_deterministic_failures,
         )
+
+    def _retry_current_step(self) -> None:
+        """Put the current step back so a service outage spends no budget."""
+        self.step_count = max(0, self.step_count - 1)
+
+    def _note_service_outage(self, step: int) -> None:
+        """Count consecutive service failures on one step; abort when dead."""
+        if self._outage_step == step:
+            self._outage_count += 1
+        else:
+            self._outage_step = step
+            self._outage_count = 1
+        if self._outage_count >= config.INFRA_MAX_CONSECUTIVE_FAILURES:
+            raise ServiceUnavailableAbort(
+                f"shared service unavailable for {self._outage_count} "
+                f"consecutive attempts at step {step}"
+            )
 
     def _save_state(self, next_step: int) -> None:
         """Write the checkpoint; a disk problem must not kill the run."""
@@ -514,8 +536,8 @@ class KernelAgent:
         # A measured profile is valid until the code (or the route) changes.
         measurement_cache: dict[str, selection.Measurement] = {}
 
-        for iteration in range(self.step_count, self.num_iterations):
-            self.step_count = iteration + 1
+        while self.step_count < self.num_iterations:
+            self.step_count += 1
             self._refresh_commit_gate()
             self._warn_if_harness_changed()
             self.agent_logger.info(
@@ -644,8 +666,8 @@ class KernelAgent:
                     self._save_state(self.step_count + 1)
                     continue
                 if isinstance(exc, NetworkError):
-                    # A service outage is not a direction failure: reset the
-                    # consecutive-failure counter and end just this step.
+                    # A service outage is not a direction failure: retry the
+                    # same step without spending its budget.
                     self.direction_failures = 0
                     error_type = classify_error(exc)
                     artifacts.log_error(
@@ -659,10 +681,11 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                         reason=getattr(exc, "reason", None),
+                        full_error=getattr(exc, "full_message", None),
                     )
                     self.agent_logger.warning(
-                        f"Step {self.step_count}: {error_type}; "
-                        "continuing without a direction fault."
+                        f"Step {self.step_count}: {error_type}; retrying the "
+                        "same step without consuming its budget."
                     )
                     artifacts.log_step(
                         self.folder,
@@ -674,6 +697,8 @@ class KernelAgent:
                         failure_kind="network",
                         message=f"step {self.step_count}: {error_type}",
                     )
+                    self._note_service_outage(self.step_count)
+                    self._retry_current_step()
                     self._save_state(self.step_count + 1)
                     continue
                 if isinstance(exc, NcuError):
@@ -846,6 +871,51 @@ class KernelAgent:
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
+                if isinstance(exc, NetworkError):
+                    # The candidate was generated but never judged; retry the
+                    # same step without spending its budget.
+                    self.tried_on_version.discard(choice.name)
+                    artifacts.log_error(
+                        self.folder,
+                        step=self.step_count,
+                        attempt=None,
+                        stage=f"{step_phase}_network",
+                        error_kind="network",
+                        error_type=classify_error(exc),
+                        raw_error=str(exc),
+                        report=report,
+                        code=current_code,
+                        reason=getattr(exc, "reason", None),
+                        full_error=getattr(exc, "full_message", None),
+                    )
+                    stop_text = selection.repair_stop_text(exc, step_phase)
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: {classify_error(exc)}; "
+                        "retrying the same step without consuming its budget."
+                    )
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=diagnosis.bottleneck,
+                        technique=choice.name,
+                        success=False,
+                        outcome="failed",
+                        failure_kind=classify_failure(exc).value,
+                        message=(
+                            f"step {self.step_count}: {stop_text}: {report}"
+                            f"{fallback_note}"
+                        ),
+                        retry=(
+                            max(0, exc.kb_attempts - 1)
+                            if getattr(exc, "kb_attempts", None)
+                            else None
+                        ),
+                        retry_max=selection.MAX_REPAIR_CALLS,
+                    )
+                    self._note_service_outage(self.step_count)
+                    self._retry_current_step()
+                    self._save_state(self.step_count + 1)
+                    continue
                 if step_phase == "generate":
                     artifacts.log_error(
                         self.folder,
@@ -862,10 +932,6 @@ class KernelAgent:
                         report=report,
                         code=current_code,
                     )
-                if isinstance(exc, NetworkError):
-                    # The candidate was generated but never judged; keep the
-                    # strategy available on this code version.
-                    self.tried_on_version.discard(choice.name)
                 if step_phase != "generate" and not selection.stopped_on_llm_fault(
                     exc
                 ):

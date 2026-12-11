@@ -74,6 +74,35 @@ def _error_message(text: str) -> str:
         return text
 
 
+def _error_full_message(text: str) -> str:
+    """Return the verbatim service error, preferring ``full_message``."""
+    try:
+        payload = json.loads(text)
+    except Exception:
+        return text
+    if not isinstance(payload, dict):
+        return text
+    for key in ("full_message", "message"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return text
+
+
+def _retry_wait(
+    delay: float,
+    max_delay: float,
+    budget: float,
+    planned_sleep: float,
+) -> float | None:
+    """The next backoff wait, or None when this request's budget is spent."""
+    wait = min(max(0.0, delay), max(0.0, max_delay))
+    remaining = budget - planned_sleep
+    if remaining <= 0:
+        return None
+    return min(wait, remaining)
+
+
 # A compiler/rule-check report names the offending source location:
 # ``cuda_model.cu(12): error:`` (nvcc) or ``main.cpp:12:5: error:`` (g++).
 # Link failures instead say ``undefined reference``.
@@ -101,9 +130,12 @@ def _looks_like_code_diagnostic(message: str) -> bool:
 class _ServiceHTTPError(Exception):
     """A non-200 response that reports infrastructure, not the candidate."""
 
-    def __init__(self, status: int, reason: str, message: str):
+    def __init__(
+        self, status: int, reason: str, message: str, full_message: str = ""
+    ):
         self.status = status
         self.reason = reason
+        self.full_message = full_message or message
         super().__init__(message)
 
 
@@ -175,12 +207,18 @@ async def _post_once(
     ) as response:
         body = await response.read()
         if response.status != 200:
-            message = _error_message(body.decode("utf-8", "replace"))
+            text = body.decode("utf-8", "replace")
+            message = _error_message(text)
+            full_message = _error_full_message(text)
             reason = _service_failure_reason(response.status, message)
             if reason is not None:
-                raise _ServiceHTTPError(response.status, reason, message)
+                raise _ServiceHTTPError(
+                    response.status, reason, message, full_message
+                )
             # A positive nvcc/rule-check diagnostic: a real code failure.
-            raise error_cls(message)
+            error = error_cls(message)
+            error.full_message = full_message
+            raise error
         return body
 
 
@@ -199,6 +237,7 @@ async def _post_sources(
 
     attempts = config.NETWORK_RETRY_ATTEMPTS
     delay = config.NETWORK_RETRY_BASE_DELAY_S
+    planned_sleep = 0.0
     for attempt in range(1, attempts + 1):
         # Rebuild the form each attempt: a failed connection must not leave a
         # half-consumed payload behind for the retry.
@@ -215,35 +254,73 @@ async def _post_sources(
             # HTTP 5xx/429/408/422 or a non-diagnostic 4xx: the service did
             # not judge the candidate, so this must never become a repair.
             if attempt >= attempts:
-                raise NetworkError(
+                error = NetworkError(
                     f"{endpoint} service failed after {attempts} attempts "
                     f"(reason={exc.reason}, HTTP {exc.status}: {exc}); "
                     "the candidate was not judged",
                     reason=exc.reason,
-                ) from exc
+                )
+                error.full_message = exc.full_message
+                raise error from exc
+            wait = _retry_wait(
+                delay,
+                config.NETWORK_RETRY_MAX_DELAY_S,
+                config.NETWORK_RETRY_BUDGET_S,
+                planned_sleep,
+            )
+            if wait is None:
+                error = NetworkError(
+                    f"{endpoint} service failed at attempt {attempt} "
+                    f"(reason={exc.reason}, HTTP {exc.status}: {exc}); "
+                    f"retry budget {config.NETWORK_RETRY_BUDGET_S:g}s "
+                    "exhausted; the candidate was not judged",
+                    reason=exc.reason,
+                )
+                error.full_message = exc.full_message
+                raise error from exc
             logger.warning(
                 f"{endpoint} service failure (reason={exc.reason}, "
                 f"HTTP {exc.status}, attempt {attempt}/{attempts}): {exc}; "
-                f"retrying in {delay:g}s"
+                f"retrying in {wait:g}s"
             )
-            await asyncio.sleep(delay)
+            await asyncio.sleep(wait)
+            planned_sleep += wait
             delay *= 2
         except aiohttp.ClientError as exc:
             # Connection failure / server disconnect: the candidate was never
             # judged, so this must not become a LintError or CompileError.
             if attempt >= attempts:
-                raise NetworkError(
+                error = NetworkError(
                     f"{endpoint} service unreachable after {attempts} attempts "
                     f"(reason=connection, {type(exc).__name__}: {exc}); "
                     "the candidate was not judged",
                     reason="connection",
-                ) from exc
+                )
+                error.full_message = str(exc)
+                raise error from exc
+            wait = _retry_wait(
+                delay,
+                config.NETWORK_RETRY_MAX_DELAY_S,
+                config.NETWORK_RETRY_BUDGET_S,
+                planned_sleep,
+            )
+            if wait is None:
+                error = NetworkError(
+                    f"{endpoint} connection failed at attempt {attempt} "
+                    f"(reason=connection, {type(exc).__name__}: {exc}); "
+                    f"retry budget {config.NETWORK_RETRY_BUDGET_S:g}s "
+                    "exhausted; the candidate was not judged",
+                    reason="connection",
+                )
+                error.full_message = str(exc)
+                raise error from exc
             logger.warning(
                 f"{endpoint} connection failed (reason=connection, "
                 f"attempt {attempt}/{attempts}): "
-                f"{type(exc).__name__}: {exc}; retrying in {delay:g}s"
+                f"{type(exc).__name__}: {exc}; retrying in {wait:g}s"
             )
-            await asyncio.sleep(delay)
+            await asyncio.sleep(wait)
+            planned_sleep += wait
             delay *= 2
         except asyncio.TimeoutError as exc:
             # Do not retry a timed-out request: the server may still be

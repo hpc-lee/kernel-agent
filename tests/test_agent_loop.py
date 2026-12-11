@@ -9,7 +9,11 @@ from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
-from src.agents.errors import FeedbackError, NetworkError
+from src.agents.errors import (
+    FeedbackError,
+    NetworkError,
+    ServiceUnavailableAbort,
+)
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
 from src.agents.selection import (
@@ -19,6 +23,7 @@ from src.agents.selection import (
     TechniqueChoice,
     Validation,
 )
+from src.config import config
 
 
 class DummyLogger:
@@ -516,10 +521,12 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.technique_attempts, {})
         self.assertEqual(self.agent.tried_on_version, set())
 
-    async def test_network_error_is_not_a_technique_failure(self):
+    async def test_network_error_retries_without_consuming_the_step(self):
         await self._initialize()
         self.agent.num_iterations = 1
-        network = NetworkError("lint service unreachable after 3 attempts")
+        network = NetworkError(
+            "lint service unreachable", reason="connection"
+        )
         network.kb_stop = "network-error"
         network.kb_attempts = 1
         choose = AsyncMock(
@@ -532,14 +539,19 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.selection.repair_until_valid",
             new=AsyncMock(side_effect=network),
         ):
-            await self.agent.run()
+            with self.assertRaises(ServiceUnavailableAbort):
+                await self.agent.run()
 
+        # Ten failures on the same step abort without advancing the step or
+        # billing the technique.
+        self.assertEqual(
+            self.agent._outage_count,
+            config.INFRA_MAX_CONSECUTIVE_FAILURES,
+        )
+        self.assertEqual(self.agent.step_count, 1)
         self.assertEqual(self.agent.technique_fails, {})
         self.assertEqual(self.agent.tried_on_version, set())
-        self.assertIn(
-            "lint/compile service failed before judging",
-            self.agent.lessons[-1],
-        )
+        self.assertEqual(self.agent.lessons, [])
         row = [
             json.loads(line)
             for line in (self.folder / "optimization_log.jsonl")

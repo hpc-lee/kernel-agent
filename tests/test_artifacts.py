@@ -161,6 +161,29 @@ class ArtifactTests(unittest.TestCase):
             "__global__ void k() {}\n",
         )
 
+    def test_log_error_persists_full_text(self):
+        full = "FULL ERROR TEXT\n" * 100
+        artifacts.log_error(
+            self.folder,
+            step=1,
+            attempt=2,
+            stage="repair_llm",
+            error_kind="network",
+            error_type="SERVICE UNAVAILABLE",
+            raw_error="short raw\n",
+            report="short report\n",
+            full_error=full,
+        )
+        entry = json.loads(
+            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
+        )
+        self.assertEqual(entry["full_chars"], len(full))
+        self.assertTrue(entry["full_path"].endswith("_full.txt"))
+        self.assertEqual(
+            (self.folder / entry["full_path"]).read_text(encoding="utf-8"),
+            full,
+        )
+
     def test_save_proposal(self):
         artifacts.save_proposal(
             self.folder, "strategies", {"name": "idea"}, "model-x"

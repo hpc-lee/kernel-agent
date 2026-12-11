@@ -122,6 +122,7 @@ def log_error(
     report: str,
     code: str | None = None,
     reason: str | None = None,
+    full_error: str | None = None,
 ) -> None:
     """Persist raw and cleaned failure text for extraction analysis.
 
@@ -147,6 +148,11 @@ def log_error(
             code_path = error_dir / f"{base}_code.cu"
             code_path.write_text(code, encoding="utf-8")
 
+        full_path = None
+        if full_error:
+            full_path = error_dir / f"{base}_full.txt"
+            full_path.write_text(full_error, encoding="utf-8")
+
         append_jsonl(
             folder / "error_events.jsonl",
             {
@@ -159,10 +165,14 @@ def log_error(
                 "reason": reason,
                 "raw_chars": len(raw_error or ""),
                 "report_chars": len(report or ""),
+                "full_chars": len(full_error or ""),
                 "raw_path": str(raw_path.relative_to(folder)),
                 "report_path": str(report_path.relative_to(folder)),
                 "code_path": (
                     str(code_path.relative_to(folder)) if code_path else None
+                ),
+                "full_path": (
+                    str(full_path.relative_to(folder)) if full_path else None
                 ),
             },
         )

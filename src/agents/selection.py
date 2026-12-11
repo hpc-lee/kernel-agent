@@ -1184,6 +1184,7 @@ async def repair_until_valid(
                 report=report,
                 code=code,
                 reason=getattr(exc, "reason", None),
+                full_error=getattr(exc, "full_message", None),
             )
             artifacts.log_step(
                 folder,
@@ -1267,6 +1268,7 @@ async def repair_until_valid(
                     raw_error=str(repair_exc),
                     report=extract_error_report(repair_exc),
                     code=code,
+                    full_error=getattr(repair_exc, "full_message", None),
                 )
                 tag_repair_stop(repair_exc, attempt, "llm-error")
                 raise

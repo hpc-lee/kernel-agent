@@ -46,6 +46,9 @@ def extract_arch_version(sm_version: str) -> str:
 
 
 _MAX_SERVICE_ERROR_CHARS = 64000
+# Only a pathological build log approaches this cap; real logs are far
+# smaller. It exists so one bad request cannot write gigabytes.
+_MAX_VERBATIM_ERROR_CHARS = 4_000_000
 
 
 def clip_error_output(
@@ -424,7 +427,13 @@ async def lint_request(
         header_text, cuda_text = split_files_for_lint(main_file_text, cuda_file_text)
         arch_version = extract_arch_version(sm_version)
     except Exception as e:
-        return JSONResponse(status_code=400, content={"message": str(e)})
+        return JSONResponse(
+            status_code=400,
+            content={
+                "message": str(e),
+                "full_message": str(e)[:_MAX_VERBATIM_ERROR_CHARS],
+            },
+        )
 
     work_dir = Path(tempfile.mkdtemp(dir=ENV_DIR))
     try:
@@ -444,13 +453,24 @@ async def lint_request(
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
         except asyncio.TimeoutError:
             await safe_kill_process(proc, logger)
-            return JSONResponse(status_code=400, content={"message": "lint timeout"})
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "message": "lint timeout",
+                    "full_message": "lint timeout",
+                },
+            )
 
         if proc.returncode != 0:
-            message = clip_error_output(
-                stderr.decode() or stdout.decode()
+            raw = stderr.decode() or stdout.decode()
+            message = clip_error_output(raw)
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "message": message,
+                    "full_message": raw[:_MAX_VERBATIM_ERROR_CHARS],
+                },
             )
-            return JSONResponse(status_code=400, content={"message": message})
         return {"ok": True}
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -475,9 +495,13 @@ async def process_compilation_request(
         main_file_text = (await main_file.read()).decode("utf-8")
         cuda_file_text = (await cuda_file.read()).decode("utf-8")
     except UnicodeDecodeError as e:
+        message = f"Source files must be UTF-8 text: {e}"
         return JSONResponse(
             status_code=400,
-            content={"message": f"Source files must be UTF-8 text: {e}"},
+            content={
+                "message": message,
+                "full_message": message[:_MAX_VERBATIM_ERROR_CHARS],
+            },
         )
 
     # The client decides whether this compile is the validation driver
@@ -503,7 +527,10 @@ async def process_compilation_request(
         logger.error(f"/compile CompilationError for {job_name}: {e.message}")
         return JSONResponse(
             status_code=400,
-            content={"message": clip_error_output(e.message)},
+            content={
+                "message": clip_error_output(e.message),
+                "full_message": e.message[:_MAX_VERBATIM_ERROR_CHARS],
+            },
         )
     except asyncio.CancelledError:
         logger.warning(f"Compilation {job_name} was cancelled")
@@ -511,7 +538,13 @@ async def process_compilation_request(
     except Exception as e:
         error_msg = f"Unexpected error during compilation: {e}"
         logger.error(f"/compile unexpected error for {job_name}: {error_msg}", exc_info=True)
-        return JSONResponse(status_code=500, content={"message": error_msg})
+        return JSONResponse(
+            status_code=500,
+            content={
+                "message": error_msg,
+                "full_message": error_msg[:_MAX_VERBATIM_ERROR_CHARS],
+            },
+        )
 
     logger.info(f"/compile success: {job_name} -> {len(binary)} bytes")
     return Response(

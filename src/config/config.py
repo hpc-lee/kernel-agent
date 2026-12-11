@@ -69,10 +69,24 @@ class SystemConfig:
     # place. These retries are not repairs: they do not consume the repair
     # budget, call the LLM, or count against the technique.
     NETWORK_RETRY_ATTEMPTS = max(
-        1, int(os.getenv("NETWORK_RETRY_ATTEMPTS", "3"))
+        1, int(os.getenv("NETWORK_RETRY_ATTEMPTS", "10"))
     )
     NETWORK_RETRY_BASE_DELAY_S = max(
         0.0, float(os.getenv("NETWORK_RETRY_BASE_DELAY_S", "1.0"))
+    )
+    # A service restart can take minutes: the exponential backoff is capped
+    # and each request gets a finite total sleep budget. This is the tradeoff
+    # between waiting for the service and never retrying forever.
+    NETWORK_RETRY_MAX_DELAY_S = max(
+        0.0, float(os.getenv("NETWORK_RETRY_MAX_DELAY_S", "60"))
+    )
+    NETWORK_RETRY_BUDGET_S = max(
+        0.0, float(os.getenv("NETWORK_RETRY_BUDGET_S", "1800"))
+    )
+    # Consecutive service failures on the same step before aborting the whole
+    # run. A dead shared service is not an operator failure.
+    INFRA_MAX_CONSECUTIVE_FAILURES = max(
+        1, int(os.getenv("INFRA_MAX_CONSECUTIVE_FAILURES", "10"))
     )
 
     @staticmethod

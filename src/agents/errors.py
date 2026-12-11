@@ -21,6 +21,7 @@ __all__ = [
     "ContractError",
     "NetworkError",
     "NcuError",
+    "ServiceUnavailableAbort",
     "classify_failure",
 ]
 
@@ -108,6 +109,18 @@ class NetworkError(RuntimeError):
 
 class NcuError(RuntimeError):
     """NCU collection failed; callers must not degrade to code-only diagnosis."""
+
+
+class ServiceUnavailableAbort(Exception):
+    """The shared service is unavailable; abort the entire training run.
+
+    Unlike an ordinary operator failure (which only returns False for that
+    operator), every operator uses the same compile/GPU service: once it is
+    down, continuing cannot succeed.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
 
 
 _HANG_MARKERS = ("timeout", "timed out", "time-out", "hang", "deadlock")

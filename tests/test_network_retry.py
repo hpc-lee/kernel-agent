@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 
 from src.agents import selection
-from src.agents.adapters import compile_cu, lint_cu
+from src.agents.adapters import (
+    _error_full_message,
+    _retry_wait,
+    compile_cu,
+    lint_cu,
+)
 from src.agents.errors import (
     CompileError,
     FailureKind,
@@ -18,6 +23,35 @@ from src.agents.errors import (
 from src.agents.execution import classify_error
 from src.config import config
 from src.resources.client import TCPClient, build_connector
+
+
+class RetryWaitTests(unittest.TestCase):
+    def test_caps_the_delay_at_the_configured_maximum(self):
+        self.assertEqual(_retry_wait(100.0, 60.0, 1800.0, 0.0), 60.0)
+
+    def test_stops_when_the_sleep_budget_is_spent(self):
+        self.assertIsNone(_retry_wait(10.0, 60.0, 100.0, 100.0))
+        self.assertIsNone(_retry_wait(10.0, 60.0, 100.0, 130.0))
+
+    def test_returns_the_normal_backoff_within_budget(self):
+        self.assertEqual(_retry_wait(10.0, 60.0, 100.0, 20.0), 10.0)
+
+    def test_trims_the_wait_to_the_remaining_budget(self):
+        self.assertEqual(_retry_wait(10.0, 60.0, 100.0, 95.0), 5.0)
+
+
+class FullErrorMessageTests(unittest.TestCase):
+    def test_prefers_full_message(self):
+        body = json.dumps(
+            {"message": "short", "full_message": "the whole log"}
+        )
+        self.assertEqual(_error_full_message(body), "the whole log")
+
+    def test_falls_back_to_message_then_raw_text(self):
+        self.assertEqual(
+            _error_full_message(json.dumps({"message": "only"})), "only"
+        )
+        self.assertEqual(_error_full_message("plain text"), "plain text")
 
 
 class _FakeResponse:

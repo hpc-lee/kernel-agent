@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from src.agents.agent import KernelAgent
 from src.agents.artifacts import now_str
+from src.agents.errors import ServiceUnavailableAbort
 from src.agents.knowledge import KnowledgeBase
 from src.config import config
 from src.resources import TCPClient
@@ -81,6 +82,46 @@ def build_entries_from_operator_paths(operator_paths):
     return entries
 
 
+async def _run_problem_tasks(tasks):
+    """Wait for operator tasks; a dead shared service cancels the rest.
+
+    The abort is re-raised after every pending task is cancelled: all
+    operators share the same compile/GPU service, so one dead service ends
+    the experiment rather than being counted as many operator failures.
+    """
+    if not tasks:
+        return []
+    done, pending = await asyncio.wait(
+        tasks, return_when=asyncio.FIRST_EXCEPTION
+    )
+    abort = None
+    for task in done:
+        if task.cancelled():
+            continue
+        exc = task.exception()
+        if isinstance(exc, ServiceUnavailableAbort):
+            abort = exc
+            break
+    if abort is not None:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        raise abort
+    if pending:
+        more_done, pending = await asyncio.wait(pending)
+        done |= more_done
+    results = []
+    for task in tasks:
+        if task.cancelled():
+            results.append(None)
+        else:
+            try:
+                results.append(task.result())
+            except BaseException as exc:
+                results.append(exc)
+    return results
+
+
 async def process_problem(
     entry, folder, semaphore, init_semaphore, knowledge, resume=False
 ):
@@ -144,6 +185,9 @@ async def process_problem(
                 f"Optimization completed; committed versions are under {folder}"
             )
             return True
+        except ServiceUnavailableAbort:
+            # Not an operator failure: the shared service itself is down.
+            raise
         except Exception as e:
             job_logger.error(f"❌ {phase} failed for {problem_id}: {e}")
             return False
@@ -258,10 +302,17 @@ async def async_main():
         tasks.append(task)
 
     logger.info(f"Waiting for {len(tasks)} tasks to complete")
-    # Wait for all tasks; a single task failure must not abort the others.
+    # Wait for all tasks; a single operator failure must not abort the others,
+    # but a dead shared service cancels the rest and ends the experiment.
     if tasks:
         try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results = await _run_problem_tasks(tasks)
+        except ServiceUnavailableAbort as exc:
+            logger.error(
+                "Shared service unavailable; aborting the whole experiment: "
+                f"{exc}"
+            )
+            return 3
         finally:
             await TCPClient.close_session()
     else:
