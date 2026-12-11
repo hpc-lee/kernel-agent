@@ -1121,11 +1121,13 @@ class KernelAgent:
             step_phase = "generate"
             identical_note = ""
             try:
-                cute_card = (
-                    self._cute_probe_message
-                    if self._cute_probe_message
-                    else cute_api.card_for(self.gpu_sm, [choice.name])
-                )
+                in_cute_scope = choice.name in cute_api.TECHNIQUE_FAMILIES
+                if in_cute_scope:
+                    cute_card = self._cute_probe_message or cute_api.card_for(
+                        self.gpu_sm, [choice.name]
+                    )
+                else:
+                    cute_card = ""
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
                     chat=self.chat,

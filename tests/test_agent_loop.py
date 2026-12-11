@@ -19,7 +19,7 @@ from src.agents.errors import (
 )
 from src.agents.knowledge import KnowledgeBase, Route
 from src.agents.llm import NoResponseError
-from src.agents.prompts import render_history_line
+from src.agents.prompts import build_generation_prompt, render_history_line
 from src.agents.selection import (
     Diagnosis,
     Measurement,
@@ -504,6 +504,71 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             card.startswith("CuTe mainloop probe failed on sm_86")
         )
         self.assertIn("CuTe cards are disabled for this run", card)
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence="- evidence",
+            technique_name="wgmma_async",
+            generation_excerpt="Use wgmma.",
+            code="__global__ void k(){}\n",
+            driver_code="void launch_gpu_implementation(float*, int);\n",
+            gpu_info="sm_86",
+            cute_card=card,
+        )
+        section = next(
+            section
+            for section in prompt.sections
+            if section.name == "CUTE API CARD"
+        )
+        self.assertIn("CuTe cards are disabled for this run", section.text)
+
+    async def test_failed_probe_note_stays_out_of_non_cute_prompts(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain()
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="- card")
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(cute_api, "card_for", card_for):
+            await self.agent.run()
+        card_for.assert_not_called()
+        card = generate.await_args.kwargs["cute_card"]
+        self.assertEqual(card, "")
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence="- evidence",
+            technique_name="algorithmic_changes",
+            generation_excerpt="Use the technique.",
+            code="__global__ void k(){}\n",
+            driver_code="void launch_gpu_implementation(float*, int);\n",
+            gpu_info="sm_86",
+            cute_card=card,
+        )
+        self.assertNotIn(
+            "CUTE API CARD",
+            [section.name for section in prompt.sections],
+        )
 
     async def test_successful_cute_probe_keeps_the_card(self):
         await self._initialize()
