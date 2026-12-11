@@ -35,7 +35,8 @@ class CuteProbeTests(unittest.TestCase):
         )
 
     def test_sm90_probe_uses_the_compilable_form(self):
-        source = cute_probe._probe_source("sm_90a")
+        with patch.object(cute_probe, "_family", return_value=90):
+            source = cute_probe._probe_source("sm_90a")
         self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN<>", source)
         self.assertIn("tfloat32_t* a", source)
         self.assertIn("Layout_K_SW128_Atom<tfloat32_t>", source)
@@ -44,7 +45,8 @@ class CuteProbeTests(unittest.TestCase):
         self.assertIn("gemm(tiled_mma, tCrA, tCrB, tCrC)", source)
 
     def test_sm80_probe_uses_a_non_template_atom(self):
-        source = cute_probe._probe_source("sm_86")
+        with patch.object(cute_probe, "_family", return_value=80):
+            source = cute_probe._probe_source("sm_86")
         self.assertIn(
             "using Atom = SM80_16x8x8_F32TF32TF32F32_TN;", source
         )
@@ -53,35 +55,67 @@ class CuteProbeTests(unittest.TestCase):
         self.assertIn("Layout_K_SW128_Atom<tfloat32_t>", source)
 
     def test_tcgen05_probe_is_a_header_availability_check(self):
-        source = cute_probe._probe_source("sm_100a")
+        with patch.object(cute_probe, "_family", return_value=100):
+            source = cute_probe._probe_source("sm_100a")
         self.assertIn("Header-availability probe", source)
         self.assertIn("make_tiled_mma", source)
         self.assertNotIn("gemm(", source)
 
+    def test_sm103a_uses_the_sm100_family_template(self):
+        with patch.object(cute_probe, "_family", return_value=100):
+            source = cute_probe._probe_source("sm_103a")
+        self.assertIn("SM100_MMA_TF32_SS", source)
+        self.assertIn("Header-availability probe", source)
+
+    def test_unknown_family_uses_the_minimal_probe(self):
+        with patch.object(cute_probe, "_family", return_value=130):
+            source = cute_probe._probe_source("sm_130a")
+        self.assertEqual(source, cute_probe._PROBE_MIN)
+        self.assertIn("<cute/tensor.hpp>", source)
+        self.assertNotIn("SM100_", source)
+
     def test_probe_failure_returns_the_first_error_line(self):
-        with self.fake_nvcc(
-            "echo '/abs/path/probe.cu(12): error: host/device mismatch' >&2\n"
-            "exit 1"
-        ):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc(
+                    "echo '/abs/path/probe.cu(12): error: "
+                    "host/device mismatch' >&2\n"
+                    "exit 1"
+                ):
             error = cute_probe.probe(str(self.include), "sm_90a")
         self.assertIsNotNone(error)
         self.assertIn("error: host/device mismatch", error)
         self.assertTrue(error.startswith("probe.cu(12): error:"))
 
     def test_probe_success_returns_none(self):
-        with self.fake_nvcc("exit 0"):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc("exit 0"):
             self.assertIsNone(
                 cute_probe.probe(str(self.include), "sm_90a")
             )
 
+    def test_unknown_family_returns_an_unverified_notice(self):
+        message = (
+            "no mainloop probe template for the sm130 family on this "
+            "machine; the card was not compile-checked"
+        )
+        with patch.object(cute_probe, "_family", return_value=130), \
+                patch.object(cute_probe, "logger") as logger, \
+                self.fake_nvcc("exit 0"):
+            result = cute_probe.probe(str(self.include), "sm_130a")
+        self.assertEqual(result, message)
+        self.assertTrue(cute_probe.is_unverified(result))
+        self.assertTrue(logger.warning.called)
+
     def test_probe_result_is_cached(self):
         counter = self.root / "count"
-        with self.fake_nvcc(
-            'if [ "$1" = "--version" ]; then echo "fake nvcc"; exit 0; fi\n'
-            f"echo x >> {counter}\n"
-            "echo 'probe.cu(1): error: cached' >&2\n"
-            "exit 1"
-        ):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc(
+                    'if [ "$1" = "--version" ]; then '
+                    'echo "fake nvcc"; exit 0; fi\n'
+                    f"echo x >> {counter}\n"
+                    "echo 'probe.cu(1): error: cached' >&2\n"
+                    "exit 1"
+                ):
             first = cute_probe.probe(str(self.include), "sm_90a")
             second = cute_probe.probe(str(self.include), "sm_90a")
         self.assertEqual(first, second)

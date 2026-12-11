@@ -499,8 +499,147 @@ class RuntimeCardTests(unittest.TestCase):
             card = cute_api.card_for("sm_100a", ["wgmma_async"])
         self.assertNotIn("SM100_", card)
         self.assertIn(
-            "No CuTe atom is available for sm_100a in the installed "
-            "CUTLASS; keep the PTX form for this target.",
+            "No CuTe atom family named exactly sm_100 was found; "
+            "the installed CUTLASS only declares the sm80 family.",
             card,
         )
         self.assertIn("make_tiled_mma", card)
+
+
+class RuntimeFamilyDerivationTests(unittest.TestCase):
+    """The family comes from the index, never from a checked-in SM table."""
+
+    ATOMS = {
+        "sm80": "SM80_TEST_ATOM",
+        "sm90": "SM90_TEST_ATOM",
+        "sm100": "SM100_TEST_ATOM",
+        "sm120": "SM120_TEST_ATOM",
+        "sm130": "SM130_TEST_ATOM",
+    }
+
+    def build(self, *archs):
+        return [
+            {
+                "name": self.ATOMS[arch],
+                "arch": arch,
+                "family": "mma_atom",
+                "signature": f"struct {self.ATOMS[arch]}",
+                "is_template": False,
+            }
+            for arch in archs
+        ]
+
+    def test_arch_number(self):
+        self.assertEqual(cute_api._arch_number("sm_86"), 86)
+        self.assertEqual(cute_api._arch_number("sm_90a"), 90)
+        self.assertEqual(cute_api._arch_number("sm_103a"), 103)
+        self.assertIsNone(cute_api._arch_number("ampere"))
+        self.assertIsNone(cute_api._arch_number(""))
+
+    def test_compatible_arches_follows_the_installed_families(self):
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build("sm80", "sm90"),
+        ):
+            self.assertEqual(
+                cute_api.compatible_arches("sm_86"),
+                frozenset({"generic", "sm80"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_90a"),
+                frozenset({"generic", "sm90"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_103a"),
+                frozenset({"generic", "sm90"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_77"),
+                frozenset({"generic"}),
+            )
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build("sm80", "sm90", "sm100", "sm120"),
+        ):
+            self.assertEqual(
+                cute_api.compatible_arches("sm_103a"),
+                frozenset({"generic", "sm100"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_110a"),
+                frozenset({"generic", "sm100"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_121a"),
+                frozenset({"generic", "sm120"}),
+            )
+            self.assertEqual(
+                cute_api.compatible_arches("sm_130a"),
+                frozenset({"generic", "sm120"}),
+            )
+
+    def test_old_host_falls_back_to_the_newest_installed_family(self):
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build("sm80", "sm90"),
+        ):
+            card90 = cute_api.card_for("sm_90a", ["wgmma_async"])
+            card103 = cute_api.card_for("sm_103a", ["wgmma_async"])
+        self.assertIn("SM90_TEST_ATOM", card90)
+        self.assertNotIn("No CuTe atom family named", card90)
+        self.assertIn("SM90_TEST_ATOM", card103)
+        self.assertNotIn("SM103_TEST_ATOM", card103)
+        self.assertIn(
+            "No CuTe atom family named exactly sm_103 was found; "
+            "the installed CUTLASS only declares the sm90 family.",
+            card103,
+        )
+
+    def test_new_host_uses_the_family_at_or_below_the_target(self):
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build(
+                "sm80", "sm90", "sm100", "sm120"
+            ),
+        ):
+            card103 = cute_api.card_for("sm_103a", ["wgmma_async"])
+            card121 = cute_api.card_for("sm_121a", ["wgmma_async"])
+            card130 = cute_api.card_for("sm_130a", ["wgmma_async"])
+        self.assertIn("SM100_TEST_ATOM", card103)
+        self.assertIn("only declares the sm100 family", card103)
+        self.assertIn("SM120_TEST_ATOM", card121)
+        self.assertIn("only declares the sm120 family", card121)
+        # P1 rule: 130 has no exact family, so the largest installed family
+        # (120) is the fallback; the hint states that it is a fallback.
+        self.assertIn("SM120_TEST_ATOM", card130)
+        self.assertIn("exactly sm_130", card130)
+        self.assertNotIn("SM130_TEST_ATOM", card130)
+
+    def test_a_future_installed_family_is_used_directly(self):
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build(
+                "sm80", "sm90", "sm100", "sm120", "sm130"
+            ),
+        ):
+            card = cute_api.card_for("sm_130a", ["wgmma_async"])
+        self.assertIn("SM130_TEST_ATOM", card)
+        self.assertNotIn("No CuTe atom family named", card)
+
+    def test_atom_entries_use_the_derived_family(self):
+        with patch.object(
+            cute_index,
+            "build_index",
+            return_value=self.build(
+                "sm80", "sm90", "sm100", "sm120"
+            ),
+        ):
+            names = {
+                entry["name"] for entry in cute_api.atom_entries("sm_110a")
+            }
+        self.assertEqual(names, {"SM100_TEST_ATOM"})

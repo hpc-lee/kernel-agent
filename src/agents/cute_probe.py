@@ -27,7 +27,7 @@ CACHE_DIR = cute_index.CACHE_DIR / "probe"
 _NVCC_FALLBACK = Path("/usr/local/cuda/bin/nvcc")
 _TIMEOUT_S = 180
 # Bump when the probe source changes so stale cached results are ignored.
-_PROBE_REVISION = "2"
+_PROBE_REVISION = "3"
 
 _PROBE_FULL = """\
 #include <cute/tensor.hpp>
@@ -65,6 +65,15 @@ __global__ void probe() {{
 }}
 """
 
+# Families without a mainloop template still need a header-availability
+# probe; the caller is told the card was not compile-checked.
+_PROBE_MIN = """\
+#include <cute/tensor.hpp>
+using namespace cute;
+
+__global__ void probe() {}
+"""
+
 _PROBE_CONFIG = {
     "sm80": {
         "atom": "SM80_16x8x8_F32TF32TF32F32_TN",
@@ -98,20 +107,27 @@ _PROBE_CONFIG = {
 }
 
 
-def _arch(sm: str) -> str:
-    if sm in ("sm_80", "sm_86", "sm_89"):
-        return "sm80"
-    if sm in ("sm_90", "sm_90a"):
-        return "sm90"
-    if sm == "sm_100a":
-        return "sm100"
-    if sm == "sm_120":
-        return "sm120"
-    return "sm80"
+def _family(sm: str) -> int | None:
+    """The installed CuTe family used for ``sm``, or None.
+
+    This calls the same derivation as the card; there is no separate SM
+    table here.
+    """
+    from .cute_api import compatible_arches
+
+    for tag in compatible_arches(sm):
+        if tag.startswith("sm") and tag[2:].isdigit():
+            return int(tag[2:])
+    return None
 
 
 def _probe_source(sm: str) -> str:
-    config = _PROBE_CONFIG[_arch(sm)]
+    family = _family(sm)
+    config = (
+        _PROBE_CONFIG.get(f"sm{family}") if family is not None else None
+    )
+    if config is None:
+        return _PROBE_MIN
     if not config["full"]:
         return _PROBE_TYPES.format(
             arch_include=config["include"],
@@ -125,6 +141,27 @@ def _probe_source(sm: str) -> str:
         atom=config["atom"],
         m=m,
         n=n,
+    )
+
+
+def _unverified_message(sm: str) -> str:
+    """The notice returned when no mainloop template covers the family."""
+    family = _family(sm)
+    if family is None:
+        return (
+            f"no mainloop probe template for {sm} on this machine; "
+            "the card was not compile-checked"
+        )
+    return (
+        f"no mainloop probe template for the sm{family} family on this "
+        "machine; the card was not compile-checked"
+    )
+
+
+def is_unverified(message: str | None) -> bool:
+    """Whether ``probe`` returned a notice instead of a compile error."""
+    return bool(message) and message.startswith(
+        "no mainloop probe template for"
     )
 
 
@@ -185,12 +222,28 @@ def _write_cache(path: Path, error: str | None) -> None:
 
 
 def probe(include_dir: str, sm: str) -> str | None:
-    """Compile the minimal CuTe mainloop; return the first error or None."""
+    """Compile the minimal CuTe mainloop; return an error/notice or None.
+
+    A known family is compile-checked.  A family without a mainloop
+    template gets a minimal ``tensor.hpp`` compile and a notice string
+    (never a silent None), so the card is still injected but the caller
+    knows it was not compile-checked.
+    """
+    family = _family(sm)
+    config = (
+        _PROBE_CONFIG.get(f"sm{family}") if family is not None else None
+    )
+    unverified = config is None
+
     nvcc = _nvcc_path()
     if nvcc is None:
         logger.warning(
             "nvcc not found; skipping the CuTe capability probe"
         )
+        if unverified:
+            message = _unverified_message(sm)
+            logger.warning(message)
+            return message
         return None
     version = _nvcc_version(nvcc)
     key = hashlib.sha256(
@@ -201,7 +254,10 @@ def probe(include_dir: str, sm: str) -> str | None:
     try:
         data = json.loads(cached.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return data.get("error")
+            error = data.get("error")
+            if is_unverified(error):
+                logger.warning(error)
+            return error
     except (OSError, ValueError):
         pass
     source = cache / f"probe_{key}.cu"
@@ -211,6 +267,10 @@ def probe(include_dir: str, sm: str) -> str | None:
         source.write_text(_probe_source(sm), encoding="utf-8")
     except OSError as exc:
         logger.warning(f"Could not write the CuTe probe source: {exc}")
+        if unverified:
+            message = _unverified_message(sm)
+            logger.warning(message)
+            return message
         return None
     try:
         result = subprocess.run(
@@ -234,6 +294,11 @@ def probe(include_dir: str, sm: str) -> str | None:
         _write_cache(cached, error)
         return error
     if result.returncode == 0:
+        if unverified:
+            message = _unverified_message(sm)
+            logger.warning(message)
+            _write_cache(cached, message)
+            return message
         _write_cache(cached, None)
         return None
     error = _first_error(result.stderr)

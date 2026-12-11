@@ -496,6 +496,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             },
         ), patch.object(
             cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
         ), patch.object(cute_api, "card_for", card_for):
             await self.agent.run()
         card_for.assert_not_called()
@@ -504,11 +506,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             card.startswith("CuTe mainloop probe failed on sm_86")
         )
         self.assertIn("CuTe cards are disabled for this run", card)
-        self.assertIn("cannot instantiate make_fragment_A/B", card)
         self.assertIn(
-            "Avoid the four make_fragment/partition_fragment_A/B forms", card
+            "the installed CUTLASS may not support sm_86", card
         )
-        self.assertIn("upgrade to CUTLASS 3.9+", card)
+        self.assertIn("see probe.cu:1", card)
+        self.assertNotIn("upgrade to CUTLASS", card)
+        self.assertNotIn("3.5.x", card)
+        self.assertNotIn("make_fragment_A/B", card)
         prompt = build_generation_prompt(
             self.kb,
             bottleneck="high_level_inefficiency",
@@ -598,6 +602,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             },
         ), patch.object(
             cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=80
         ), patch.object(cute_api, "card_for", card_for):
             await self.agent.run()
         card_for.assert_called_once()
@@ -605,6 +611,42 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             generate.await_args.kwargs["cute_card"],
             "Target SM: sm_86 card",
         )
+
+    async def test_unverified_probe_keeps_the_card_with_a_notice(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="Target SM: sm_86 card")
+        notice = (
+            "no mainloop probe template for the sm130 family on this "
+            "machine; the card was not compile-checked"
+        )
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(
+            cute_probe, "_family", return_value=130
+        ), patch.object(cute_api, "card_for", card_for):
+            await self.agent.run()
+        card_for.assert_called_once()
+        card = generate.await_args.kwargs["cute_card"]
+        self.assertTrue(card.startswith(notice))
+        self.assertTrue(card.endswith("Target SM: sm_86 card"))
 
     async def test_cute_guard_feeds_one_repair_with_the_reason(self):
         from tests.test_selection import FakeChat, FakeEvaluator

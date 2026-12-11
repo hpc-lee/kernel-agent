@@ -1,6 +1,7 @@
 """Per-architecture CuTe API cards rendered from the runtime host index."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from . import cute_index
@@ -66,18 +67,6 @@ ALLOWLIST = (
     "SM100_TMA_2SM_LOAD",
     "SM120_16x8x32_TN",
 )
-
-# Target SM -> the arch tags whose entries it may use.  An atom tagged for a
-# different arch is never rendered.
-_COMPATIBLE_ARCHES = {
-    "sm_80": frozenset({"generic", "sm80"}),
-    "sm_86": frozenset({"generic", "sm80"}),
-    "sm_89": frozenset({"generic", "sm80"}),
-    "sm_90": frozenset({"generic", "sm90"}),
-    "sm_90a": frozenset({"generic", "sm90"}),
-    "sm_100a": frozenset({"generic", "sm100"}),
-    "sm_120": frozenset({"generic", "sm120"}),
-}
 
 # Technique -> selected families.  "swizzle" selects the single core entry
 # named swizzle; all other tokens name a family.
@@ -173,6 +162,30 @@ _ATOM_NOTES = {
     "SM100_TMA_2SM_LOAD": "bulk tensor load for 2-SM pairs",
     "SM120_16x8x32_TN": "tf32, m16n8k32",
 }
+
+
+def _arch_number(sm: str) -> int | None:
+    """``sm_103a`` -> 103, ``sm_90`` -> 90, anything else -> None."""
+    match = re.fullmatch(r"sm_(\d+)[a-z]?", (sm or "").strip().lower())
+    return int(match.group(1)) if match else None
+
+
+def compatible_arches(sm: str) -> frozenset[str]:
+    """Arch tags the installed CUTLASS offers for ``sm``.
+
+    The family is runtime data, not a checked-in SM table: take the largest
+    installed family at or below the target number.  A 3.5.1 host exposes
+    80/90, so sm_103a falls back to sm90; a 4.9 host exposes 80/90/100/120,
+    so sm_103a uses sm100 and sm_121a uses sm120.  If a future CUTLASS adds
+    an SM130 family, sm_130a automatically uses sm130.
+    """
+    arch = _arch_number(sm)
+    if arch is None:
+        return frozenset({"generic"})
+    eligible = [f for f in cute_index.families() if f <= arch]
+    if not eligible:
+        return frozenset({"generic"})
+    return frozenset({"generic", f"sm{max(eligible)}"})
 
 
 def _clip_signature(signature: str) -> str:
@@ -331,7 +344,16 @@ def card_for(sm: str, techniques: list[str]) -> str:
     entries = cute_index.build_index(ALLOWLIST)
     if not entries:
         return ""
-    compatible = _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
+    compatible = compatible_arches(sm)
+    arch = _arch_number(sm)
+    family = next(
+        (
+            int(tag[2:])
+            for tag in compatible
+            if tag.startswith("sm") and tag[2:].isdigit()
+        ),
+        None,
+    )
     viable = [
         entry
         for entry in entries
@@ -365,11 +387,19 @@ def card_for(sm: str, techniques: list[str]) -> str:
         for entry in viable
     )
     hint_added = False
-    if atom_requested and not has_atom:
-        hint = (
-            f"No CuTe atom is available for {sm} in the installed CUTLASS; "
-            "keep the PTX form for this target."
-        )
+    hints = []
+    if atom_requested:
+        if family is not None and arch is not None and family != arch:
+            hints.append(
+                f"No CuTe atom family named exactly sm_{arch} was found; "
+                f"the installed CUTLASS only declares the sm{family} family."
+            )
+        elif not has_atom:
+            hints.append(
+                f"No CuTe atom is available for {sm} in the installed "
+                "CUTLASS; keep the PTX form for this target."
+            )
+    for hint in hints:
         while len(lines) > header_count and (
             len(lines) >= _MAX_LINES
             or used + len(hint) + 1 > _MAX_CHARS
@@ -377,6 +407,7 @@ def card_for(sm: str, techniques: list[str]) -> str:
             used -= len(lines.pop()) + 1
             entry_lines -= 1
         lines.append(hint)
+        used += len(hint) + 1
         hint_added = True
     if entry_lines == 0 and not hint_added:
         return ""
@@ -385,11 +416,7 @@ def card_for(sm: str, techniques: list[str]) -> str:
 
 def atom_entries(sm: str | None = None) -> list[dict]:
     """Atom entries from the runtime index, optionally for one target."""
-    compatible = (
-        _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
-        if sm is not None
-        else None
-    )
+    compatible = compatible_arches(sm) if sm is not None else None
     entries = []
     for entry in cute_index.build_index(ALLOWLIST):
         if entry.get("family") not in ("mma_atom", "copy_atom"):

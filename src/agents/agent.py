@@ -142,9 +142,12 @@ class KernelAgent:
         self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
         self._harness_changed_warned = False
         # One CuTe toolchain probe per run; a failure replaces the card with
-        # an explicit "cards are disabled" message in the prompt.
+        # an explicit "cards are disabled" message in the prompt.  A family
+        # without a mainloop template keeps the card and prepends a notice
+        # that it was not compile-checked.
         self._cute_probe_checked = False
         self._cute_probe_message: str | None = None
+        self._cute_probe_notice: str | None = None
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -791,18 +794,23 @@ class KernelAgent:
             # The index error is reported when a mapped technique asks for
             # a card; without headers there is nothing to probe.
             return
-        error = cute_probe.probe(str(include), self.gpu_sm)
-        if not error:
+        result = cute_probe.probe(str(include), self.gpu_sm)
+        if not result:
             return
+        if cute_probe.is_unverified(result):
+            self._cute_probe_notice = result
+            self.agent_logger.warning(result)
+            return
+        location = re.search(r"([^\s:()]+)\((\d+)\)", result)
+        where = (
+            f"see {location.group(1)}:{location.group(2)}"
+            if location
+            else "see the nvcc error above"
+        )
         self._cute_probe_message = (
             f"CuTe mainloop probe failed on {self.gpu_sm} with the installed "
-            f"CUTLASS: {error}. CuTe cards are disabled for this run. "
-            "CUTLASS 3.5.x cannot instantiate make_fragment_A/B and "
-            "partition_fragment_A/B in the host pass (cast_smem_ptr_to_uint "
-            "is device-only there). The partition_A -> partition_fragment_C "
-            "-> gemm skeleton works. Avoid the four "
-            "make_fragment/partition_fragment_A/B forms. Alternatively, "
-            "upgrade to CUTLASS 3.9+ (4.x is also fine)."
+            f"CUTLASS: {result}. CuTe cards are disabled for this run; "
+            f"the installed CUTLASS may not support {self.gpu_sm}; {where}."
         )
         self.agent_logger.error(self._cute_probe_message)
 
@@ -1130,6 +1138,10 @@ class KernelAgent:
                     cute_card = self._cute_probe_message or cute_api.card_for(
                         self.gpu_sm, [choice.name]
                     )
+                    if cute_card and self._cute_probe_notice:
+                        cute_card = (
+                            f"{self._cute_probe_notice}\n\n{cute_card}"
+                        )
                 else:
                     cute_card = ""
                 candidate_code = await selection.generate(

@@ -400,3 +400,23 @@ def build_index(allowlist) -> list[dict]:
     key = _cache_key(include, allowlist)
     cached = _index(str(include), key, str(CACHE_DIR), allowlist)
     return [dict(entry) for entry in cached]
+
+
+def families() -> list[int]:
+    """Architecture families present in the runtime index, e.g. ``[80, 90]``.
+
+    The family comes from the ``arch`` tag assigned while scanning the
+    installed headers (``SM100_...`` becomes ``sm100``).  Building the index
+    again is an in-process cache hit, so no header is rescanned.  A host
+    with CUTLASS 3.5.1 exposes only 80/90; a 4.9 host exposes 80/90/100/120.
+    """
+    # Imported lazily: cute_api imports this module, so a module-level import
+    # would be circular.
+    from .cute_api import ALLOWLIST
+
+    found = set()
+    for entry in build_index(ALLOWLIST):
+        match = re.fullmatch(r"sm(\d+)", str(entry.get("arch", "")))
+        if match:
+            found.add(int(match.group(1)))
+    return sorted(found)
