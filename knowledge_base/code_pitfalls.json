@@ -350,7 +350,7 @@
       ],
       "error_text": "error: identifier \"SM90_64x128x8_F32TF32TF32_SS\" is undefined",
       "wrong": "Using SM90_64x128x8_F32TF32TF32_SS, which does not exist.",
-      "correct": "Use SM90_64x128x8_F32TF32TF32_SS_TN (TN = A row-major, B column-major). All SM90 GMMA atoms end in _TN or _NT; copy the exact name from cute/arch/mma_sm90_gmma.hpp."
+      "correct": "TF32 atoms carry the _TN suffix (SM90_64x128x8_F32TF32TF32_SS_TN). F16/BF16/F8 atoms have no suffix but their GMMA::Major template arguments have no default, so they must be written SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{}. Copy the exact spelling from cute/arch/mma_sm90_gmma.hpp instead of recalling it."
     },
     {
       "id": "18",

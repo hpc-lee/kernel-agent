@@ -76,7 +76,15 @@ class RuntimeCardTests(unittest.TestCase):
             "               MMAThrLayout const& thr_layout)\n"
             "{\n}\n"
             "\n"
-            "  partition_A(ATensor&& atensor) const;\n",
+            "  partition_A(ATensor&& atensor) const;\n"
+            "  get_slice(ThrIdx const& tid) const;\n",
+            encoding="utf-8",
+        )
+        (self.include / "cute/swizzle_layout.hpp").write_text(
+            "auto foo() {\n"
+            "  return cute::make_tuple(swizzle_layout,\n"
+            "                          swizzle(offset));\n"
+            "}\n",
             encoding="utf-8",
         )
         (self.include / "cute/algorithm/gemm.hpp").write_text(
@@ -113,6 +121,76 @@ class RuntimeCardTests(unittest.TestCase):
         )
         self.assertEqual(entries["gemm"]["family"], "algorithm")
         self.assertEqual(entries["partition_A"]["family"], "core")
+
+    def test_a_local_variable_call_is_not_a_declaration(self):
+        self.assertEqual(cute_index.build_index(("swizzle",)), [])
+
+    def test_member_helpers_render_as_member_calls(self):
+        card = cute_api.card_for("sm_86", ["wgmma_async"])
+        self.assertNotIn("- partition_A:", card)
+        self.assertIn("thr_mma.partition_A(tensorA)", card)
+        self.assertIn("[member of ThrMMA]", card)
+        self.assertIn("thr_copy.get_slice(tid)", card)
+        self.assertIn("[member of TiledCopy]", card)
+
+    def test_every_mapping_document_technique_renders_a_card(self):
+        names = (
+            "cp_async_pipelining",
+            "tma_swizzle_bank_conflicts",
+            "wgmma_async",
+            "warp_specialization",
+            "tma_async_copy",
+            "thread_block_cluster",
+            "mma_sync_instructions",
+            "cluster_geometry_tuning",
+            "async_pipeline_sync_reduction",
+            "tcgen05_blackwell",
+            "sm90_gemm_tma_warpspecialized",
+            "sm90_gemm_cpasync_warpspecialized",
+            "sm100_gemm_tcgen05_mainline",
+            "tma_multicast_swizzle",
+            "cluster_coordination",
+        )
+        for name in names:
+            self.assertIn(name, cute_api.TECHNIQUE_FAMILIES)
+            self.assertTrue(cute_api.card_for("sm_86", [name]), name)
+
+    def test_knowledge_base_mapping_documents_are_covered(self):
+        root = Path(__file__).resolve().parents[1] / "knowledge_base"
+        cute_api.validate_doc_coverage(root)
+
+    def test_doc_coverage_validation_names_a_missing_technique(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "strategies").mkdir()
+            (root / "strategies" / "mystery_technique.md").write_text(
+                "# mystery\n\n## Implementation Notes\n\n"
+                "### CuTe mapping\n- Atom: ...\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError) as caught:
+                cute_api.validate_doc_coverage(root)
+            self.assertIn("mystery_technique", str(caught.exception))
+
+    def test_cutoff_drops_layout_algebra_before_skeletons(self):
+        (self.include / "cute/layout.hpp").write_text(
+            "\n".join(
+                f"layout_algebra{i}(int value);" for i in range(60)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        names = cute_api.ALLOWLIST + tuple(
+            f"layout_algebra{i}" for i in range(60)
+        )
+        with patch.object(cute_api, "ALLOWLIST", names):
+            card = cute_api.card_for(
+                "sm_86", ["shared_memory_tiled_swizzle"]
+            )
+        self.assertLessEqual(len(card.splitlines()), 45)
+        self.assertIn("make_tiled_mma", card)
+        self.assertIn("thr_mma.partition_A", card)
+        self.assertIn("gemm", card)
+        self.assertNotIn("layout_algebra59", card)
 
     def test_arch_filter_hides_incompatible_atoms(self):
         card86 = cute_api.card_for("sm_86", ["wgmma_async"])
@@ -202,7 +280,7 @@ class RuntimeCardTests(unittest.TestCase):
     def test_card_is_capped_at_45_lines(self):
         names = tuple(f"clear{i}" for i in range(60))
         (self.include / "cute/algorithm/many.hpp").write_text(
-            "\n".join(f"clear{i}(int value)" for i in range(60)) + "\n",
+            "\n".join(f"clear{i}(int value);" for i in range(60)) + "\n",
             encoding="utf-8",
         )
         with patch.object(cute_api, "ALLOWLIST", names):

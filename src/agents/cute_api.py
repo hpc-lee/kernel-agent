@@ -1,6 +1,8 @@
 """Per-architecture CuTe API cards rendered from the runtime host index."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import cute_index
 from .cute_index import CuteIndexError
 
@@ -28,14 +30,12 @@ ALLOWLIST = (
     "composition",
     "complement",
     "logical_divide",
-    "swizzle",
     "size",
     "shape",
     "stride",
     "layout",
     "get_slice",
     "get_thread_slice",
-    "set_smem_size",
     # Tensor algorithms.
     "gemm",
     "copy",
@@ -90,16 +90,89 @@ TECHNIQUE_FAMILIES = {
     "ampere_3xtf32_gemm": ("mma_atom", "algorithm"),
     "cp_async_pipelining": ("copy_atom", "algorithm"),
     "double_buffering": ("copy_atom", "algorithm"),
-    "tma_swizzle_bank_conflicts": ("copy_atom", "swizzle"),
+    "tma_swizzle_bank_conflicts": ("copy_atom",),
     "shared_memory_tiled_swizzle": ("core", "algorithm"),
     "memory_coalescing_optimization": ("core", "algorithm"),
     "register_blocking": ("core", "algorithm"),
+    # Names that carry a ### CuTe mapping section in the knowledge base.
+    "warp_specialization": ("mma_atom", "copy_atom"),
+    "tma_async_copy": ("copy_atom",),
+    "thread_block_cluster": ("copy_atom",),
+    "mma_sync_instructions": ("mma_atom", "algorithm"),
+    "cluster_geometry_tuning": ("copy_atom",),
+    "async_pipeline_sync_reduction": ("copy_atom", "algorithm"),
+    "tcgen05_blackwell": ("mma_atom", "copy_atom"),
+    "sm90_gemm_tma_warpspecialized": (
+        "mma_atom", "copy_atom", "algorithm"
+    ),
+    "sm90_gemm_cpasync_warpspecialized": (
+        "mma_atom", "copy_atom", "algorithm"
+    ),
+    "sm100_gemm_tcgen05_mainline": (
+        "mma_atom", "copy_atom", "algorithm"
+    ),
+    "tma_multicast_swizzle": ("copy_atom",),
+    "cluster_coordination": ("copy_atom",),
 }
 
-_FAMILY_ORDER = ("mma_atom", "copy_atom", "algorithm", "core")
 _MAX_LINES = 45
 _MAX_CHARS = 6000
 _SIGNATURE_LIMIT = 150
+
+# Members of ThrMMA / TiledCopy: they are called on the object, never as a
+# free function, so a bare declaration would mislead the model.
+_MEMBER_METHODS = {
+    "partition_A": (
+        "- thr_mma.partition_A(tensorA) -> partitioned smem tensor  "
+        "[member of ThrMMA]"
+    ),
+    "partition_B": (
+        "- thr_mma.partition_B(tensorB) -> partitioned smem tensor  "
+        "[member of ThrMMA]"
+    ),
+    "partition_C": (
+        "- thr_mma.partition_C(tensorC) -> partitioned smem tensor  "
+        "[member of ThrMMA]"
+    ),
+    "partition_fragment_A": (
+        "- thr_mma.partition_fragment_A(tensorA) -> accumulator-fragment "
+        "layout  [member of ThrMMA]"
+    ),
+    "partition_fragment_B": (
+        "- thr_mma.partition_fragment_B(tensorB) -> accumulator-fragment "
+        "layout  [member of ThrMMA]"
+    ),
+    "make_fragment_A": (
+        "- thr_mma.make_fragment_A(tensorA) -> register fragment  "
+        "[member of ThrMMA]"
+    ),
+    "make_fragment_B": (
+        "- thr_mma.make_fragment_B(tensorB) -> register fragment  "
+        "[member of ThrMMA]"
+    ),
+    "make_fragment_C": (
+        "- thr_mma.make_fragment_C(tensorC) -> accumulator fragment  "
+        "[member of ThrMMA]"
+    ),
+    "get_slice": (
+        "- thr_copy.get_slice(tid) -> per-thread view  [member of TiledCopy]"
+    ),
+    "get_thread_slice": (
+        "- thr_copy.get_thread_slice(tid) -> per-thread view  "
+        "[member of TiledCopy]"
+    ),
+}
+
+# Cut-off priority: the renderer discards from the end, so layout algebra
+# (last) goes before atoms, algorithms, partition helpers, and skeletons.
+_SKELETON_NAMES = {
+    "make_tiled_mma",
+    "make_tensor",
+    "make_layout",
+    "make_smem_ptr",
+    "make_gmem_ptr",
+    "get_slice",
+}
 
 # Short semantics for the atoms that appear most often in a card.  Atoms
 # without a note fall back to their declaration line.
@@ -142,11 +215,27 @@ def _clip_signature(signature: str) -> str:
 
 def _render_line(entry: dict) -> str:
     name = entry["name"]
+    if name in _MEMBER_METHODS:
+        return _MEMBER_METHODS[name]
     if entry.get("family") in ("mma_atom", "copy_atom"):
         note = _ATOM_NOTES.get(name) or f"struct {name}"
         header = entry.get("header")
         return f"- {name}: {note}  [{header}]" if header else f"- {name}: {note}"
     return f"- {name}: {_clip_signature(entry['signature'])}"
+
+
+def _cutoff_priority(entry: dict) -> int:
+    name = entry.get("name", "")
+    family = entry.get("family")
+    if name in _SKELETON_NAMES:
+        return 0
+    if name.startswith(("partition_", "make_fragment_")):
+        return 1
+    if family == "algorithm":
+        return 2
+    if family in ("mma_atom", "copy_atom"):
+        return 3
+    return 4
 
 
 def _card_header(sm: str) -> str:
@@ -161,12 +250,7 @@ def _card_header(sm: str) -> str:
 
 
 def _selected(entry: dict, families: set[str]) -> bool:
-    family = entry.get("family")
-    if family == "core":
-        return "core" in families or (
-            "swizzle" in families and entry.get("name") == "swizzle"
-        )
-    return family in families
+    return entry.get("family") in families
 
 
 def card_for(sm: str, techniques: list[str]) -> str:
@@ -196,12 +280,7 @@ def card_for(sm: str, techniques: list[str]) -> str:
         and entry.get("signature")
     ]
     chosen = [entry for entry in viable if _selected(entry, families)]
-    priority = {
-        family: index for index, family in enumerate(_FAMILY_ORDER)
-    }
-    chosen.sort(
-        key=lambda entry: priority.get(entry.get("family"), len(_FAMILY_ORDER))
-    )
+    chosen.sort(key=_cutoff_priority)
     lines = _card_header(sm).rstrip("\n").splitlines() + [""]
     header_count = len(lines)
     used = sum(len(line) + 1 for line in lines)
@@ -250,3 +329,34 @@ def first_atom(sm: str) -> str:
         ):
             return str(entry["name"])
     return ""
+
+
+_KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"
+
+
+def _mapped_document_names(root: Path) -> set[str]:
+    names: set[str] = set()
+    for directory in ("strategies", "combinations"):
+        base = root / directory
+        if not base.is_dir():
+            continue
+        for path in sorted(base.glob("*.md")):
+            if "### CuTe mapping" in path.read_text(encoding="utf-8"):
+                names.add(path.stem)
+    return names
+
+
+def validate_doc_coverage(root) -> None:
+    """Every document with a CuTe mapping must have a technique mapping."""
+    missing = sorted(
+        _mapped_document_names(Path(root)) - set(TECHNIQUE_FAMILIES)
+    )
+    if missing:
+        raise RuntimeError(
+            "CuTe mapping documents without a technique mapping: "
+            + ", ".join(missing)
+        )
+
+
+if _KB_ROOT.is_dir():
+    validate_doc_coverage(_KB_ROOT)

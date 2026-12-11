@@ -801,6 +801,14 @@ class MatcherTests(unittest.TestCase):
         )
         self.assertIn("Pitfall 15", text)
 
+    def test_pitfall_17_does_not_claim_every_gmma_atom_has_a_suffix(self):
+        text = self.kb.match_pitfall(
+            'identifier "SM90_64x128x8_F32TF32TF32_SS" is undefined'
+        )
+        self.assertIn("Pitfall 17", text)
+        self.assertNotIn("All SM90 GMMA atoms end", text)
+        self.assertIn("GMMA::Major::K", text)
+
     def test_cute_pitfalls_16_to_18_are_registered(self):
         self.assertIn(
             "Pitfall 16",

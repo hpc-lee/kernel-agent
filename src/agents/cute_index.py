@@ -78,6 +78,56 @@ def _function_patterns(name: str) -> list[re.Pattern]:
     ]
 
 
+_TERMINATORS = (";", "{", "}", ":", "*/")
+_SIGNATURE_PREFIX = re.compile(r"^[\w\s<>,:*&=\.]+$")
+
+
+def _in_template_block(lines: list[str], index: int) -> bool:
+    """Walk back over a template header/constraint to its ``template <``."""
+    probe = index
+    while probe >= 0 and index - probe <= 12:
+        stripped = lines[probe].strip()
+        if stripped.startswith("template <"):
+            return True
+        if not stripped or stripped.startswith("//"):
+            probe -= 1
+            continue
+        if stripped.endswith((";", "{", "}")):
+            return False
+        probe -= 1
+    return False
+
+
+def _declaration_context(lines: list[str], index: int) -> bool:
+    """Whether the line at ``index`` starts a declaration, not a call.
+
+    A call site usually has an expression on the previous line (``return
+    cute::make_tuple(``, ``auto x =``), while a declaration follows a
+    completed construct (``;``/``{``/``}``/``:``/``*/``) or a signature
+    prefix such as a return type and the ``template <...>`` line above it.
+    """
+    probe = index - 1
+    while probe >= 0:
+        stripped = lines[probe].strip()
+        if not stripped:
+            probe -= 1
+            continue
+        if stripped.startswith(("template <", "#")):
+            return True
+        if stripped.endswith(_TERMINATORS):
+            return True
+        if stripped.endswith(">") and _in_template_block(lines, probe):
+            return True
+        if stripped.startswith(("//", "/*", "*")):
+            probe -= 1
+            continue
+        if _SIGNATURE_PREFIX.fullmatch(stripped):
+            probe -= 1
+            continue
+        return False
+    return True
+
+
 def _signature(code: str, atom: bool) -> str:
     line = code.split("//", 1)[0].strip()
     if atom:
@@ -105,6 +155,8 @@ def _find(name: str, loaded: list[tuple[Path, list[str]]]):
                     continue
                 match = pattern.search(code)
                 if not match:
+                    continue
+                if not atom and not _declaration_context(lines, index):
                     continue
                 # The signature first line: type declarations are
                 # single-line in both trees; a continued struct/using is

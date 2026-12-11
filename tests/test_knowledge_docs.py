@@ -36,6 +36,12 @@ GPU_MODELS = re.compile(
     r"\b(?:A40|A100|H100|H200|H800|B100|B200|B300|L40S?|RTX)\b",
     re.I,
 )
+# SM90 atoms without a _TN/_NT suffix (F16/BF16/F8) have no default
+# GMMA::Major template arguments.  SM100/SM120 use other template families
+# and are deliberately outside this rule.
+NO_DEFAULT_MAJOR = re.compile(
+    r"^SM90_\d+x\d+x\d+_F\w+_(?:SS|RS)$"
+)
 
 
 class KnowledgeDocCuTeMappingTests(unittest.TestCase):
@@ -107,6 +113,21 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
             mapping = text[bounds[0] : bounds[1]]
             for atom in ATOM.findall(mapping):
                 self.assertIn(atom, self.verified, f"{name}: {atom}")
+
+    def test_non_suffix_sm90_atoms_carry_explicit_major_axes(self):
+        for name, text in self.docs.items():
+            bounds = self.mapping_bounds(text)
+            if bounds is None:
+                continue
+            mapping = text[bounds[0] : bounds[1]]
+            for match in ATOM.finditer(mapping):
+                atom = match.group(0)
+                if not NO_DEFAULT_MAJOR.match(atom):
+                    continue
+                self.assertTrue(
+                    mapping[match.end() :].startswith("<GMMA::Major::"),
+                    f"{name}: {atom} needs explicit GMMA::Major arguments",
+                )
 
     def test_mapping_spans_multiple_architectures(self):
         for name, text in self.docs.items():
