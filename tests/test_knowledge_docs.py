@@ -5,6 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 KB_ROOT = REPO_ROOT / "knowledge_base"
 VERIFIED_ATOMS_PATH = Path(__file__).with_name("verified_cute_atoms.txt")
+TEMPLATED_ATOMS_PATH = Path(__file__).with_name("templated_cute_atoms.txt")
 
 SCOPED_DOCS = {
     "strategies/tma_async_copy.md",
@@ -54,6 +55,15 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
             ).splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         }
+        cls.templated = []
+        for line in TEMPLATED_ATOMS_PATH.read_text(
+            encoding="utf-8"
+        ).splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            atom, form = line.split("|", 1)
+            cls.templated.append((atom.strip(), form.strip()))
         cls.docs = {
             path.relative_to(KB_ROOT).as_posix(): path.read_text(
                 encoding="utf-8"
@@ -124,6 +134,26 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
                     mapping[match.end() :].startswith("<GMMA::Major::"),
                     f"{name}: {atom} needs explicit GMMA::Major arguments",
                 )
+
+    def test_templated_atoms_are_instantiated(self):
+        patterns = {}
+        for name, text in self.docs.items():
+            for line_number, line in enumerate(text.splitlines(), 1):
+                for atom, form in self.templated:
+                    pattern = patterns.get(atom)
+                    if pattern is None:
+                        pattern = re.compile(
+                            rf"\b{re.escape(atom)}\b"
+                        )
+                        patterns[atom] = pattern
+                    for match in pattern.finditer(line):
+                        window = line[match.end() : match.end() + 40]
+                        self.assertIn(
+                            form,
+                            window,
+                            f"{name}:{line_number}: {atom} must be "
+                            f"followed by {form!r}",
+                        )
 
     def test_version_floor_labels_match_the_facts(self):
         for name, text in self.docs.items():
