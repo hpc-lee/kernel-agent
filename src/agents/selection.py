@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import artifacts, cute_api, cute_symbols
+from . import (
+    artifacts,
+    cute_api,
+    cute_failure_patterns,
+    cute_symbols,
+)
 from .adapters import compile_cu, lint_cu
 from .errors import (
     CompileError,
@@ -1258,7 +1263,12 @@ async def repair_until_valid(
                 error_type, attempt, code, report
             )
             api_declarations = ""
-            failure_patterns = ""
+            failure_patterns = cute_failure_patterns.render(
+                cute_failure_patterns.load(
+                    report, kind=failure_kind.value
+                ),
+                limit=2,
+            )
             if failure_kind == FailureKind.COMPILE:
                 extracted = cute_symbols.extract(report)
                 try:
