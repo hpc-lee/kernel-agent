@@ -85,5 +85,13 @@ The implementation must be valid for the operator's full input-value range: no s
 C12. No sampled self-validation
 A kernel must not decide whether its inputs changed, or whether its output is correct, by inspecting a subset of elements. Any change-detection or validity check must cover every element it purports to guard. A check that can miss 99.999% of differences converts a detectable failure into a silent wrong answer. (Distinct from C2: C2 forbids sampling the computation; C12 forbids sampling the verification of it.)
 
+COMMENT QUALITY:
+- Explain why, not what: a comment that restates the next line ("// increment i") is noise; delete it.
+- Every non-obvious decision needs one line: memory layout and stride assumptions, the index math that maps threads to tiles/elements, why a barrier or fence sits exactly there, why these tile/stage/vector sizes were chosen, and how boundaries are handled.
+- No history, no dates, no author tags, no commented-out code, no banner art.
+- Match the existing file's comment style and language; do not re-comment lines you did not change.
+- Aim for a few comments per meaningful block: enough that a CUDA engineer can follow the design without reading every line, and no more.
+- If a line is obvious to a CUDA reader (plain loop bounds, a memset, a launch), leave it uncommented.
+
 RESPONSE FORMAT:
 Respond with exactly one closed ```cuda (or ```cu) code block: the complete code inside, nothing outside it, no other fence markers, no second block. No explanations. Budget your analysis: settle on one implementation, write it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate alternative designs; keep the thinking short so the complete kernel fits the output limit.

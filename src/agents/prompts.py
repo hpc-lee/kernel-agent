@@ -1285,6 +1285,25 @@ def build_generation_prompt(
         ),
         _section("ANTI-CHEAT", cheating),
         _section(
+            "COMMENT QUALITY",
+            "- Explain why, not what: a comment that restates the next line "
+            '("// increment i") is noise; delete it.\n'
+            "- Every non-obvious decision needs one line: memory layout and "
+            "stride assumptions, the index math that maps threads to "
+            "tiles/elements, why a barrier or fence sits exactly there, why "
+            "these tile/stage/vector sizes were chosen, and how boundaries "
+            "are handled.\n"
+            "- No history, no dates, no author tags, no commented-out code, "
+            "no banner art.\n"
+            "- Match the existing file's comment style and language; do not "
+            "re-comment lines you did not change.\n"
+            "- Aim for a few comments per meaningful block: enough that a "
+            "CUDA engineer can follow the design without reading every line, "
+            "and no more.\n"
+            "- If a line is obvious to a CUDA reader (plain loop bounds, a "
+            "memset, a launch), leave it uncommented.",
+        ),
+        _section(
             "RESPONSE FORMAT",
             code_block_rule()
             + " No explanations. Budget your analysis: settle on one "
@@ -1449,7 +1468,9 @@ def build_repair_prompt(
                 code_block_rule()
                 + " Return the corrected init.cu code and keep comments "
                 "minimal: at most one short line per non-obvious algorithm "
-                "point; no file headers, no banner lines.",
+                "point; no file headers, no banner lines. If your fix makes "
+                "an existing comment wrong or stale, update or delete that "
+                "comment - a stale comment is a defect.",
             ),
         ]
     )
