@@ -33,3 +33,7 @@ output/
 
 # Local working notes; never committed
 deepseek-do.md
+
+# Local reference material; never committed
+*.pdf
+*.docx
