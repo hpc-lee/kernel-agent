@@ -224,7 +224,11 @@
     {
       "id": "11",
       "title": "Hand-rolled inter-block barriers deadlock under repetition",
-      "exact": [],
+      "exact": [
+        "stability failure under repeated invocation",
+        "repeated launches",
+        "process exited without"
+      ],
       "regex": [
         "timed out",
         "timeout",
@@ -248,8 +252,9 @@
         "shape '.m64n8k16'"
       ],
       "regex": [
-        "wgmma",
-        "arguments mismatch for instruction 'wgmma"
+        "arguments mismatch for instruction .wgmma",
+        "unexpected instruction types specified for .wgmma",
+        "shape .*\\.m\\d+n\\d+k\\d+"
       ],
       "priority": 8,
       "kinds": [
@@ -258,7 +263,58 @@
       ],
       "error_text": "error: Arguments mismatch for instruction 'wgmma.mma_async' / Illegal instruction types specified ... shape '.m64n8k16'",
       "wrong": "f16 form missing the final two transpose immediates; copying the f16 tail onto tf32; tf32 written at k16; d-list length not N/2; descriptors passed as 32-bit 'r'.",
-      "correct": "f16/bf16: m64nNk16, d-list N/2, tail = p + scale-d/a/b + two trans immediates (7 groups). tf32: m64nNk8, tail = p + scale-d/a/b (5 groups). Descriptors are 64-bit 'l'; scale immediates are 1 or -1."
+      "correct": "tf32 is m64nNk8.f32.tf32.tf32 with exactly 3 trailing scalars (scale-d/scale-a/scale-b) and no transpose immediates; f16/bf16 is m64nNk16.f32.f16.f16 with exactly 5 trailing scalars. ptxas rejects: tf32 with 5 trailing scalars, f16 with 3 trailing scalars, and a d-list whose length is not N/2. Descriptors are 64-bit 'l'."
+    },
+    {
+      "id": "13",
+      "title": "Incomplete or structurally broken source",
+      "exact": [
+        "At end of source: error",
+        "tomatchthis{"
+      ],
+      "regex": [],
+      "priority": 10,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
+      "error_text": "error: At end of source: expected '}' (or another end-of-file diagnostic)",
+      "wrong": "Treating the reported end-of-file line as the defect location and patching only that line.",
+      "correct": "The reported location is the end of the file, not the defect. Treat the whole file as suspect: re-emit the complete file and check bracket/quote balance."
+    },
+    {
+      "id": "14",
+      "title": "Architecture-specific instruction rejected for the compile target",
+      "exact": [],
+      "regex": [
+        "not supported on .target .sm_90."
+      ],
+      "priority": 9,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
+      "error_text": "ptxas: instruction is not supported on .target sm_90.",
+      "wrong": "Emitting an sm_90a-only instruction while compiling for sm_90.",
+      "correct": "Compile for sm_90a, or replace the instruction with a portable equivalent that works on the target."
+    },
+    {
+      "id": "15",
+      "title": "evict_last requires a 256-bit access that this target lacks",
+      "exact": [
+        "evict_last requires a 256-bit access"
+      ],
+      "regex": [
+        "evict_last.*(256-bit|v8\\.b32|v4\\.b64)"
+      ],
+      "priority": 8,
+      "kinds": [
+        "lint",
+        "compile"
+      ],
+      "error_text": "ptxas: .L2::evict_last requires a 256-bit vector access (v8.b32/v4.b64).",
+      "wrong": "Widening the access to v8.b32/v4.b64 to satisfy evict_last; 256-bit vector accesses exist only on sm_100.",
+      "correct": "Remove the .L2::evict_last modifier instead of widening the access; the 256-bit vector form is unavailable on this target."
     }
   ]
 }

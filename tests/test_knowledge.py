@@ -52,7 +52,7 @@ class KnowledgeLoadTests(unittest.TestCase):
             "bind_rules": 1,
             "constraints": 13,
             "cheat_mappings": 99,
-            "pitfalls": 12,
+            "pitfalls": 15,
             "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
@@ -787,6 +787,19 @@ class MatcherTests(unittest.TestCase):
 
     def test_unknown_pitfall_is_empty(self):
         self.assertEqual(self.kb.match_pitfall("everything is fine"), "")
+
+    def test_pitfall_12_correct_mentions_three_trailing_scalars(self):
+        text = self.kb.match_pitfall(
+            "error: Arguments mismatch for instruction 'wgmma.mma_async'"
+        )
+        self.assertIn("Pitfall 12", text)
+        self.assertIn("3 trailing", text)
+
+    def test_pitfall_15_evict_last_is_registered(self):
+        text = self.kb.match_pitfall(
+            "ptxas error: .L2::evict_last requires a 256-bit vector access"
+        )
+        self.assertIn("Pitfall 15", text)
 
     def test_pitfall_prefers_matching_failure_kind(self):
         text = (

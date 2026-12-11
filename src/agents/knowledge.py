@@ -557,9 +557,9 @@ class KnowledgeBase:
             raise KnowledgeError(f"pitfall data not found: {path}")
         raw = json.loads(path.read_text(encoding="utf-8"))
         self._pitfalls = raw.get("pitfalls", [])
-        if len(self._pitfalls) != 12:
+        if len(self._pitfalls) != 15:
             raise KnowledgeError(
-                f"expected 12 pitfalls, got {len(self._pitfalls)}"
+                f"expected 15 pitfalls, got {len(self._pitfalls)}"
             )
         valid_kinds = {kind.value for kind in FailureKind}
         for pitfall in self._pitfalls:
@@ -750,7 +750,7 @@ class KnowledgeBase:
             "bind_rules": 1,
             "constraints": 13,
             "cheat_mappings": 99,
-            "pitfalls": 12,
+            "pitfalls": 15,
             "playbooks": 5,
         }
         mismatches = [

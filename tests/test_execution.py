@@ -18,6 +18,10 @@ from src.agents.errors import (
 from src.agents.execution import (
     STRESS_MARKER,
     KernelEvaluator,
+    _collapse_defects,
+    _defect_key,
+    _error_kind,
+    _extract_numerics,
     classify_error,
     extract_error_report,
     harness_float_dtype,
@@ -128,7 +132,7 @@ class ErrorReportTests(unittest.TestCase):
         self.assertIn("FAIL idx=0", report)
         self.assertIn("FAIL idx=59", report)
         self.assertIn("failed: 60/1000", report)
-        self.assertIn("more FAIL lines", report)
+        self.assertIn("lines omitted", report)
 
     def test_link_error_drops_build_noise(self):
         text = (
@@ -172,12 +176,62 @@ class ErrorReportTests(unittest.TestCase):
 
     def test_report_respects_char_budget(self):
         text = "\n".join(
-            f"src/file{i}.cu:1:1: error: " + "x" * 1000
-            for i in range(200)
+            f"detail {i} " + "x" * 2000 for i in range(200)
         )
-        report = extract_error_report(text)
-        self.assertLessEqual(len(report), 16000)
+        report = extract_error_report(text, kind=FailureKind.CONTRACT)
+        self.assertLessEqual(len(report), 64000)
         self.assertIn("truncated", report)
+
+
+class ExtractionRewriteTests(unittest.TestCase):
+    def test_defect_key_normalizes_parenthesized_and_colon_locations(self):
+        paren = _defect_key("a.cu(12,1): error: bad thing")
+        colon = _defect_key("a.cu:12:5: error: bad thing")
+        self.assertEqual(paren, colon)
+
+    def test_collapse_defects_dedupes_twenty_same_messages(self):
+        lines = [
+            f"a.cu:{i}:5: error: same message" for i in range(1, 21)
+        ]
+        collapsed = _collapse_defects(lines)
+        self.assertEqual(len(collapsed), 1)
+        self.assertIn("x20 occurrences", collapsed[0])
+        self.assertIn(
+            "listed: line 1,2,3,4,5,6,7,8,9,10,11,12", collapsed[0]
+        )
+        self.assertIn("+8 more not listed", collapsed[0])
+
+    def test_extract_numerics_keeps_pass_and_fail_blocks(self):
+        text = (
+            "KB_SCALED scale=1e-09 result=PASS\n"
+            "KB_SPIKE trial=1 result=FAIL maxdiff=0.25\n"
+            "FAIL idx=3 expected=1 actual=2\n"
+            "failed: 1/4 checks\n"
+        )
+        report = _extract_numerics(text.splitlines())
+        self.assertIn("KB_SCALED scale=1e-09 result=PASS", report)
+        self.assertIn(
+            "KB_SPIKE trial=1 result=FAIL maxdiff=0.25", report
+        )
+        self.assertIn("FAIL idx=3", report)
+        self.assertIn("failed: 1/4 checks", report)
+
+    def test_error_kind_overrides_compile_with_runtime_payload(self):
+        message = (
+            "RuntimeError: terminate called after throwing an instance of "
+            "'std::runtime_error'\n  what():  boom"
+        )
+        self.assertEqual(
+            _error_kind(message, FailureKind.COMPILE),
+            FailureKind.RUNTIME,
+        )
+
+    def test_error_kind_overrides_compile_with_numeric_checks(self):
+        message = "KB_SCALED scale=1e-09 result=FAIL\nsome compiler note"
+        self.assertEqual(
+            _error_kind(message, FailureKind.COMPILE),
+            FailureKind.NUMERICS,
+        )
 
 
 class StabilityInjectionTests(unittest.TestCase):

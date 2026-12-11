@@ -60,21 +60,18 @@ __all__ = [
 # Error report extraction (from the real shared-service outputs)
 # ---------------------------------------------------------------------------
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-_NUMERICS = re.compile(r"^\s*(FAIL\s|failed:\s)", re.I)
 _RUNTIME = re.compile(
     r"(CUDA error|illegal memory access|an illegal memory access|"
     r"cudaError|device-side assert|launch failed|timeout|"
     r"Exec format error|out of memory|terminate called after throwing)",
     re.I,
 )
-_STOP = re.compile(r"(make(\[\d+\])?:\s*\*\*\*|ninja: build stopped)", re.I)
 _NOISE = [
     re.compile(r"^\[\s*\d+%\]"),
     re.compile(
         r"^(Building|Built target|Scanning dependencies|Consolidate compiler|"
         r"Linking|make(\[\d+\])?:|ninja:|cmake|-- )"
     ),
-    re.compile(r"^(In file included from|required from|in instantiation of)"),
     re.compile(r"^\s*(note|warning):", re.I),
     re.compile(r"^\s*[\^~|]+$"),
     re.compile(r"^\s*frame #\d+:"),
@@ -84,16 +81,18 @@ _NOISE = [
         r"asynchronously reported)"
     ),
 ]
-_MAX_LINE_CHARS = 300
-_MAX_ERROR_CHARS = 16000
+# Template diagnostics put the expected type at the end of a very long line,
+# so clipping must keep both ends.
+_MAX_WIDE_LINE_CHARS = 1200
+# Extraction runs on the full log; this is not a constraint but a safety net
+# for a pathological log.
+_MAX_REPORT_CHARS = 64000
+_MAX_COMPILE_CLASSES = 30
+_MAX_DEFECT_LOCS = 12
 _MAX_NUMERIC_LINES = 30
-_MAX_NUMERIC_CHARS = 8000
 _MAX_RUNTIME_LINES = 60
-_MAX_RUNTIME_CHARS = 12000
 _MAX_SHORT_LINES = 40
-_MAX_SHORT_CHARS = 6000
 _MAX_FALLBACK_LINES = 80
-_MAX_FALLBACK_CHARS = 12000
 
 _DIAGNOSTIC = re.compile(
     r"(?:\S+:\d+(?::\d+)?:\s*)?(?:fatal\s+)?error\s*:"
@@ -106,6 +105,120 @@ _LINK_ERROR = re.compile(
     r"undefined reference|ld returned|collect2:\s*error", re.I
 )
 _HANG = re.compile(r"\b(timeout|timed out|time-out|hang|deadlock)\b", re.I)
+_NUMERIC_KEEP = re.compile(
+    r"^\s*(FAIL\b|failed:)|KB_SCALED|KB_SPIKE|maxdiff", re.I
+)
+_RUNTIME_PAYLOAD = re.compile(
+    r"(CUDA error|illegal memory access|an illegal memory access|"
+    r"device-side assert|cudaError|launch failed|"
+    r"terminate called after throwing|what\(\):)",
+    re.I,
+)
+_STAGE = re.compile(r"\[STAGE:[^\]]*\]", re.I)
+_INCLUDE_CONTEXT = re.compile(
+    r"^\s*(In file included from|required from|in instantiation of)", re.I
+)
+
+
+def _clip_line(line: str) -> str:
+    """Clip one line to the wide cap, keeping both ends."""
+    if len(line) <= _MAX_WIDE_LINE_CHARS:
+        return line
+    marker = " ... "
+    keep = _MAX_WIDE_LINE_CHARS - len(marker)
+    head = keep // 2
+    tail = keep - head
+    return line[:head] + marker + line[-tail:]
+
+
+def _defect_key(line: str) -> str:
+    """Normalize line numbers / addresses / temp paths out of a diagnostic.
+
+    The old implementation did not normalize the colon form, so 20 lines of
+    the same message became 20 different defect classes and both dedupe and
+    counting broke.
+    """
+    key = re.sub(r"\(\d+(?:,\d+)?\)", "(L)", line)
+    key = re.sub(r":\d+(?::\d+)?:", ":L:", key)
+    key = re.sub(r"\bline \d+", "line L", key)
+    key = re.sub(r"0x[0-9a-fA-F]+", "0xA", key)
+    key = re.sub(r"/tmp/\S+", "<TMP>", key)
+    # nvcc writes "(L):" while gcc writes ":L:"; collapse both so one
+    # message has one key.
+    key = re.sub(r"\s*\(L\)\s*:?", " ", key)
+    key = re.sub(r":L:", " ", key)
+    return key
+
+
+def _defect_locations(line: str) -> list[int]:
+    """Line numbers named by one diagnostic, in source order."""
+    locations: list[int] = []
+    for pattern in (
+        r"\((\d+)(?:,\d+)?\)",
+        r":(\d+)(?::\d+)?:",
+        r"\bline (\d+)",
+    ):
+        for match in re.finditer(pattern, line):
+            locations.append(int(match.group(1)))
+    return locations
+
+
+def _collapse_defects(lines: list[str]) -> list[str]:
+    """Group identical diagnostics and list every affected line.
+
+    Showing only six of sixty occurrences makes the model fix only six.
+    """
+    groups: dict[str, dict] = {}
+    order: list[str] = []
+    pending_context: list[str] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        if _INCLUDE_CONTEXT.search(line):
+            pending_context.append(line)
+            continue
+        key = _defect_key(line)
+        if key not in groups:
+            groups[key] = {
+                "representative": line,
+                "count": 0,
+                "locations": [],
+                "context": list(pending_context),
+            }
+            order.append(key)
+        groups[key]["count"] += 1
+        groups[key]["locations"].extend(_defect_locations(line))
+        pending_context = []
+
+    collapsed: list[str] = []
+    for index, key in enumerate(order[:_MAX_COMPILE_CLASSES]):
+        entry = groups[key]
+        locations: list[int] = []
+        for location in entry["locations"]:
+            if location not in locations:
+                locations.append(location)
+        shown = locations[:_MAX_DEFECT_LOCS]
+        if entry["context"]:
+            collapsed.extend(entry["context"])
+        suffix = (
+            f" [x{entry['count']} occurrences - EVERY occurrence must be "
+            "fixed, not only the listed ones"
+        )
+        if shown:
+            suffix += "; listed: line " + ",".join(
+                str(location) for location in shown
+            )
+            extra = len(locations) - len(shown)
+            if extra > 0:
+                suffix += f"; +{extra} more not listed"
+        suffix += "]"
+        collapsed.append(entry["representative"] + suffix)
+    if len(order) > _MAX_COMPILE_CLASSES:
+        collapsed.append(
+            f"... ({len(order) - _MAX_COMPILE_CLASSES} more defect classes "
+            "not listed) ..."
+        )
+    return collapsed
 
 
 def _clean_lines(text: str) -> list[str]:
@@ -130,13 +243,13 @@ def _format(
     lines: list[str],
     *,
     max_lines: int = _MAX_FALLBACK_LINES,
-    max_chars: int = _MAX_FALLBACK_CHARS,
+    max_chars: int = _MAX_REPORT_CHARS,
 ) -> str:
     """Clean, deduplicate, and bound a report with a head+tail budget."""
     out: list[str] = []
     seen: set[str] = set()
     for line in lines:
-        line = line[:_MAX_LINE_CHARS]
+        line = _clip_line(line)
         if _is_noise(line):
             continue
         if line in seen:
@@ -166,103 +279,72 @@ def _format(
     return text
 
 
-def _unique_fail_lines(lines: list[str]) -> list[str]:
-    fails: list[str] = []
-    seen: set[str] = set()
-    for line in lines:
-        if _NUMERICS.search(line) and line.strip() and line not in seen:
-            seen.add(line)
-            fails.append(line)
-    return fails
-
-
 def _error_kind(
     error, kind: FailureKind | None = None
 ) -> FailureKind:
-    """Resolve the failure kind once, so extraction can branch on it."""
+    """Resolve the failure kind once, so extraction can branch on it.
+
+    Historically 234 of 1,569 "compile" failures were runtime crashes, so
+    the text overrides a declared COMPILE/LINT kind.
+    """
+    text = str(error)
+    if kind in (None, FailureKind.COMPILE, FailureKind.LINT):
+        if _RUNTIME_PAYLOAD.search(text) and "what():" in text:
+            return FailureKind.RUNTIME
+        if any(
+            _NUMERIC_KEEP.search(line) for line in text.splitlines()
+        ):
+            return FailureKind.NUMERICS
     if kind is not None:
         return kind
-    if isinstance(error, Failure):
-        return classify_failure(error)
-    if any(_NUMERICS.search(line) for line in str(error).splitlines()):
-        return FailureKind.NUMERICS
     return classify_failure(error)
 
 
 def _extract_numerics(lines: list[str]) -> str:
-    fails = _unique_fail_lines(lines)
-    if not fails:
+    """Keep the complete check blocks (KB_SCALED/KB_SPIKE and PASS/FAIL)."""
+    kept = [line for line in lines if _NUMERIC_KEEP.search(line)]
+    if not kept:
         return _format(
             lines[-_MAX_SHORT_LINES:],
             max_lines=_MAX_SHORT_LINES,
-            max_chars=_MAX_NUMERIC_CHARS,
         )
-    if len(fails) > _MAX_NUMERIC_LINES:
-        omitted = len(fails) - 15
-        fails = (
-            fails[:10]
-            + [f"... ({omitted} more FAIL lines) ..."]
-            + fails[-5:]
-        )
-    return _format(
-        fails,
-        max_lines=_MAX_NUMERIC_LINES + 1,
-        max_chars=_MAX_NUMERIC_CHARS,
-    )
+    return _format(kept, max_lines=_MAX_NUMERIC_LINES)
 
 
 def _extract_compile(lines: list[str], *, lint: bool) -> str:
     link_lines = [line for line in lines if _LINK_ERROR.search(line)]
     if link_lines:
-        stop = [line for line in lines if _STOP.search(line)][-1:]
-        return _format(
-            link_lines + stop,
-            max_lines=40,
-            max_chars=_MAX_ERROR_CHARS,
-        )
-
-    start = next(
-        (i for i, line in enumerate(lines) if _DIAGNOSTIC.search(line)),
-        None,
-    )
-    if start is None:
-        tail = 40 if lint else _MAX_FALLBACK_LINES
-        return _format(
-            lines[-tail:],
-            max_lines=tail,
-            max_chars=_MAX_ERROR_CHARS,
-        )
+        return _format(link_lines, max_lines=40)
 
     kept: list[str] = []
-    for line in lines[start:]:
-        kept.append(line)
-        if _STOP.search(line):
-            break
-    return _format(
-        kept,
-        max_lines=60 if lint else 100,
-        max_chars=_MAX_ERROR_CHARS,
-    )
+    for line in lines:
+        if _INCLUDE_CONTEXT.search(line) or _DIAGNOSTIC.search(line):
+            kept.append(line)
+    if not kept:
+        tail = 40 if lint else _MAX_FALLBACK_LINES
+        return _format(lines[-tail:], max_lines=tail)
+    return _format(_collapse_defects(kept), max_lines=0)
 
 
 def _extract_runtime(lines: list[str]) -> str:
-    start = next(
-        (i for i, line in enumerate(lines) if _RUNTIME.search(line)),
-        None,
-    )
-    if start is None:
+    """Keep the error type, failure stage, and key payload only."""
+    kept = [
+        line
+        for line in lines
+        if (
+            _RUNTIME.search(line)
+            or _RUNTIME_PAYLOAD.search(line)
+            or _STAGE.search(line)
+            or "what():" in line
+            or line.strip().lower().startswith("kernel name:")
+        )
+    ]
+    if not kept:
         return _format(
             lines[-_MAX_RUNTIME_LINES:],
             max_lines=_MAX_RUNTIME_LINES,
-            max_chars=_MAX_RUNTIME_CHARS,
         )
-    window = lines[start : start + 30]
-    tail = lines[start:][-10:]
-    return _format(
-        window + ["... (context continues) ..."] + tail,
-        max_lines=_MAX_RUNTIME_LINES,
-        max_chars=_MAX_RUNTIME_CHARS,
-    )
+    return _format(kept, max_lines=_MAX_RUNTIME_LINES)
 
 
 def _extract_hang(lines: list[str]) -> str:
@@ -274,12 +356,10 @@ def _extract_hang(lines: list[str]) -> str:
         return _format(
             lines[-_MAX_SHORT_LINES:],
             max_lines=_MAX_SHORT_LINES,
-            max_chars=_MAX_SHORT_CHARS,
         )
     return _format(
         lines[start : start + 5] + lines[start:][-20:],
         max_lines=_MAX_SHORT_LINES,
-        max_chars=_MAX_SHORT_CHARS,
     )
 
 
@@ -292,12 +372,10 @@ def _extract_stability(lines: list[str]) -> str:
         return _format(
             lines[-_MAX_SHORT_LINES:],
             max_lines=_MAX_SHORT_LINES,
-            max_chars=_MAX_SHORT_CHARS,
         )
     return _format(
         lines[start : start + 5] + lines[start:][-10:],
         max_lines=_MAX_SHORT_LINES,
-        max_chars=_MAX_SHORT_CHARS,
     )
 
 
@@ -311,12 +389,10 @@ def _extract_protocol(lines: list[str]) -> str:
         return _format(
             key[:20] + lines[-10:],
             max_lines=_MAX_SHORT_LINES,
-            max_chars=_MAX_SHORT_CHARS,
         )
     return _format(
         lines[-_MAX_SHORT_LINES:],
         max_lines=_MAX_SHORT_LINES,
-        max_chars=_MAX_SHORT_CHARS,
     )
 
 
@@ -324,7 +400,6 @@ def _extract_fallback(lines: list[str]) -> str:
     return _format(
         lines[-_MAX_FALLBACK_LINES:],
         max_lines=_MAX_FALLBACK_LINES,
-        max_chars=_MAX_FALLBACK_CHARS,
     )
 
 
