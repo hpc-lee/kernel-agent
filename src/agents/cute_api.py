@@ -173,16 +173,24 @@ def _arch_number(sm: str) -> int | None:
 def compatible_arches(sm: str) -> frozenset[str]:
     """Arch tags the installed CUTLASS offers for ``sm``.
 
-    The family is runtime data, not a checked-in SM table: take the largest
-    installed family at or below the target number.  A 3.5.1 host exposes
-    80/90, so sm_103a falls back to sm90; a 4.9 host exposes 80/90/100/120,
-    so sm_103a uses sm100 and sm_121a uses sm120.  If a future CUTLASS adds
-    an SM130 family, sm_130a automatically uses sm130.
+    A family is compatible only when it is the same generation as the
+    target: ``f // 10 == arch // 10``.  Cross-generation fallback is
+    deliberately rejected because the lower family's atoms may not exist
+    on the newer target (wgmma, for example, is unavailable from sm_100).
+    Thus sm_103a uses sm100 and sm_121a uses sm120, while sm_130a gets no
+    family (sm120 is a different generation) even when sm120 is installed.
+
+    The families are runtime data, not a checked-in SM table.  A 3.5.1
+    host declares only 80/90, so sm_103a gets no atom family at all; a 4.9
+    host declares 80/90/100/120.  If a future CUTLASS adds an SM130
+    family, sm_130a automatically uses sm130.
     """
     arch = _arch_number(sm)
     if arch is None:
         return frozenset({"generic"})
-    eligible = [f for f in cute_index.families() if f <= arch]
+    eligible = [
+        f for f in cute_index.families() if f // 10 == arch // 10
+    ]
     if not eligible:
         return frozenset({"generic"})
     return frozenset({"generic", f"sm{max(eligible)}"})
@@ -326,6 +334,30 @@ def _selected(entry: dict, families: set[str]) -> bool:
     return entry.get("family") in families
 
 
+def _no_atom_hint(
+    sm: str, arch: int | None, family: int | None
+) -> str:
+    """Explain why no atom was rendered, naming the installed families."""
+    if family is not None and arch is not None and family != arch:
+        return (
+            f"No CuTe atom family named exactly sm_{arch} was found; "
+            f"the installed CUTLASS only declares the sm{family} family."
+        )
+    if arch is not None and family is None:
+        installed = cute_index.families()
+        if installed:
+            names = ", ".join(f"sm{f}" for f in installed)
+            noun = "family" if len(installed) == 1 else "families"
+            return (
+                f"No CuTe atom family named exactly sm_{arch} was found; "
+                f"the installed CUTLASS only declares the {names} {noun}."
+            )
+    return (
+        f"No CuTe atom is available for {sm} in the installed CUTLASS; "
+        "keep the PTX form for this target."
+    )
+
+
 def card_for(sm: str, techniques: list[str]) -> str:
     """Render the host-index declarations relevant to one technique.
 
@@ -388,17 +420,8 @@ def card_for(sm: str, techniques: list[str]) -> str:
     )
     hint_added = False
     hints = []
-    if atom_requested:
-        if family is not None and arch is not None and family != arch:
-            hints.append(
-                f"No CuTe atom family named exactly sm_{arch} was found; "
-                f"the installed CUTLASS only declares the sm{family} family."
-            )
-        elif not has_atom:
-            hints.append(
-                f"No CuTe atom is available for {sm} in the installed "
-                "CUTLASS; keep the PTX form for this target."
-            )
+    if atom_requested and not has_atom:
+        hints.append(_no_atom_hint(sm, arch, family))
     for hint in hints:
         while len(lines) > header_count and (
             len(lines) >= _MAX_LINES

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.agents import cute_probe
+from src.agents import cute_index, cute_probe
 
 
 class CuteProbeTests(unittest.TestCase):
@@ -73,6 +73,41 @@ class CuteProbeTests(unittest.TestCase):
         self.assertEqual(source, cute_probe._PROBE_MIN)
         self.assertIn("<cute/tensor.hpp>", source)
         self.assertNotIn("SM100_", source)
+
+    def test_no_same_generation_family_uses_the_minimal_probe(self):
+        entries = [
+            {
+                "name": "SM80_TEST_ATOM",
+                "arch": "sm80",
+                "family": "mma_atom",
+                "signature": "struct SM80_TEST_ATOM",
+                "is_template": False,
+            },
+            {
+                "name": "SM90_TEST_ATOM",
+                "arch": "sm90",
+                "family": "mma_atom",
+                "signature": "struct SM90_TEST_ATOM",
+                "is_template": False,
+            },
+        ]
+        message = (
+            "no mainloop probe template for sm_103a on this machine; "
+            "the card was not compile-checked"
+        )
+        with patch.object(
+            cute_index, "build_index", return_value=entries
+        ), patch.object(cute_probe, "logger") as logger, \
+                self.fake_nvcc("exit 0"):
+            self.assertIsNone(cute_probe._family("sm_103a"))
+            self.assertEqual(
+                cute_probe._probe_source("sm_103a"),
+                cute_probe._PROBE_MIN,
+            )
+            result = cute_probe.probe(str(self.include), "sm_103a")
+        self.assertEqual(result, message)
+        self.assertTrue(cute_probe.is_unverified(result))
+        self.assertTrue(logger.warning.called)
 
     def test_probe_failure_returns_the_first_error_line(self):
         with patch.object(cute_probe, "_family", return_value=90), \
