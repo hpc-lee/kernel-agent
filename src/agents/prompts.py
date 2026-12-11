@@ -37,6 +37,26 @@ __all__ = [
     "extract_host_launch_function",
 ]
 
+# Shared by the generation, repair and reformat prompts: CUTLASS/CuTe are
+# header-only building blocks, not a finished operator. Keep all three
+# copies identical so the model sees one contract.
+CUTLASS_RULES = (
+    "- CUTLASS and CuTe ARE allowed as header-only building blocks (layout "
+    "algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished "
+    "operator.\n"
+    "- Do NOT call a device-level implementation that performs the operator "
+    "for you (cutlass::gemm::device::Gemm, cutlass::conv::*, or any "
+    "collective that computes the whole result) - that is a vendor library "
+    "call in disguise.\n"
+    "- CuTe atoms are not functions you call on raw pointers: build the "
+    "TiledMMA and Tensor skeleton first (make_tiled_mma, make_tensor, "
+    "make_fragment_like), partition the tensors, then call cute::gemm / "
+    "cute::copy / cute::clear.\n"
+    "- Atom names are exact: the Hopper tf32 wgmma atom is "
+    "SM90_64x128x8_F32TF32TF32_SS_TN (the _TN suffix is part of the name); "
+    "a missing suffix fails as \"identifier is undefined\"."
+)
+
 
 @dataclass(frozen=True)
 class PromptSection:
@@ -1291,9 +1311,7 @@ def build_generation_prompt(
             "headers or call torch::/at:: APIs.\n"
             "- Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, "
             "or any vendor library that performs the operator for you.\n"
-            "- CUTLASS and CuTe ARE allowed (header-only template libraries): "
-            "their building blocks (layout algebra, copy atoms, MMA atoms, "
-            "pipeline helpers) may be used directly.\n"
+            + CUTLASS_RULES + "\n"
             "- Do NOT wrap the driver's reference implementation.\n"
             "- Only the CUDA runtime, the C++ standard library, compiler "
             "intrinsics, inline PTX, CUTLASS and CuTe are allowed.",
@@ -1395,8 +1413,8 @@ def build_repair_prompt(
         "- Do NOT include torch/ATen headers or call torch::/at:: APIs, and "
         "do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, "
         "NCCL, or any vendor library. Use only the CUDA runtime, the C++ "
-        "standard library, compiler intrinsics, and inline PTX. CUTLASS and "
-        "CuTe are permitted.\n"
+        "standard library, compiler intrinsics, and inline PTX.\n"
+        + CUTLASS_RULES + "\n"
         "- Change the minimum necessary to clear the error and pass "
         "validation. The rest of the code is presumed correct — leave it "
         "byte-for-byte identical where it is not implicated in the error.\n"
@@ -1593,7 +1611,8 @@ def build_reformat_prompt(
             "Preserve the kernel-only constraint: do NOT use torch/ATen, "
             "cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or "
             "any vendor library. Use plain CUDA, the C++ standard library, "
-            "intrinsics, and inline PTX. CUTLASS and CuTe are permitted.",
+            "intrinsics, and inline PTX.\n"
+            + CUTLASS_RULES,
         ),
         _section("FORMAT PROBLEM", _format_problem(format_issue)),
         _section(

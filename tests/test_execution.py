@@ -119,6 +119,33 @@ class ErrorReportTests(unittest.TestCase):
         self.assertIn("error: bad thing", report)
         self.assertNotIn("note:", report)
 
+    def test_compile_folds_error_type_cascades_and_caps_library_lines(self):
+        cascades = [
+            "src/kernel.cu(%d): error: no instance of overloaded function "
+            '"cute::gemm" matches the argument list; '
+            "argument types are: (<error-type>, <error-type>)" % (20 + i)
+            for i in range(20)
+        ]
+        text = "\n".join(
+            ['src/kernel.cu(10): error: identifier "atom" is undefined']
+            + cascades
+            + [
+                "/usr/include/cute/atom/mma_atom.hpp(12): error: context A",
+                "/usr/include/cutlass/gemm/device/gemm.h(34): error: context B",
+                "/usr/include/cute/algorithm/copy.hpp(56): error: context C",
+            ]
+        )
+        report = extract_error_report(text)
+        self.assertIn('identifier "atom" is undefined', report)
+        self.assertNotIn("<error-type>", report)
+        self.assertNotIn("no instance", report)
+        library = [
+            line
+            for line in report.splitlines()
+            if "/usr/include/cute" in line or "/usr/include/cutlass" in line
+        ]
+        self.assertLessEqual(len(library), 2)
+
     def test_tail_fallback(self):
         text = "some failure detail here\nmore detail follows\n"
         self.assertEqual(extract_error_report(text), text.strip())

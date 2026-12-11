@@ -315,6 +315,61 @@
       "error_text": "ptxas: .L2::evict_last requires a 256-bit vector access (v8.b32/v4.b64).",
       "wrong": "Widening the access to v8.b32/v4.b64 to satisfy evict_last; 256-bit vector accesses exist only on sm_100.",
       "correct": "Remove the .L2::evict_last modifier instead of widening the access; the 256-bit vector form is unavailable on this target."
+    },
+    {
+      "id": "16",
+      "title": "CuTe call has no matching overload",
+      "exact": [
+        "no instance of overloaded function \"cute::gemm\"",
+        "no instance of function template \"cute::partition_fragment_C\""
+      ],
+      "regex": [
+        "no instance of (overloaded function|function template) \"cute::(gemm|copy|clear|partition_fragment_C|tiled_product)\""
+      ],
+      "priority": 9,
+      "kinds": [
+        "compile"
+      ],
+      "error_text": "no instance of overloaded function \"cute::gemm\" matches the argument list",
+      "wrong": "Calling cute::gemm/copy/clear on raw pointers or half-built fragments.",
+      "correct": "Build the skeleton first: auto tiled_mma = make_tiled_mma(Atom{}); auto gA = make_tensor(make_gmem_ptr(A), layoutA); auto tCrA = thr_mma.partition_fragment_A(gA); then cute::gemm(tiled_mma, tCrA, tCrB, tCrC). CuTe takes CuTe Tensors, never T*."
+    },
+    {
+      "id": "17",
+      "title": "Hopper wgmma atom name is missing its _TN suffix",
+      "exact": [
+        "identifier \"SM90_64x128x8_F32TF32TF32_SS\" is undefined",
+        "namespace \"cute\" has no member \"SM90_64x128x8_F32TF32TF32_SS\""
+      ],
+      "regex": [
+        "SM90_[0-9]+x[0-9]+x[0-9]+_F32TF32TF32_SS(?!_TN)"
+      ],
+      "priority": 10,
+      "kinds": [
+        "compile"
+      ],
+      "error_text": "error: identifier \"SM90_64x128x8_F32TF32TF32_SS\" is undefined",
+      "wrong": "Using SM90_64x128x8_F32TF32TF32_SS, which does not exist.",
+      "correct": "Use SM90_64x128x8_F32TF32TF32_SS_TN (TN = A row-major, B column-major). All SM90 GMMA atoms end in _TN or _NT; copy the exact name from cute/arch/mma_sm90_gmma.hpp."
+    },
+    {
+      "id": "18",
+      "title": "Custom MMA atom is incomplete for CuTe traits",
+      "exact": [
+        "MMA_Atom\" is not a nonstatic data member",
+        "incomplete type \"cute::MMA_Atom"
+      ],
+      "regex": [
+        "incomplete type \"cute::MMA_Atom",
+        "is not a nonstatic data member or base class of class \"cute::TiledMMA"
+      ],
+      "priority": 8,
+      "kinds": [
+        "compile"
+      ],
+      "error_text": "error: incomplete type \"cute::MMA_Atom<WgmmaAtom>\" used in nested name specifier",
+      "wrong": "Defining a WgmmaAtom/WgmmaOp struct without the fma/op traits CuTe requires.",
+      "correct": "Do not hand-roll an atom: use the shipped SM90_*_TN atom. If a custom atom is truly required, specialize MMA_Traits with fma, Shape_MNK and ThrID before make_tiled_mma."
     }
   ]
 }

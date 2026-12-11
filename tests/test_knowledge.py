@@ -52,7 +52,7 @@ class KnowledgeLoadTests(unittest.TestCase):
             "bind_rules": 1,
             "constraints": 13,
             "cheat_mappings": 99,
-            "pitfalls": 15,
+            "pitfalls": 18,
             "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
@@ -800,6 +800,32 @@ class MatcherTests(unittest.TestCase):
             "ptxas error: .L2::evict_last requires a 256-bit vector access"
         )
         self.assertIn("Pitfall 15", text)
+
+    def test_cute_pitfalls_16_to_18_are_registered(self):
+        self.assertIn(
+            "Pitfall 16",
+            self.kb.match_pitfall(
+                'no instance of overloaded function "cute::gemm" matches '
+                "the argument list"
+            ),
+        )
+        self.assertIn(
+            "Pitfall 17",
+            self.kb.match_pitfall(
+                'identifier "SM90_64x128x8_F32TF32TF32_SS" is undefined'
+            ),
+        )
+        # The real atom name ends in _TN and must not trigger the pitfall.
+        self.assertEqual(
+            self.kb.match_pitfall("SM90_64x128x8_F32TF32TF32_SS_TN"), ""
+        )
+        self.assertIn(
+            "Pitfall 18",
+            self.kb.match_pitfall(
+                'incomplete type "cute::MMA_Atom<WgmmaAtom>" used in nested '
+                "name specifier"
+            ),
+        )
 
     def test_pitfall_prefers_matching_failure_kind(self):
         text = (
