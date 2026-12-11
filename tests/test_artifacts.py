@@ -184,6 +184,16 @@ class ArtifactTests(unittest.TestCase):
             full,
         )
 
+    def test_save_attempt_code_sanitizes_the_technique(self):
+        path = artifacts.save_attempt_code(
+            self.folder, 3, "my/tech-name", "kernel code\n"
+        )
+        self.assertEqual(path, "attempts/step3_my_tech_name.cu")
+        self.assertEqual(
+            (self.folder / path).read_text(encoding="utf-8"),
+            "kernel code\n",
+        )
+
     def test_save_proposal(self):
         artifacts.save_proposal(
             self.folder, "strategies", {"name": "idea"}, "model-x"

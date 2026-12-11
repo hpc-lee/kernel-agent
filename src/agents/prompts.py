@@ -1160,6 +1160,7 @@ def build_generation_prompt(
     selection_reason: str = "",
     commit_rule: str = "",
     attempt_context: str = "",
+    attempt_diff: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1188,6 +1189,20 @@ def build_generation_prompt(
         _section(
             "APPLY THIS TECHNIQUE",
             f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
+        ),
+        _section(
+            "PREVIOUS ATTEMPT ON THIS TECHNIQUE",
+            (
+                "This is the change you made last time you applied this "
+                "technique on this operator, and what it measured. That is "
+                "information, not a prohibition - if the change was close, "
+                "refine it; do not rewrite the whole kernel.\n"
+                "If you produce byte-identical code to that attempt, you "
+                "have wasted the step: change at least one thing that the "
+                "measurement can detect.\n\n" + attempt_diff
+            )
+            if attempt_diff
+            else "",
         ),
         _section(
             "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",

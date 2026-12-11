@@ -779,6 +779,49 @@ class PromptBoundaryTests(unittest.TestCase):
         )
         self.assertIn("stale comment", prompt.text)
 
+    def test_generation_prompt_carries_the_last_attempt_diff(self):
+        diff = (
+            "last attempt: step 2, 1.010x, no_commit\n"
+            "@@ -1,3 +1,3 @@\n-line2\n+CHANGED"
+        )
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+            attempt_diff=diff,
+        )
+        names = self.names(prompt)
+        self.assertIn("PREVIOUS ATTEMPT ON THIS TECHNIQUE", names)
+        self.assertIn(diff, prompt.text)
+        self.assertIn("byte-identical code to that attempt", prompt.text)
+        self.assertLess(
+            names.index("APPLY THIS TECHNIQUE"),
+            names.index("PREVIOUS ATTEMPT ON THIS TECHNIQUE"),
+        )
+
+        without = build_generation_prompt(
+            self.kb,
+            bottleneck="memory_bandwidth_saturated",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="vectorized_memory_access",
+            generation_excerpt="Vectorize the loads.",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            ncu_summary=NCU,
+        )
+        self.assertNotIn(
+            "PREVIOUS ATTEMPT ON THIS TECHNIQUE", self.names(without)
+        )
+
     def test_commit_rule_text_matches_the_gate_the_agent_applies(self):
         """The prompt must state the configured gate with the operator in code.
 

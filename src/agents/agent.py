@@ -1,6 +1,7 @@
 """Single-shape KernelAgent: initialize / run / commit state machine."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -273,6 +274,11 @@ class KernelAgent:
                 "last_speedup": None,
                 "last_step": None,
                 "last_kind": None,
+                "last_code_path": None,
+                "last_base_path": None,
+                "last_code_step": None,
+                "last_code_speedup": None,
+                "last_code_kind": None,
             },
         )
 
@@ -343,6 +349,96 @@ class KernelAgent:
                     "rather than rewriting"
                 )
         return "\n".join(lines[:4])
+
+    def _incumbent_path(self) -> Path:
+        """The versioned file holding the code the next attempt starts from."""
+        if self.version_count > 0:
+            return self.folder / f"V{self.version_count - 1}" / "init.cu"
+        return self.init_code_path
+
+    def _attempt_path(self, stored: str) -> Path:
+        path = Path(stored)
+        return path if path.is_absolute() else self.folder / path
+
+    def _relative_attempt_path(self, path: Path) -> str:
+        try:
+            return str(path.relative_to(self.folder))
+        except ValueError:
+            return str(path)
+
+    def _save_attempt_snapshot(
+        self, name: str, code: str, base_path: Path
+    ) -> None:
+        record = self._attempt_record(name)
+        record["last_code_path"] = artifacts.save_attempt_code(
+            self.folder, self.step_count, name, code
+        )
+        record["last_base_path"] = self._relative_attempt_path(base_path)
+        record["last_code_step"] = record.get("last_step")
+        record["last_code_speedup"] = record.get("last_speedup")
+        record["last_code_kind"] = record.get("last_kind")
+
+    def _attempt_diff(self, name: str) -> str:
+        """Unified diff of the last validated attempt against its base."""
+        record = self.attempts.get(name) or {}
+        code_path = record.get("last_code_path")
+        base_path = record.get("last_base_path")
+        if not code_path or not base_path:
+            return ""
+        code_file = self._attempt_path(code_path)
+        base_file = self._attempt_path(base_path)
+        if not code_file.exists() or not base_file.exists():
+            return ""
+        base_lines = base_file.read_text(encoding="utf-8").splitlines()
+        code_lines = code_file.read_text(encoding="utf-8").splitlines()
+        diff = [
+            line
+            for line in difflib.unified_diff(
+                base_lines, code_lines, n=2, lineterm=""
+            )
+            if not line.startswith(("--- ", "+++ "))
+        ]
+        shown: list[str] = []
+        chars = 0
+        for line in diff:
+            if len(shown) >= 60 or chars + len(line) + 1 > 3000:
+                break
+            shown.append(line)
+            chars += len(line) + 1
+        speedup = record.get("last_code_speedup")
+        speedup_text = f"{speedup:.3f}" if speedup is not None else "n/a"
+        text = (
+            f"last attempt: step {record.get('last_code_step')}, "
+            f"{speedup_text}x, {record.get('last_code_kind')}"
+        )
+        if shown:
+            text += "\n" + "\n".join(shown)
+        hidden = len(diff) - len(shown)
+        if hidden > 0:
+            text += f"\n... (+{hidden} more changed lines)"
+        return text
+
+    def _identical_generation_note(self, name: str, code: str) -> str:
+        """Flag a byte-identical regeneration of the last attempt."""
+        record = self.attempts.get(name) or {}
+        stored = record.get("last_code_path")
+        if not stored:
+            return ""
+        path = self._attempt_path(stored)
+        try:
+            same = (
+                path.exists()
+                and path.read_text(encoding="utf-8") == code
+            )
+        except OSError:
+            same = False
+        if not same:
+            return ""
+        self.agent_logger.warning(
+            f"Step {self.step_count}: generation for '{name}' is "
+            "byte-identical to its last attempt"
+        )
+        return "; identical regeneration"
 
     def _retry_current_step(self) -> None:
         """Put the current step back so a service outage spends no budget."""
@@ -420,7 +516,19 @@ class KernelAgent:
         self.bottleneck_commits = dict(history["bottleneck_commits"])
         self.tried_on_version = set(history["tried_on_version"])
         self.lessons = list(history["lessons"])
-        self.attempts = dict(state.attempts)
+        # Older state files predate the code-snapshot fields.
+        self.attempts = {}
+        for name, record in (state.attempts or {}).items():
+            normalized = dict(record)
+            for key in (
+                "last_code_path",
+                "last_base_path",
+                "last_code_step",
+                "last_code_speedup",
+                "last_code_kind",
+            ):
+                normalized.setdefault(key, None)
+            self.attempts[name] = normalized
         self.last_technique = history["last_technique"]
         self.last_bottleneck = history["last_bottleneck"]
         self.direction_failures = history["direction_failures"]
@@ -922,6 +1030,7 @@ class KernelAgent:
             )
 
             step_phase = "generate"
+            identical_note = ""
             try:
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
@@ -938,6 +1047,10 @@ class KernelAgent:
                     commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
                     attempt_context=self._attempt_context(choice.name),
+                    attempt_diff=self._attempt_diff(choice.name),
+                )
+                identical_note = self._identical_generation_note(
+                    choice.name, candidate_code
                 )
                 step_phase = "repair"
                 validation = await selection.repair_until_valid(
@@ -1059,7 +1172,7 @@ class KernelAgent:
                     failure_kind=classify_failure(exc).value,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
-                        f"{fallback_note}"
+                        f"{fallback_note}{identical_note}"
                     ),
                     # ``retry`` counts repairs, like every other row: n
                     # validations means n - 1 repairs.
@@ -1107,6 +1220,7 @@ class KernelAgent:
                 # valid candidate; a commit by a different technique does not
                 # make those failures go away. The streak ends only when that
                 # technique itself yields a valid candidate (see above).
+                base_path = self._incumbent_path()
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,
@@ -1132,6 +1246,9 @@ class KernelAgent:
                     committed=True,
                     version=self.version_count - 1,
                 )
+                self._save_attempt_snapshot(
+                    choice.name, validation.code, base_path
+                )
                 self.current_e2e = candidate_e2e
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
@@ -1149,7 +1266,7 @@ class KernelAgent:
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{vacuity_note}"
+                        f"{vacuity_note}{identical_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -1182,6 +1299,9 @@ class KernelAgent:
                 self._record_attempt(
                     choice.name, kind="no_commit", speedup=speedup
                 )
+                self._save_attempt_snapshot(
+                    choice.name, validation.code, self._incumbent_path()
+                )
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
                     f"({candidate_e2e:.6f} vs {current_e2e:.6f} ms e2e, "
@@ -1200,6 +1320,7 @@ class KernelAgent:
                         f"speedup {speedup:.3f}x "
                         f"< {self.commit_gate:g}x gate "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
+                        f"{identical_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,

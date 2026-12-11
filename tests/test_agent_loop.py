@@ -9,6 +9,7 @@ from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
+from src.agents import artifacts
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -1048,6 +1049,102 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(record["last_speedup"])
         self.assertEqual(record["last_kind"], "compile")
         self.assertEqual(record["last_step"], 4)
+
+    def _seed_attempt(self, name="algorithmic_changes", code="candidate"):
+        base = self.folder / "V0" / "init.cu"
+        base.parent.mkdir(parents=True, exist_ok=True)
+        base.write_text("line1\nline2\nline3\n", encoding="utf-8")
+        rel = artifacts.save_attempt_code(self.folder, 1, name, code)
+        self.agent.attempts[name] = {
+            "attempts": 1,
+            "commits": 0,
+            "best_speedup": None,
+            "best_step": None,
+            "best_version": None,
+            "last_speedup": 1.01,
+            "last_step": 1,
+            "last_kind": "no_commit",
+            "last_code_path": rel,
+            "last_base_path": "V0/init.cu",
+            "last_code_step": 1,
+            "last_code_speedup": 1.01,
+            "last_code_kind": "no_commit",
+        }
+        return rel
+
+    def test_attempt_diff_reports_the_last_change(self):
+        code = "line1\nCHANGED\nline3\n"
+        self._seed_attempt(code=code)
+        diff = self.agent._attempt_diff("algorithmic_changes")
+        self.assertIn("last attempt: step 1, 1.010x, no_commit", diff)
+        self.assertIn("-line2", diff)
+        self.assertIn("+CHANGED", diff)
+        self.assertNotIn("--- ", diff)
+        self.assertNotIn("+++ ", diff)
+
+    def test_attempt_diff_is_empty_without_a_baseline(self):
+        self.assertEqual(self.agent._attempt_diff("missing"), "")
+
+    def test_attempt_diff_truncates_a_long_change(self):
+        code = "\n".join(f"new{i}" for i in range(100))
+        self._seed_attempt(code=code)
+        base = self.folder / "V0" / "init.cu"
+        base.write_text(
+            "\n".join(f"old{i}" for i in range(100)), encoding="utf-8"
+        )
+        diff = self.agent._attempt_diff("algorithmic_changes")
+        self.assertIn("more changed lines", diff)
+        self.assertLessEqual(len(diff.splitlines()), 62)
+
+    async def test_no_commit_saves_the_attempt_snapshot(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [validation("snapshot", 0.99)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        record = self.agent.attempts["algorithmic_changes"]
+        self.assertEqual(record["last_kind"], "no_commit")
+        self.assertEqual(
+            (self.folder / record["last_code_path"]).read_text(
+                encoding="utf-8"
+            ),
+            "snapshot",
+        )
+        self.assertEqual(record["last_base_path"], "V0/init.cu")
+        self.assertEqual(record["last_code_step"], 1)
+
+    async def test_identical_regeneration_is_flagged(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self._seed_attempt(code="candidate")
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(choose, [validation("c", 0.99)])
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        row = [
+            json.loads(line)
+            for line in (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ][-1]
+        self.assertIn("identical regeneration", row["message"])
+        warnings = [
+            message
+            for level, message in self.agent.agent_logger.messages
+            if level == "warning"
+        ]
+        self.assertTrue(
+            any("byte-identical" in message for message in warnings)
+        )
 
     def test_failure_notes_include_correct_but_slow_attempts(self):
         self.agent.lessons = [

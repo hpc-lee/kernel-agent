@@ -119,6 +119,16 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
             self.agent.ncu_deterministic_failures,
         )
         self.assertEqual(state.attempts, self.agent.attempts)
+        self.assertTrue(
+            any(
+                record.get("last_code_path")
+                for record in state.attempts.values()
+            )
+        )
+        # The snapshot paths survive a reload unchanged.
+        self.assertEqual(
+            load_state(self.folder).attempts, self.agent.attempts
+        )
         # A checkpoint without the newer fields must still load.
         path = self.folder / "state.json"
         payload = json.loads(path.read_text(encoding="utf-8"))

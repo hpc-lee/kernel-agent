@@ -12,6 +12,7 @@ the failing candidate for later extraction analysis.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,6 +29,7 @@ __all__ = [
     "log_check",
     "log_error",
     "log_version",
+    "save_attempt_code",
     "commit_version",
     "write_current",
     "write_step_input",
@@ -247,6 +249,18 @@ def commit_version(
         non_kernel_ms=non_kernel_ms,
     )
     return target
+
+
+def save_attempt_code(
+    folder: Path, step: int, technique: str, code: str
+) -> str:
+    """Snapshot one validated candidate; return its folder-relative path."""
+    safe = re.sub(r"[^A-Za-z0-9]", "_", technique or "unknown")
+    directory = Path(folder) / "attempts"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"step{step}_{safe}.cu"
+    path.write_text(code, encoding="utf-8")
+    return str(path.relative_to(folder))
 
 
 def write_current(folder: Path, code: str) -> Path:
