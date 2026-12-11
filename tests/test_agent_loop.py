@@ -4,13 +4,13 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from src.agents.agent import (
     COMMIT_SPEEDUP_THRESHOLD,
     KernelAgent,
 )
-from src.agents import artifacts, cute_index
+from src.agents import artifacts, cute_api, cute_index, cute_probe
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -454,6 +454,87 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(cute_index.CuteIndexError):
                 await self.agent.run()
+
+    def _fake_cutlass_toolchain(self, exit_ok=False):
+        include = self.folder / "cutlass-include"
+        (include / "cute").mkdir(parents=True, exist_ok=True)
+        bin_dir = self.folder / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        script = bin_dir / "nvcc"
+        if exit_ok:
+            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        else:
+            script.write_text(
+                "#!/bin/sh\n"
+                "echo '/abs/probe.cu(1): error: host/device mismatch' >&2\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+        script.chmod(0o755)
+        return include, bin_dir
+
+    async def test_failed_cute_probe_disables_the_card(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain()
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="- card")
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(cute_api, "card_for", card_for):
+            await self.agent.run()
+        card_for.assert_not_called()
+        card = generate.await_args.kwargs["cute_card"]
+        self.assertTrue(
+            card.startswith("CuTe mainloop probe failed on sm_86")
+        )
+        self.assertIn("CuTe cards are disabled for this run", card)
+
+    async def test_successful_cute_probe_keeps_the_card(self):
+        await self._initialize()
+        self.agent.num_iterations = 1
+        include, bin_dir = self._fake_cutlass_toolchain(exit_ok=True)
+        choose = AsyncMock(
+            return_value=TechniqueChoice("wgmma_async", "single", "", "g")
+        )
+        generate = AsyncMock(return_value="candidate")
+        patches = self._loop_patches(
+            choose, [validation("candidate", 0.5)]
+        )
+        card_for = Mock(return_value="Target SM: sm_86 card")
+        cute_index._discover.cache_clear()
+        with patches[0], patches[1], patches[2], patch(
+            "src.agents.selection.generate", new=generate
+        ), patches[4], patch.dict(
+            os.environ,
+            {
+                "CUTLASS_INCLUDE": str(include),
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            },
+        ), patch.object(
+            cute_probe, "CACHE_DIR", self.folder / "probe-cache"
+        ), patch.object(cute_api, "card_for", card_for):
+            await self.agent.run()
+        card_for.assert_called_once()
+        self.assertEqual(
+            generate.await_args.kwargs["cute_card"],
+            "Target SM: sm_86 card",
+        )
 
     async def test_cute_guard_feeds_one_repair_with_the_reason(self):
         from tests.test_selection import FakeChat, FakeEvaluator

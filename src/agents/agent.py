@@ -9,7 +9,14 @@ import shutil
 from pathlib import Path
 
 from ..config import config
-from . import artifacts, cute_api, cute_guard, selection
+from . import (
+    artifacts,
+    cute_api,
+    cute_guard,
+    cute_index,
+    cute_probe,
+    selection,
+)
 from .adapters import load_gpu_info
 from .errors import NetworkError, NcuError, ServiceUnavailableAbort
 from .execution import (
@@ -134,6 +141,10 @@ class KernelAgent:
         # experiments). No per-GPU calibration may change the commit gate.
         self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
         self._harness_changed_warned = False
+        # One CuTe toolchain probe per run; a failure replaces the card with
+        # an explicit "cards are disabled" message in the prompt.
+        self._cute_probe_checked = False
+        self._cute_probe_message: str | None = None
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -769,11 +780,34 @@ class KernelAgent:
             lines.extend(f"- {lesson}" for lesson in self.lessons[-6:])
         return "\n".join(lines)
 
+    def _check_cute_capability(self) -> None:
+        """Disable CuTe cards when the toolchain cannot compile the mainloop."""
+        if self._cute_probe_checked:
+            return
+        self._cute_probe_checked = True
+        try:
+            include = cute_index.discover_include()
+        except cute_api.CuteIndexError:
+            # The index error is reported when a mapped technique asks for
+            # a card; without headers there is nothing to probe.
+            return
+        error = cute_probe.probe(str(include), self.gpu_sm)
+        if not error:
+            return
+        self._cute_probe_message = (
+            f"CuTe mainloop probe failed on {self.gpu_sm} with the installed "
+            f"CUTLASS: {error}. CuTe cards are disabled for this run. Upgrade "
+            "CUTLASS to 4.x (3.5.1 has a host/device mismatch in "
+            "make_gmma_desc) or keep the PTX form."
+        )
+        self.agent_logger.error(self._cute_probe_message)
+
     # ------------------------------------------------------------------
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
             raise RuntimeError("initialize() must be called before run()")
+        self._check_cute_capability()
         current_code = self.init_code
         current_e2e = (
             self.current_e2e
@@ -1087,6 +1121,11 @@ class KernelAgent:
             step_phase = "generate"
             identical_note = ""
             try:
+                cute_card = (
+                    self._cute_probe_message
+                    if self._cute_probe_message
+                    else cute_api.card_for(self.gpu_sm, [choice.name])
+                )
                 candidate_code = await selection.generate(
                     kb=self.knowledge,
                     chat=self.chat,
@@ -1103,9 +1142,7 @@ class KernelAgent:
                     verification_warning=self._verification_warning(),
                     attempt_context=self._attempt_context(choice.name),
                     attempt_diff=self._attempt_diff(choice.name),
-                    cute_card=cute_api.card_for(
-                        self.gpu_sm, [choice.name]
-                    ),
+                    cute_card=cute_card,
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code

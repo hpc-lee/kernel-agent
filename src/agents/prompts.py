@@ -1178,8 +1178,10 @@ def build_generation_prompt(
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
-    card_with_example = bool(cute_card) and (
-        "## Code Example" in generation_excerpt
+    card_with_example = (
+        bool(cute_card)
+        and "These are the exact declarations" in cute_card
+        and "## Code Example" in generation_excerpt
     )
     example_warning = (
         "Any code example inside the technique document is a "

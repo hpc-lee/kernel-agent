@@ -1080,7 +1080,14 @@ class PromptBoundaryTests(unittest.TestCase):
             gpu_info=GPU,
         )
         with_card = build_generation_prompt(
-            **common, cute_card="- gemm: gemm(...)"
+            **common,
+            cute_card=(
+                "Target SM: sm_86. Only declarations valid for this target "
+                "are listed.\n"
+                "These are the exact declarations available in the installed "
+                "CUTLASS/CuTe; use these names and signatures.\n"
+                "- gemm: gemm(...)"
+            ),
         )
         warning = next(
             section.text
@@ -1113,6 +1120,34 @@ class PromptBoundaryTests(unittest.TestCase):
             "The CuTe call sequence in the mapping table is the exception",
             without_warning,
         )
+
+    def test_probe_failure_text_does_not_trigger_the_card_notes(self):
+        prompt = build_generation_prompt(
+            self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="## Code Example\ncute::gemm(...)",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            cute_card=(
+                "CuTe mainloop probe failed on sm_90a with the installed "
+                "CUTLASS: boom. CuTe cards are disabled for this run."
+            ),
+        )
+        self.assertNotIn(
+            "The CuTe call sequence in the mapping table is the exception",
+            prompt.text,
+        )
+        self.assertNotIn("If you follow the CuTe mapping", prompt.text)
+        card = next(
+            section.text
+            for section in prompt.sections
+            if section.name == "CUTE API CARD"
+        )
+        self.assertTrue(card.startswith("CuTe mainloop probe failed"))
 
     def test_cutlass_rules_do_not_name_an_architecture(self):
         self.assertNotIn("SM90_", CUTLASS_RULES)

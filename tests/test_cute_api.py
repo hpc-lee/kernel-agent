@@ -56,7 +56,9 @@ class RuntimeCardTests(unittest.TestCase):
             encoding="utf-8",
         )
         (self.include / "cute/arch/mma_sm90.hpp").write_text(
-            "struct SM90_64x128x8_F32TF32TF32_SS_TN\n{\n};\n",
+            "struct SM90_64x128x8_F32TF32TF32_SS_TN\n{\n};\n"
+            "struct SM90_64x128x16_F32F16F16_SS\n{\n};\n"
+            "struct SM90_64x128x16_F32BF16BF16_SS\n{\n};\n",
             encoding="utf-8",
         )
         (self.include / "cute/arch/mma_sm100_umma.hpp").write_text(
@@ -232,6 +234,56 @@ class RuntimeCardTests(unittest.TestCase):
             "CUTLASS/CuTe",
             card,
         )
+
+    def test_sm90_without_the_a_suffix_gets_atoms_and_a_note(self):
+        card = cute_api.card_for("sm_90", ["wgmma_async"])
+        self.assertNotIn("No CuTe atom is available", card)
+        self.assertIn(
+            "sm_90 without the 'a' suffix cannot use the wgmma/TMA atoms",
+            card,
+        )
+        self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", card)
+
+    def test_sm90_ss_atoms_without_majors_get_a_binding_hint(self):
+        card = cute_api.card_for("sm_90a", ["wgmma_async"])
+        f16 = next(
+            line
+            for line in card.splitlines()
+            if line.startswith("- SM90_64x128x16_F32F16F16_SS:")
+        )
+        self.assertIn("<GMMA::Major::K, GMMA::Major::K>{}", f16)
+        bf16 = next(
+            line
+            for line in card.splitlines()
+            if line.startswith("- SM90_64x128x16_F32BF16BF16_SS:")
+        )
+        self.assertIn(
+            "requires explicit GMMA::Major template arguments", bf16
+        )
+
+    def test_atoms_render_between_partitions_and_algorithms(self):
+        card = cute_api.card_for("sm_86", ["wgmma_async"])
+        partition = card.index("thr_mma.partition_A")
+        atom = card.index("- SM80_16x8x8_F32TF32TF32F32_TN")
+        algorithm = card.index("- gemm:")
+        self.assertLess(partition, atom)
+        self.assertLess(atom, algorithm)
+
+    def test_cutoff_keeps_atoms_before_layout_algebra(self):
+        (self.include / "cute/layout2.hpp").write_text(
+            "\n".join(
+                f"layout_pad{i}(int value);" for i in range(60)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        names = cute_api.ALLOWLIST + tuple(
+            f"layout_pad{i}" for i in range(60)
+        )
+        with patch.object(cute_api, "ALLOWLIST", names):
+            card = cute_api.card_for("sm_86", ["wgmma_async"])
+        self.assertLessEqual(len(card.splitlines()), 45)
+        self.assertIn("SM80_16x8x8_F32TF32TF32F32_TN", card)
+        self.assertNotIn("layout_pad59", card)
 
     def test_atom_lines_carry_a_note_and_header(self):
         card = cute_api.card_for("sm_86", ["cp_async_pipelining"])

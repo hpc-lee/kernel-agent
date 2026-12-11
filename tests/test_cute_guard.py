@@ -13,8 +13,19 @@ class CuteGuardTests(unittest.TestCase):
             cute_api, "first_atom", side_effect=first_atom
         )
         self.patch.start()
+        self.atoms = patch.object(
+            cute_api,
+            "available_atoms",
+            return_value={
+                "SM80_SAFE_ATOM",
+                "SM90_64x128x8_F32TF32TF32_SS_TN",
+                "SM90_64x128x16_F32F16F16_SS",
+            },
+        )
+        self.atoms.start()
 
     def tearDown(self):
+        self.atoms.stop()
         self.patch.stop()
 
     def test_cute_call_without_a_skeleton_is_flagged(self):
@@ -57,3 +68,29 @@ class CuteGuardTests(unittest.TestCase):
         self.assertIsNone(
             cute_guard.check("using A = SM80_SAFE_ATOM;\n", "sm_86")
         )
+
+    def test_comments_are_ignored(self):
+        code = (
+            "// Never call cute::gemm without a TiledMMA.\n"
+            "__global__ void k() {}\n"
+        )
+        self.assertIsNone(cute_guard.check(code, "sm_86"))
+
+    def test_bare_calls_count_under_using_namespace_cute(self):
+        code = (
+            "using namespace cute;\n"
+            "__global__ void k(){ gemm(mma, tCrA, tCrB, tCrC); }\n"
+        )
+        issue = cute_guard.check(code, "sm_86")
+        self.assertIn(
+            "CuTe call without a TiledMMA/Tensor skeleton", issue
+        )
+
+    def test_unknown_atom_suggests_the_nearest_valid_name(self):
+        issue = cute_guard.check(
+            "using A = SM90_64x128x8_F32TF32TF32_ST;\n", "sm_90a"
+        )
+        self.assertIn(
+            "Unknown CuTe atom SM90_64x128x8_F32TF32TF32_ST", issue
+        )
+        self.assertIn("SM90_64x128x8_F32TF32TF32_SS_TN", issue)

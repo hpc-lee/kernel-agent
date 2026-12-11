@@ -60,6 +60,7 @@ ALLOWLIST = (
     "SM80_CP_ASYNC_CACHEGLOBAL",
     "SM90_64x128x8_F32TF32TF32_SS_TN",
     "SM90_64x128x16_F32F16F16_SS",
+    "SM90_64x128x16_F32BF16BF16_SS",
     "SM90_TMA_LOAD",
     "SM90_TMA_LOAD_MULTICAST",
     "SM90_TMA_STORE",
@@ -77,6 +78,7 @@ _COMPATIBLE_ARCHES = {
     "sm_80": frozenset({"generic", "sm80"}),
     "sm_86": frozenset({"generic", "sm80"}),
     "sm_89": frozenset({"generic", "sm80"}),
+    "sm_90": frozenset({"generic", "sm90"}),
     "sm_90a": frozenset({"generic", "sm90"}),
     "sm_100a": frozenset({"generic", "sm100"}),
     "sm_120": frozenset({"generic", "sm120"}),
@@ -186,6 +188,10 @@ _ATOM_NOTES = {
     "SM90_64x128x8_F32TF32TF32_SS_TN": (
         "tf32, m64n128k8, A row-major B col-major, shared-shared"
     ),
+    "SM90_64x128x16_F32F16F16_SS": (
+        "fp16/bf16, m64n128k16; template args have no default - write "
+        "SM90_64x128x16_F32F16F16_SS<GMMA::Major::K, GMMA::Major::K>{}"
+    ),
     "SM90_TMA_LOAD": "bulk tensor load gmem->smem, needs mbarrier",
     "SM90_TMA_STORE": "bulk tensor store smem->gmem",
     "SM100_MMA_TF32_SS": "tcgen05 tf32, single-SM, shared-shared",
@@ -213,12 +219,26 @@ def _clip_signature(signature: str) -> str:
     return signature
 
 
+def _needs_major_hint(name: str) -> bool:
+    """SM90 atoms without a _TN/_NT suffix have no default majors."""
+    return (
+        name.startswith("SM90_")
+        and not name.endswith(("_TN", "_NT"))
+        and name.endswith(("_SS", "_RS"))
+    )
+
+
 def _render_line(entry: dict) -> str:
     name = entry["name"]
     if name in _MEMBER_METHODS:
         return _MEMBER_METHODS[name]
     if entry.get("family") in ("mma_atom", "copy_atom"):
         note = _ATOM_NOTES.get(name) or f"struct {name}"
+        if _needs_major_hint(name) and (
+            "requires explicit GMMA::Major" not in note
+            and "template args have no default" not in note
+        ):
+            note += "  requires explicit GMMA::Major template arguments"
         header = entry.get("header")
         return f"- {name}: {note}  [{header}]" if header else f"- {name}: {note}"
     return f"- {name}: {_clip_signature(entry['signature'])}"
@@ -231,22 +251,28 @@ def _cutoff_priority(entry: dict) -> int:
         return 0
     if name.startswith(("partition_", "make_fragment_")):
         return 1
-    if family == "algorithm":
-        return 2
     if family in ("mma_atom", "copy_atom"):
+        return 2
+    if family == "algorithm":
         return 3
     return 4
 
 
 def _card_header(sm: str) -> str:
-    return (
+    lines = [
         f"Target SM: {sm}. Only declarations valid for this target are "
-        "listed.\n"
+        "listed.",
         "These are the exact declarations available in the installed "
-        "CUTLASS/CuTe; use these names and signatures.\n"
+        "CUTLASS/CuTe; use these names and signatures.",
         "This card lists the most-used declarations, not the whole library "
-        "- other CUTLASS/CuTe headers remain allowed.\n"
-    )
+        "- other CUTLASS/CuTe headers remain allowed.",
+    ]
+    if sm == "sm_90":
+        lines.append(
+            "sm_90 without the 'a' suffix cannot use the wgmma/TMA atoms; "
+            "they require sm_90a."
+        )
+    return "\n".join(lines) + "\n"
 
 
 def _selected(entry: dict, families: set[str]) -> bool:
@@ -329,6 +355,18 @@ def first_atom(sm: str) -> str:
         ):
             return str(entry["name"])
     return ""
+
+
+def available_atoms(sm: str) -> set[str]:
+    """Atom names usable on the target according to the runtime index."""
+    compatible = _COMPATIBLE_ARCHES.get(sm, frozenset({"generic"}))
+    return {
+        str(entry["name"])
+        for entry in cute_index.build_index(ALLOWLIST)
+        if entry.get("arch") in compatible
+        and entry.get("family") in ("mma_atom", "copy_atom")
+        and entry.get("name")
+    }
 
 
 _KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"
