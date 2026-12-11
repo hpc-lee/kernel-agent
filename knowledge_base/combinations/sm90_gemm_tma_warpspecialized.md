@@ -51,11 +51,19 @@ mbarrier / bulk-tensor PTX helpers verbatim:
 ## Implementation Notes
 
 ### CuTe mapping
-- Atom: SM90_64x128x8_F32TF32TF32_SS_TN (TF32, 64x128x8, SS_TN); SM90_64x128x16_F32F16F16_SS for fp16/bf16.
-- Skeleton: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm.
-- Load: make_tma_atom(SM90_TMA_LOAD{}, gA, smem_layout) for A and B, with SM90_TMA_LOAD_MULTICAST when the cluster multicast mask applies; make_tma_copy packages the map.
-- Sync: PipelineTmaAsync full/empty mbarrier phases are the sole producer-consumer handoff; the consumer releases the previous stage after its wgmma batch.
-- Scope: this is the CuTe variant; the PTX description above remains the authoritative statement of the instruction semantics - do not mix the two.
+The call sequence is the same on every architecture; only the atom and the load primitive change. Read the row that matches the compile target - this section is not tied to one GPU.
+
+| Target | Atom (tf32 / fp16) | Load |
+| --- | --- | --- |
+| sm_80 / sm_86 / sm_89 | SM80_16x8x8_F32TF32TF32F32_TN / SM80_16x8x16_F32F16F16F32_TN | make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) then cp_async_wait<Stages-1>() |
+| sm_90a | SM90_64x128x8_F32TF32TF32_SS_TN / SM90_64x128x16_F32F16F16_SS | make_tma_atom(SM90_TMA_LOAD{}, ...) with a per-stage mbarrier |
+| sm_100a (CUTLASS 4.x) | SM100_MMA_TF32_SS / SM100_MMA_F16BF16_SS | SM100_TMA_2SM_LOAD |
+| sm_120 (CUTLASS 4.x) | SM120_16x8x32_TN | make_tiled_copy(SM80_CP_ASYNC_CACHEALWAYS{}) |
+
+- On a target without TMA, the cp.async row is the load path; do not emulate TMA with inline PTX.
+- Skeleton on every row: make_tiled_mma(atom) -> thr_mma.partition_A(sA) / partition_B(sB) -> partition_fragment_C -> cute::gemm
+- If the target has no tensor-core path at all, keep the scalar/vectorized form described above; do not force an atom onto it.
+- Scope: this is the CuTe variant; the PTX description above remains authoritative for instruction semantics - do not mix the two.
 
 ## Code Example
 

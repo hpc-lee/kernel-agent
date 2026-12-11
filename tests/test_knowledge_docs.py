@@ -26,6 +26,16 @@ SCOPED_DOCS = {
 
 MAPPING_HEADING = "\n### CuTe mapping\n"
 ATOM = re.compile(r"SM\d+_[A-Za-z0-9_]+")
+ARCH_FAMILIES = (
+    (re.compile(r"sm_8\d", re.I), "sm_8x"),
+    (re.compile(r"sm_9\d", re.I), "sm_9x"),
+    (re.compile(r"sm_10\d", re.I), "sm_10x"),
+    (re.compile(r"sm_12\d", re.I), "sm_12x"),
+)
+GPU_MODELS = re.compile(
+    r"\b(?:A40|A100|H100|H200|H800|B100|B200|B300|L40S?|RTX)\b",
+    re.I,
+)
 
 
 class KnowledgeDocCuTeMappingTests(unittest.TestCase):
@@ -97,3 +107,43 @@ class KnowledgeDocCuTeMappingTests(unittest.TestCase):
             mapping = text[bounds[0] : bounds[1]]
             for atom in ATOM.findall(mapping):
                 self.assertIn(atom, self.verified, f"{name}: {atom}")
+
+    def test_mapping_spans_multiple_architectures(self):
+        for name, text in self.docs.items():
+            bounds = self.mapping_bounds(text)
+            if bounds is None:
+                continue
+            mapping = text[bounds[0] : bounds[1]]
+            families = {
+                label
+                for pattern, label in ARCH_FAMILIES
+                if pattern.search(mapping)
+            }
+            self.assertGreaterEqual(
+                len(families),
+                2,
+                f"{name}: expected at least two arch families, got {families}",
+            )
+
+    def test_mapping_has_a_fallback_bullet(self):
+        for name, text in self.docs.items():
+            bounds = self.mapping_bounds(text)
+            if bounds is None:
+                continue
+            mapping = text[bounds[0] : bounds[1]].lower()
+            self.assertTrue(
+                "no tensor-core" in mapping or "no tma" in mapping,
+                f"{name}: missing fallback bullet",
+            )
+
+    def test_mapping_has_no_gpu_model_names(self):
+        for name, text in self.docs.items():
+            bounds = self.mapping_bounds(text)
+            if bounds is None:
+                continue
+            mapping = text[bounds[0] : bounds[1]]
+            self.assertEqual(
+                GPU_MODELS.findall(mapping),
+                [],
+                f"{name}: GPU model name in the mapping",
+            )
