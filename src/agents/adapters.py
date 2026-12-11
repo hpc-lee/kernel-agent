@@ -216,8 +216,11 @@ async def _post_once(
                     response.status, reason, message, full_message
                 )
             # A positive nvcc/rule-check diagnostic: a real code failure.
-            error = error_cls(message)
-            error.full_message = full_message
+            # Extraction reads str(exc); clipping is display-only, so the
+            # exception must carry the verbatim text.
+            full = full_message or message
+            error = error_cls(full)
+            error.full_message = full
             raise error
         return body
 

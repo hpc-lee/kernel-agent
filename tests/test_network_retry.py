@@ -117,6 +117,22 @@ class NetworkRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.calls), 2)
         sleep.assert_awaited_once()
 
+    async def test_diagnostic_exception_carries_the_verbatim_full_message(self):
+        message = "cuda_model.cu(12): error: bad thing\n" + "m" * 64000
+        full = "cuda_model.cu(12): error: bad thing\n" + "f" * 200000
+        body = json.dumps(
+            {"message": message, "full_message": full}
+        ).encode("utf-8")
+        session = _FakeSession([_FakeResponse(400, body)])
+        with patch.object(TCPClient, "get_session", return_value=session):
+            with self.assertRaises(LintError) as ctx:
+                await lint_cu(
+                    self.driver, self.cuda, "sm_86", job_name="full"
+                )
+        self.assertGreater(len(str(ctx.exception)), 100000)
+        self.assertEqual(ctx.exception.full_message, full)
+        self.assertEqual(len(ctx.exception.full_message), len(full))
+
     async def test_compile_retries_then_raises_network_error(self):
         session = _FakeSession(
             [aiohttp.ClientConnectionError("down")] * 3
