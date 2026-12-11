@@ -349,26 +349,54 @@ def _extract(
     functions = entry.get("functions") or []
     if not functions:
         return None
-    present = set(same) & set(_ATOM.findall(text))
-    preferred = [
-        atom for atom in (atoms or ()) if atom in present
-    ]
-    pool = preferred or sorted(present)
-    if not pool:
-        return None
-    pool.sort(key=lambda atom: (text.find(atom), atom))
-    atom = pool[0]
-    atom_line = text.count("\n", 0, text.find(atom)) + 1
-    function = next(
-        (
-            item
-            for item in functions
-            if item["start"] <= atom_line <= item["end"]
-        ),
-        None,
-    )
+
+    def line_of(atom: str) -> int | None:
+        position = text.find(atom)
+        if position < 0:
+            return None
+        return text.count("\n", 0, position) + 1
+
+    def holds(function: dict, atom: str) -> bool:
+        line = line_of(atom)
+        return (
+            line is not None
+            and function["start"] <= line <= function["end"]
+        )
+
+    # The anchor is a same-family usage example, potentially with a
+    # different tile size; it is a call-shape reference, not a copyable
+    # implementation.
+    function = None
+    for atom in atoms or ():
+        if atom not in text:
+            continue
+        function = next(
+            (item for item in functions if holds(item, atom)), None
+        )
+        if function is not None:
+            break
     if function is None:
-        function = functions[0]
+        for atom in same:
+            if atom not in text:
+                continue
+            function = next(
+                (item for item in functions if holds(item, atom)),
+                None,
+            )
+            if function is not None:
+                break
+    if function is None and (
+        entry.get("has_tiled_mma") or entry.get("has_gemm")
+    ):
+        function = max(
+            functions,
+            key=lambda item: (
+                item["end"] - item["start"],
+                -item["start"],
+            ),
+        )
+    if function is None:
+        return None
     lines = text.splitlines()
     includes = []
     for line in lines:
@@ -402,14 +430,16 @@ def _extract(
 
 def reference_for(
     sm: str,
-    family: int | None = None,
     atoms: set[str] | None = None,
+    family: int | None = None,
 ) -> tuple[str, str]:
     """Best installed example for ``sm``; ``("", "")`` when there is none.
 
-    ``family`` and ``atoms`` normally come from the card (so the anchor
-    matches the atoms the card offers).  Without them the family is derived
-    from the target's decade and the atoms present in the example tree.
+    ``atoms`` and ``family`` normally come from the card (so the anchor
+    matches the family the card offers).  A requested atom is a preference,
+    not a filter: the same family with another tile size is a valid anchor.
+    Without them the family is derived from the target's decade and the
+    atoms present in the example tree.
     """
     root = _include_root()
     if root is None:
