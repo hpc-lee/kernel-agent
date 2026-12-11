@@ -41,8 +41,6 @@ Your job is to fix the defect ONLY:
 - Do NOT include torch/ATen headers or call torch::/at:: APIs, and do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUB, Thrust, NCCL, or any vendor library. Use only the CUDA runtime, the C++ standard library, compiler intrinsics, and inline PTX.
 - CUTLASS and CuTe ARE allowed as header-only building blocks (layout algebra, copy atoms, MMA atoms, pipeline helpers), NOT as a finished operator.
 - Do NOT call a device-level implementation that performs the operator for you (cutlass::gemm::device::Gemm, cutlass::conv::*, or any collective that computes the whole result) - that is a vendor library call in disguise.
-- CuTe atoms are not functions you call on raw pointers: build the TiledMMA and Tensor skeleton first (make_tiled_mma, make_tensor, make_fragment_like), partition the tensors, then call cute::gemm / cute::copy / cute::clear.
-- Atom names are exact: the Hopper tf32 wgmma atom is SM90_64x128x8_F32TF32TF32_SS_TN (the _TN suffix is part of the name); a missing suffix fails as "identifier is undefined".
 - Change the minimum necessary to clear the error and pass validation. The rest of the code is presumed correct — leave it byte-for-byte identical where it is not implicated in the error.
 - Budget your analysis: reason about the code directly, settle on the most probable defect, fix it, and answer. Do NOT hand-simulate every thread/block interleaving or enumerate every alternative hypothesis. Keep the thinking short so the full corrected code fits the output limit.
 

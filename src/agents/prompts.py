@@ -47,14 +47,7 @@ CUTLASS_RULES = (
     "- Do NOT call a device-level implementation that performs the operator "
     "for you (cutlass::gemm::device::Gemm, cutlass::conv::*, or any "
     "collective that computes the whole result) - that is a vendor library "
-    "call in disguise.\n"
-    "- CuTe atoms are not functions you call on raw pointers: build the "
-    "TiledMMA and Tensor skeleton first (make_tiled_mma, make_tensor, "
-    "make_fragment_like), partition the tensors, then call cute::gemm / "
-    "cute::copy / cute::clear.\n"
-    "- Atom names are exact: the Hopper tf32 wgmma atom is "
-    "SM90_64x128x8_F32TF32TF32_SS_TN (the _TN suffix is part of the name); "
-    "a missing suffix fails as \"identifier is undefined\"."
+    "call in disguise."
 )
 
 
@@ -1185,6 +1178,23 @@ def build_generation_prompt(
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
+    card_with_example = bool(cute_card) and (
+        "## Code Example" in generation_excerpt
+    )
+    example_warning = (
+        "Any code example inside the technique document is a "
+        "WHOLE-KERNEL illustration for context only — adapt only the "
+        "technique's idea to this file; do not copy example "
+        "scaffolding (entry functions, harness setup) into the file."
+        if "## Code Example" in generation_excerpt
+        else ""
+    )
+    if card_with_example:
+        example_warning += (
+            " The CuTe call sequence in the mapping table is the exception: "
+            "that structure is what you are meant to reuse - copy the order, "
+            "not the entry function or harness setup of the example."
+        )
     sections = [
         _section(
             "ROLE",
@@ -1214,9 +1224,14 @@ def build_generation_prompt(
         _section(
             "CUTE API CARD",
             (
-                "These are the exact declarations available in the installed "
-                "CUTLASS/CuTe. Use these names and signatures; do not invent "
-                "atom names.\n" + cute_card
+                cute_card
+                + (
+                    "\nIf you follow the CuTe mapping, treat the PTX fragment "
+                    "in the technique document as semantics only - do not "
+                    "transcribe its register handling."
+                    if card_with_example
+                    else ""
+                )
             )
             if cute_card
             else "",
@@ -1239,17 +1254,7 @@ def build_generation_prompt(
             "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",
             attempt_context,
         ),
-        _section(
-            "EXAMPLE WARNING",
-            (
-                "Any code example inside the technique document is a "
-                "WHOLE-KERNEL illustration for context only — adapt only the "
-                "technique's idea to this file; do not copy example "
-                "scaffolding (entry functions, harness setup) into the file."
-                if "## Code Example" in generation_excerpt
-                else ""
-            ),
-        ),
+        _section("EXAMPLE WARNING", example_warning),
         _section(
             "PARAMETERIZE FOR THIS OPERATOR",
             "Choose block size, tile depth, unroll factor and launch geometry "

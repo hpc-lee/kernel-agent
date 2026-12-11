@@ -85,6 +85,14 @@ class RuntimeCardTests(unittest.TestCase):
             "{\n}\n",
             encoding="utf-8",
         )
+        (self.include / "cute/tensor.hpp").write_text(
+            "make_tensor(Tensor<Layout<Shape<_1,_2,_3,_4,_5,_6>, "
+            "Stride<_1,_2,_3,_4,_5,_6>> const& tensor, "
+            "Tensor<Layout<Shape<_7,_8,_9,_10,_11,_12>, "
+            "Stride<_7,_8,_9,_10,_11,_12>> const& other)\n"
+            "{\n}\n",
+            encoding="utf-8",
+        )
 
     def test_extracts_name_signature_header_arch_and_family(self):
         entries = {
@@ -131,6 +139,45 @@ class RuntimeCardTests(unittest.TestCase):
         self.assertNotIn("SM80_16x8x8", card)
         self.assertIn("make_tiled_mma", card)
         self.assertIn("gemm", card)
+
+    def test_card_starts_with_the_target_header(self):
+        card = cute_api.card_for("sm_86", ["wgmma_async"])
+        self.assertTrue(
+            card.startswith(
+                "Target SM: sm_86. Only declarations valid for this target "
+                "are listed."
+            )
+        )
+        self.assertIn("not the whole library", card)
+        self.assertIn(
+            "These are the exact declarations available in the installed "
+            "CUTLASS/CuTe",
+            card,
+        )
+
+    def test_atom_lines_carry_a_note_and_header(self):
+        card = cute_api.card_for("sm_86", ["cp_async_pipelining"])
+        line = next(
+            line
+            for line in card.splitlines()
+            if line.startswith("- SM80_CP_ASYNC_CACHEALWAYS:")
+        )
+        self.assertIn("cp.async gmem->smem", line)
+        self.assertIn("[cute/arch/copy_sm80.hpp]", line)
+
+    def test_long_signatures_are_clipped_at_a_template_boundary(self):
+        card = cute_api.card_for(
+            "sm_86", ["shared_memory_tiled_swizzle"]
+        )
+        line = next(
+            line
+            for line in card.splitlines()
+            if line.startswith("- make_tensor:")
+        )
+        self.assertTrue(line.endswith(" ..."))
+        body = line[:-4].rstrip()
+        self.assertFalse(body.endswith("<"))
+        self.assertTrue(body.endswith(")") or body.endswith(">"))
 
     def test_card_is_capped_at_45_lines(self):
         names = tuple(f"clear{i}" for i in range(60))

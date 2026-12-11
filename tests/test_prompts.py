@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from src.agents.knowledge import KnowledgeBase
 from src.agents.prompts import (
+    CUTLASS_RULES,
     POLICIES,
     _short_strategy_excerpt,
     build_bottleneck_prompt,
@@ -1058,14 +1059,63 @@ class PromptBoundaryTests(unittest.TestCase):
             for section in prompt.sections
             if section.name == "CUTE API CARD"
         )
-        self.assertTrue(
-            section.text.startswith(
-                "These are the exact declarations available in the installed "
-                "CUTLASS/CuTe. Use these names and signatures; do not invent "
-                "atom names."
-            )
+        self.assertEqual(
+            section.text,
+            "- make_tensor: make_tensor(Iterator const& ptr)",
         )
-        self.assertIn("- make_tensor:", section.text)
+        self.assertNotIn(
+            "These are the exact declarations", section.text
+        )
+
+    def test_example_warning_exempts_the_cute_call_sequence(self):
+        common = dict(
+            kb=self.kb,
+            bottleneck="high_level_inefficiency",
+            route="kernel",
+            evidence=EVIDENCE,
+            technique_name="wgmma_async",
+            generation_excerpt="## Code Example\ncute::gemm(...)",
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+        )
+        with_card = build_generation_prompt(
+            **common, cute_card="- gemm: gemm(...)"
+        )
+        warning = next(
+            section.text
+            for section in with_card.sections
+            if section.name == "EXAMPLE WARNING"
+        )
+        self.assertIn(
+            "The CuTe call sequence in the mapping table is the exception: "
+            "that structure is what you are meant to reuse",
+            warning,
+        )
+        card = next(
+            section.text
+            for section in with_card.sections
+            if section.name == "CUTE API CARD"
+        )
+        self.assertIn(
+            "If you follow the CuTe mapping, treat the PTX fragment in the "
+            "technique document as semantics only",
+            card,
+        )
+
+        without_card = build_generation_prompt(**common)
+        without_warning = next(
+            section.text
+            for section in without_card.sections
+            if section.name == "EXAMPLE WARNING"
+        )
+        self.assertNotIn(
+            "The CuTe call sequence in the mapping table is the exception",
+            without_warning,
+        )
+
+    def test_cutlass_rules_do_not_name_an_architecture(self):
+        self.assertNotIn("SM90_", CUTLASS_RULES)
 
     def test_generation_without_a_cute_card_omits_the_section(self):
         prompt = build_generation_prompt(

@@ -99,6 +99,58 @@ TECHNIQUE_FAMILIES = {
 _FAMILY_ORDER = ("mma_atom", "copy_atom", "algorithm", "core")
 _MAX_LINES = 45
 _MAX_CHARS = 6000
+_SIGNATURE_LIMIT = 150
+
+# Short semantics for the atoms that appear most often in a card.  Atoms
+# without a note fall back to their declaration line.
+_ATOM_NOTES = {
+    "SM80_16x8x8_F32TF32TF32F32_TN": (
+        "tf32, m16n8k8, A row-major B col-major"
+    ),
+    "SM80_16x8x4_F32TF32TF32F32_TN": "tf32, m16n8k4",
+    "SM80_CP_ASYNC_CACHEALWAYS": "cp.async gmem->smem, 16B per thread",
+    "SM80_CP_ASYNC_CACHEGLOBAL": "cp.async gmem->smem, 16B, bypass L1",
+    "SM90_64x128x8_F32TF32TF32_SS_TN": (
+        "tf32, m64n128k8, A row-major B col-major, shared-shared"
+    ),
+    "SM90_TMA_LOAD": "bulk tensor load gmem->smem, needs mbarrier",
+    "SM90_TMA_STORE": "bulk tensor store smem->gmem",
+    "SM100_MMA_TF32_SS": "tcgen05 tf32, single-SM, shared-shared",
+    "SM100_MMA_F16BF16_SS": "tcgen05 fp16/bf16, single-SM",
+    "SM100_TMA_2SM_LOAD": "bulk tensor load for 2-SM pairs",
+    "SM120_16x8x32_TN": "tf32, m16n8k32",
+}
+
+
+def _clip_signature(signature: str) -> str:
+    """Trim a long signature at a completed ')' or '>', never mid-template."""
+    if len(signature) <= _SIGNATURE_LIMIT:
+        return signature
+    window = signature[:_SIGNATURE_LIMIT]
+    cut = max(window.rfind(")"), window.rfind(">"))
+    if cut < 0:
+        return signature
+    return signature[: cut + 1] + " ..."
+
+
+def _render_line(entry: dict) -> str:
+    name = entry["name"]
+    if entry.get("family") in ("mma_atom", "copy_atom"):
+        note = _ATOM_NOTES.get(name) or f"struct {name}"
+        header = entry.get("header")
+        return f"- {name}: {note}  [{header}]" if header else f"- {name}: {note}"
+    return f"- {name}: {_clip_signature(entry['signature'])}"
+
+
+def _card_header(sm: str) -> str:
+    return (
+        f"Target SM: {sm}. Only declarations valid for this target are "
+        "listed.\n"
+        "These are the exact declarations available in the installed "
+        "CUTLASS/CuTe; use these names and signatures.\n"
+        "This card lists the most-used declarations, not the whole library "
+        "- other CUTLASS/CuTe headers remain allowed.\n"
+    )
 
 
 def _selected(entry: dict, families: set[str]) -> bool:
@@ -143,32 +195,40 @@ def card_for(sm: str, techniques: list[str]) -> str:
     chosen.sort(
         key=lambda entry: priority.get(entry.get("family"), len(_FAMILY_ORDER))
     )
-    lines: list[str] = []
-    used = 0
+    lines = _card_header(sm).rstrip("\n").splitlines() + [""]
+    header_count = len(lines)
+    used = sum(len(line) + 1 for line in lines)
+    entry_lines = 0
     for entry in chosen:
         if len(lines) >= _MAX_LINES:
             break
-        line = f"- {entry['name']}: {entry['signature']}"
+        line = _render_line(entry)
         if used + len(line) + 1 > _MAX_CHARS:
             break
         lines.append(line)
         used += len(line) + 1
+        entry_lines += 1
     atom_requested = bool(families & {"mma_atom", "copy_atom"})
     has_atom = any(
         entry.get("family") in ("mma_atom", "copy_atom")
         for entry in viable
     )
+    hint_added = False
     if atom_requested and not has_atom:
         hint = (
             f"No CuTe atom is available for {sm} in the installed CUTLASS; "
             "keep the PTX form for this target."
         )
-        while lines and (
+        while len(lines) > header_count and (
             len(lines) >= _MAX_LINES
             or used + len(hint) + 1 > _MAX_CHARS
         ):
             used -= len(lines.pop()) + 1
+            entry_lines -= 1
         lines.append(hint)
+        hint_added = True
+    if entry_lines == 0 and not hint_added:
+        return ""
     return "\n".join(lines)
 
 
