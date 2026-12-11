@@ -615,7 +615,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         card_for.assert_called_once()
         self.assertEqual(
             generate.await_args.kwargs["cute_card"],
-            "Target SM: sm_86 card",
+            "Target SM: sm_86 card\n"
+            "verified on this host: gemm accepts smem operands",
         )
 
     async def test_cute_scope_injects_the_installed_example(self):

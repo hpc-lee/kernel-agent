@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -41,8 +42,9 @@ class CuteProbeTests(unittest.TestCase):
         self.assertIn("tfloat32_t* a", source)
         self.assertIn("Layout_K_SW128_Atom<tfloat32_t>", source)
         self.assertIn("thr_mma.partition_A(sA)", source)
-        self.assertIn("thr_mma.partition_fragment_C(sC)", source)
-        self.assertIn("gemm(tiled_mma, tCrA, tCrB, tCrC)", source)
+        self.assertIn("partition_fragment_C(tiled_mma, make_shape", source)
+        self.assertNotIn("gemm(", source)
+        self.assertNotIn("partition_fragment_A", source)
 
     def test_sm80_probe_uses_a_non_template_atom(self):
         with patch.object(cute_probe, "_family", return_value=80):
@@ -108,6 +110,70 @@ class CuteProbeTests(unittest.TestCase):
         self.assertEqual(result, message)
         self.assertTrue(cute_probe.is_unverified(result))
         self.assertTrue(logger.warning.called)
+
+    def test_gate_source_has_no_gemm_or_fragment_partition(self):
+        with patch.object(cute_probe, "_family", return_value=90):
+            source = cute_probe._probe_source("sm_90a")
+        self.assertNotIn("gemm(", source)
+        self.assertNotIn("partition_fragment_A", source)
+        self.assertIn("partition_fragment_C", source)
+        self.assertIn("__global__", source)
+
+    def test_verified_shape_is_none_without_a_cache(self):
+        with self.fake_nvcc("exit 0"):
+            self.assertIsNone(
+                cute_probe.verified_shape(str(self.include), "sm_90a")
+            )
+
+    def test_verified_shape_is_none_after_a_gate_failure(self):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc("exit 1"):
+            self.assertIsNotNone(
+                cute_probe.probe(str(self.include), "sm_90a")
+            )
+            self.assertIsNone(
+                cute_probe.verified_shape(str(self.include), "sm_90a")
+            )
+
+    def test_verified_shape_records_the_smem_mainloop(self):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc("exit 0"):
+            self.assertIsNone(
+                cute_probe.probe(str(self.include), "sm_90a")
+            )
+            self.assertEqual(
+                cute_probe.verified_shape(str(self.include), "sm_90a"),
+                "smem",
+            )
+
+    def test_verified_shape_records_the_fragment_mainloop(self):
+        body = (
+            'if [ "$1" = "--version" ]; then echo fake; exit 0; fi\n'
+            'case "$*" in\n'
+            '  *_smem.cu*) exit 1 ;;\n'
+            '  *) exit 0 ;;\n'
+            "esac"
+        )
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc(body):
+            self.assertIsNone(
+                cute_probe.probe(str(self.include), "sm_90a")
+            )
+            self.assertEqual(
+                cute_probe.verified_shape(str(self.include), "sm_90a"),
+                "fragment",
+            )
+
+    def test_probe_cache_holds_gate_smem_and_fragment(self):
+        with patch.object(cute_probe, "_family", return_value=90), \
+                self.fake_nvcc("exit 0"):
+            cute_probe.probe(str(self.include), "sm_90a")
+        cached = list(self.cache.glob("probe_*.json"))
+        self.assertEqual(len(cached), 1)
+        data = json.loads(cached[0].read_text(encoding="utf-8"))
+        self.assertIn("error", data)
+        self.assertIn("smem", data)
+        self.assertIn("fragment", data)
 
     def test_probe_failure_returns_the_first_error_line(self):
         with patch.object(cute_probe, "_family", return_value=90), \

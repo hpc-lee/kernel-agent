@@ -149,6 +149,7 @@ class KernelAgent:
         self._cute_probe_checked = False
         self._cute_probe_message: str | None = None
         self._cute_probe_notice: str | None = None
+        self._cute_verified_shape: str | None = None
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -796,6 +797,9 @@ class KernelAgent:
             # a card; without headers there is nothing to probe.
             return
         result = cute_probe.probe(str(include), self.gpu_sm)
+        self._cute_verified_shape = cute_probe.verified_shape(
+            str(include), self.gpu_sm
+        )
         if not result:
             return
         if cute_probe.is_unverified(result):
@@ -1144,6 +1148,16 @@ class KernelAgent:
                     if cute_card and self._cute_probe_notice:
                         cute_card = (
                             f"{self._cute_probe_notice}\n\n{cute_card}"
+                        )
+                    if cute_card and self._cute_verified_shape:
+                        label = (
+                            "smem"
+                            if self._cute_verified_shape == "smem"
+                            else "register-fragment"
+                        )
+                        cute_card = (
+                            f"{cute_card}\nverified on this host: gemm "
+                            f"accepts {label} operands"
                         )
                     if not self._cute_probe_message:
                         compatible = cute_api.compatible_arches(

@@ -27,9 +27,32 @@ CACHE_DIR = cute_index.CACHE_DIR / "probe"
 _NVCC_FALLBACK = Path("/usr/local/cuda/bin/nvcc")
 _TIMEOUT_S = 180
 # Bump when the probe source changes so stale cached results are ignored.
-_PROBE_REVISION = "3"
+_PROBE_REVISION = "4"
 
+# Gate: stop at the primitive boundary.  ``gemm`` is intentionally absent:
+# 3.6/3.8/3.9 reject the host+device gemm call that 3.5.1 and 4.9 accept, so
+# requiring it would disable cards on a healthy H100 toolchain.
 _PROBE_FULL = """\
+#include <cute/tensor.hpp>
+{arch_include}
+using namespace cute;
+
+__global__ void probe({element}* a, {element}* b) {{
+  using Atom = {atom};
+  auto sA = make_tensor(make_smem_ptr(a), {layout}{{}});
+  auto sB = make_tensor(make_smem_ptr(b), {layout}{{}});
+  auto tiled_mma = make_tiled_mma(Atom{{}});
+  auto thr_mma = tiled_mma.get_slice(threadIdx.x);
+  auto tCrA = thr_mma.partition_A(sA);
+  auto tCrB = thr_mma.partition_B(sB);
+  auto tCrC = partition_fragment_C(tiled_mma, make_shape(Int<{m}>{{}}, Int<{n}>{{}}));
+  (void)tCrC;
+}}
+"""
+
+# Non-gate mainloop shapes.  Their result is only recorded for the card
+# note; a failure is normal (3.6/3.8) and must not disable the cards.
+_MAINLOOP_SMEM = """\
 #include <cute/tensor.hpp>
 {arch_include}
 using namespace cute;
@@ -44,6 +67,25 @@ __global__ void probe({element}* a, {element}* b, float* c) {{
   auto tCrA = thr_mma.partition_A(sA);
   auto tCrB = thr_mma.partition_B(sB);
   auto tCrC = thr_mma.partition_fragment_C(sC);
+  gemm(tiled_mma, tCrA, tCrB, tCrC);
+}}
+"""
+
+_MAINLOOP_FRAG = """\
+#include <cute/tensor.hpp>
+{arch_include}
+using namespace cute;
+
+__global__ void probe({element}* a, {element}* b, float* c) {{
+  using Atom = {atom};
+  auto sA = make_tensor(make_smem_ptr(a), {layout}{{}});
+  auto sB = make_tensor(make_smem_ptr(b), {layout}{{}});
+  auto gC = make_tensor(make_gmem_ptr(c), make_layout(make_shape(Int<{m}>{{}}, Int<{n}>{{}})));
+  auto tiled_mma = make_tiled_mma(Atom{{}});
+  auto thr_mma = tiled_mma.get_slice(threadIdx.x);
+  auto tCrA = thr_mma.partition_fragment_A(sA);
+  auto tCrB = thr_mma.partition_fragment_B(sB);
+  auto tCrC = make_fragment_like(thr_mma.partition_C(gC));
   gemm(tiled_mma, tCrA, tCrB, tCrC);
 }}
 """
@@ -144,6 +186,36 @@ def _probe_source(sm: str) -> str:
     )
 
 
+def _mainloop_source(sm: str, shape: str) -> str:
+    """The optional mainloop probe for one gemm operand shape."""
+    family = _family(sm)
+    config = (
+        _PROBE_CONFIG.get(f"sm{family}") if family is not None else None
+    )
+    if config is None or not config.get("full"):
+        return ""
+    template = _MAINLOOP_SMEM if shape == "smem" else _MAINLOOP_FRAG
+    m, n = config["shape"]
+    return template.format(
+        arch_include=config["include"],
+        element=config["element"],
+        layout=config["layout"],
+        atom=config["atom"],
+        m=m,
+        n=n,
+    )
+
+
+def _cache_key(include_dir: str, sm: str) -> str | None:
+    nvcc = _nvcc_path()
+    if nvcc is None:
+        return None
+    version = _nvcc_version(nvcc)
+    return hashlib.sha256(
+        f"{_PROBE_REVISION}\n{version}\n{include_dir}\n{sm}".encode("utf-8")
+    ).hexdigest()[:16]
+
+
 def _unverified_message(sm: str) -> str:
     """The notice returned when no mainloop template covers the family."""
     family = _family(sm)
@@ -211,67 +283,47 @@ def _first_error(stderr: str) -> str:
     return "nvcc failed without a diagnostic"
 
 
-def _write_cache(path: Path, error: str | None) -> None:
+def _write_cache(
+    path: Path,
+    *,
+    error: str | None,
+    smem: bool = False,
+    fragment: bool = False,
+) -> None:
     try:
         path.write_text(
-            json.dumps({"error": error}, ensure_ascii=False),
+            json.dumps(
+                {
+                    "error": error,
+                    "smem": bool(smem),
+                    "fragment": bool(fragment),
+                },
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
     except OSError as exc:
         logger.warning(f"Could not cache the CuTe probe result: {exc}")
 
 
-def probe(include_dir: str, sm: str) -> str | None:
-    """Compile the minimal CuTe mainloop; return an error/notice or None.
-
-    A known family is compile-checked.  A family without a mainloop
-    template gets a minimal ``tensor.hpp`` compile and a notice string
-    (never a silent None), so the card is still injected but the caller
-    knows it was not compile-checked.
-    """
-    family = _family(sm)
-    config = (
-        _PROBE_CONFIG.get(f"sm{family}") if family is not None else None
-    )
-    unverified = config is None
-
-    nvcc = _nvcc_path()
-    if nvcc is None:
-        logger.warning(
-            "nvcc not found; skipping the CuTe capability probe"
-        )
-        if unverified:
-            message = _unverified_message(sm)
-            logger.warning(message)
-            return message
-        return None
-    version = _nvcc_version(nvcc)
-    key = hashlib.sha256(
-        f"{_PROBE_REVISION}\n{version}\n{include_dir}\n{sm}".encode("utf-8")
-    ).hexdigest()[:16]
-    cache = Path(CACHE_DIR)
-    cached = cache / f"probe_{key}.json"
-    try:
-        data = json.loads(cached.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            error = data.get("error")
-            if is_unverified(error):
-                logger.warning(error)
-            return error
-    except (OSError, ValueError):
-        pass
-    source = cache / f"probe_{key}.cu"
-    output = cache / f"probe_{key}.o"
+def _compile(
+    nvcc: str,
+    include_dir: str,
+    sm: str,
+    text: str,
+    cache: Path,
+    key: str,
+    tag: str,
+) -> str | None:
+    """Compile one probe source; return the first error or None."""
+    source = cache / f"probe_{key}_{tag}.cu"
+    output = cache / f"probe_{key}_{tag}.o"
     try:
         cache.mkdir(parents=True, exist_ok=True)
-        source.write_text(_probe_source(sm), encoding="utf-8")
+        source.write_text(text, encoding="utf-8")
     except OSError as exc:
         logger.warning(f"Could not write the CuTe probe source: {exc}")
-        if unverified:
-            message = _unverified_message(sm)
-            logger.warning(message)
-            return message
-        return None
+        return f"probe could not write: {exc}"
     try:
         result = subprocess.run(
             [
@@ -290,17 +342,124 @@ def probe(include_dir: str, sm: str) -> str | None:
             timeout=_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        error = f"probe could not run: {exc}"
-        _write_cache(cached, error)
-        return error
+        return f"probe could not run: {exc}"
     if result.returncode == 0:
+        return None
+    return _first_error(result.stderr)
+
+
+def probe(include_dir: str, sm: str) -> str | None:
+    """Compile the primitive gate; return an error/notice or None.
+
+    A known family is gate-checked through the primitive boundary.  On
+    success the optional mainloop shapes are compiled and recorded, but
+    their failures never disable the cards: 3.6/3.8 reject some gemm
+    operand shapes while still supporting the primitives.  A family
+    without a template gets a minimal ``tensor.hpp`` compile and a notice
+    string (never a silent None).
+    """
+    family = _family(sm)
+    config = (
+        _PROBE_CONFIG.get(f"sm{family}") if family is not None else None
+    )
+    unverified = config is None
+
+    nvcc = _nvcc_path()
+    if nvcc is None:
+        logger.warning(
+            "nvcc not found; skipping the CuTe capability probe"
+        )
         if unverified:
             message = _unverified_message(sm)
             logger.warning(message)
-            _write_cache(cached, message)
             return message
-        _write_cache(cached, None)
         return None
-    error = _first_error(result.stderr)
-    _write_cache(cached, error)
-    return error
+    key = _cache_key(include_dir, sm)
+    if key is None:
+        return None
+    cache = Path(CACHE_DIR)
+    cached = cache / f"probe_{key}.json"
+    try:
+        data = json.loads(cached.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            error = data.get("error")
+            if is_unverified(error):
+                logger.warning(error)
+            return error
+    except (OSError, ValueError):
+        pass
+    gate_error = _compile(
+        nvcc,
+        include_dir,
+        sm,
+        _probe_source(sm),
+        cache,
+        key,
+        "gate",
+    )
+    if gate_error is not None:
+        if gate_error.startswith("probe could not write"):
+            if unverified:
+                message = _unverified_message(sm)
+                logger.warning(message)
+                return message
+            return None
+        _write_cache(cached, error=gate_error)
+        return gate_error
+    if unverified:
+        message = _unverified_message(sm)
+        logger.warning(message)
+        _write_cache(cached, error=message)
+        return message
+    smem = False
+    fragment = False
+    if config is not None and config.get("full"):
+        smem_error = _compile(
+            nvcc,
+            include_dir,
+            sm,
+            _mainloop_source(sm, "smem"),
+            cache,
+            key,
+            "smem",
+        )
+        if smem_error is None:
+            smem = True
+        else:
+            fragment_error = _compile(
+                nvcc,
+                include_dir,
+                sm,
+                _mainloop_source(sm, "fragment"),
+                cache,
+                key,
+                "frag",
+            )
+            fragment = fragment_error is None
+    _write_cache(
+        cached, error=None, smem=smem, fragment=fragment
+    )
+    return None
+
+
+def verified_shape(include_dir: str, sm: str) -> str | None:
+    """The gemm operand shape this host compiled, or None.
+
+    Reads the probe cache only.  Missing cache, a gate failure, and two
+    failed mainloop probes all return None without raising.
+    """
+    key = _cache_key(include_dir, sm)
+    if key is None:
+        return None
+    cached = Path(CACHE_DIR) / f"probe_{key}.json"
+    try:
+        data = json.loads(cached.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("smem") is True:
+        return "smem"
+    if data.get("fragment") is True:
+        return "fragment"
+    return None
