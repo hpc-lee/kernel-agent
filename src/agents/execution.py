@@ -192,7 +192,7 @@ def _collapse_defects(lines: list[str]) -> list[str]:
         pending_context = []
 
     collapsed: list[str] = []
-    for index, key in enumerate(order[:_MAX_COMPILE_CLASSES]):
+    for key in order[:_MAX_COMPILE_CLASSES]:
         entry = groups[key]
         locations: list[int] = []
         for location in entry["locations"]:

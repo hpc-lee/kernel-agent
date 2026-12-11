@@ -397,18 +397,6 @@ def atom_entries(sm: str | None = None) -> list[dict]:
     return entries
 
 
-def first_atom(sm: str) -> str:
-    """First usable atom spelling for the target, or empty."""
-    for entry in atom_entries(sm):
-        return atom_form(entry)[0]
-    return ""
-
-
-def available_atoms(sm: str) -> set[str]:
-    """Atom names usable on the target according to the runtime index."""
-    return {str(entry["name"]) for entry in atom_entries(sm)}
-
-
 _KB_ROOT = Path(__file__).resolve().parents[2] / "knowledge_base"
 
 

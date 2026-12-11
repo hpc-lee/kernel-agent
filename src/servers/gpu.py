@@ -85,12 +85,6 @@ async def lifespan(app):
 APP = FastAPI(lifespan=lifespan)
 
 
-class GpuExecutionRequest(BaseModel):
-    """Request model for GPU binary execution"""
-
-    args: Optional[str] = ""  # Command line arguments for the binary
-
-
 class GpuCommandResult(BaseModel):
     stdout: str | list[str] = []
     stderr: str | list[str] = []

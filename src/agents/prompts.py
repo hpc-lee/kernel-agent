@@ -293,7 +293,6 @@ _LAUNCH_DECL_RE = re.compile(
     r"void\s+launch_gpu_implementation\s*\([^;]*?\)\s*;", re.S
 )
 _DTYPE_RE = re.compile(r"\b(?:torch|at)::(k[A-Za-z0-9_]+)")
-_SHAPE_RE = re.compile(r"\{([^{}]+)\}")
 _CONST_STMT_RE = re.compile(
     r"(?m)^\s*(?:const\s+)?(?:constexpr\s+)?"
     r"(?:int|int64_t|size_t|unsigned|std::size_t)\s+(?P<name>\w+)\s*="
@@ -319,11 +318,6 @@ _TOLERANCE_NUMERIC_RE = re.compile(
     r"^\s*constexpr\s+(?:float|double)\s+(?:kTol|tol)\s*=\s*[^;]+;"
 )
 _TOLERANCE_RE = re.compile(r"\b(?:allclose|rtol|atol|maxdiff|tolerance)\b", re.I)
-_TIMING_RE = re.compile(
-    r"\b(?:cudaEvent\w*|BENCH_LINE|chrono|bench\w*|warmup|iterations|"
-    r"repeat\w*|cudaDeviceSynchronize|cudaStreamSynchronize)\b",
-    re.I,
-)
 _OUTPUT_ALLOC_RE = re.compile(r"\b(?:zeros_like|empty_like|torch::zeros|torch::empty)\b")
 _LAUNCH_CALL_RE = re.compile(r"\blaunch_gpu_implementation\s*\(")
 

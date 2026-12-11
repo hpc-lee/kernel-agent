@@ -25,9 +25,6 @@ __all__ = [
 
 _UNDEFINED_RE = re.compile(r'identifier "([^"]+)" is undefined')
 
-# R2: ``static_cast_cast<T>`` and the same duplication on other casts.
-_CAST_DUPLICATION_RE = re.compile(r"\b(\w+_cast)_cast\b")
-
 # R3: ``mbarrier_t`` / ``mbarrier_arrive`` etc. need the ``__`` prefix.
 _MBARRIER_RE = re.compile(
     r"^mbarrier_(?:t|init|inval|arrive|arrive_and_drop|test_wait|"
