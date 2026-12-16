@@ -785,6 +785,8 @@ async def observe_candidate(
     bottleneck: str = "",
     base_summary: str = "",
     gate: float = 0.0,
+    baseline_counts=None,
+    baseline_total: int = 0,
 ) -> dict:
     """Record one validated candidate's mechanism, diff, profile, and verdict.
 
@@ -799,7 +801,13 @@ async def observe_candidate(
     except Exception as exc:
         logger.warning(f"Step {step}: mechanism map unavailable: {exc}")
         expected = None
-    report = mechanism.detect(binary_path, expected, source_code=code)
+    report = mechanism.detect(
+        binary_path,
+        expected,
+        source_code=code,
+        baseline_counts=baseline_counts,
+        baseline_total=baseline_total,
+    )
     diff = artifacts.save_attempt_diff(
         folder, step, strategy, base_code, code, edit
     )

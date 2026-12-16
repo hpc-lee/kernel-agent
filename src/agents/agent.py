@@ -242,6 +242,7 @@ class KernelAgent:
         self.stale_state = StaleRoundsState()
         self._continuation = ContinuationState()
         self._continuation_fix_now: str = ""
+        self._step_phase: str = "generate"
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
         # Fixed for every GPU: 1.05x by default (config/env override for
@@ -1804,6 +1805,74 @@ class KernelAgent:
             return ""
         return (doc.generation_excerpt or "")[:600]
 
+    async def _candidate_phase(
+        self,
+        *,
+        diagnosis,
+        choice,
+        base_code: str,
+        measurement,
+        reference_line: str,
+    ):
+        """Generate one candidate and repair it until it validates."""
+        self._step_phase = "generate"
+        candidate_code = await selection.generate(
+            kb=self.knowledge,
+            chat=self.chat,
+            diagnosis=diagnosis,
+            measurement=measurement,
+            choice=choice,
+            code=base_code,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            folder=self.folder,
+            step=self.step_count,
+            logger=self.agent_logger,
+            commit_rule=selection.commit_rule_text(),
+            verification_warning=self._verification_warning(),
+            attempt_context=(
+                self._attempt_context(choice.name)
+                + (
+                    "\n\nCONTINUATION FIX:\n"
+                    + self._continuation_fix_now
+                    if self._continuation_fix_now
+                    else ""
+                )
+            ),
+            attempt_diff=self._attempt_diff(choice.name),
+            attempt_close=self._attempt_was_close(choice.name),
+            reference_text=reference_line,
+            failure_notes=self._generation_failure_notes(),
+        )
+        identical_note = self._identical_generation_note(
+            choice.name, candidate_code
+        )
+        guard_issue = cheating_guard.check(candidate_code)
+        if guard_issue:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: anti-cheat: {guard_issue}"
+            )
+        self._step_phase = "repair"
+        validation = await selection.repair_until_valid(
+            evaluator=self.evaluator,
+            chat=self.chat,
+            kb=self.knowledge,
+            driver_path=self.test_code_path,
+            gpu_sm=self.gpu_sm,
+            code=candidate_code,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            folder=self.folder,
+            step=self.step_count,
+            bottleneck=diagnosis.bottleneck,
+            technique=choice.name,
+            logger=self.agent_logger,
+            route=diagnosis.route.value,
+            target_kernel=diagnosis.target_kernel or "",
+            precheck_issue=guard_issue or "",
+        )
+        return candidate_code, identical_note, guard_issue, validation
+
     async def _direction_phase(
         self, measurement, current_code: str, reference_line: str, measure
     ):
@@ -2264,62 +2333,20 @@ class KernelAgent:
             step_phase = "generate"
             identical_note = ""
             try:
-                candidate_code = await selection.generate(
-                    kb=self.knowledge,
-                    chat=self.chat,
+                (
+                    candidate_code,
+                    identical_note,
+                    guard_issue,
+                    validation,
+                ) = await self._candidate_phase(
                     diagnosis=diagnosis,
-                    measurement=measurement,
                     choice=choice,
-                    code=base_code,
-                    driver_code=self.test_code,
-                    gpu_info=self.gpu_info,
-                    folder=self.folder,
-                    step=self.step_count,
-                    logger=self.agent_logger,
-                    commit_rule=selection.commit_rule_text(),
-                    verification_warning=self._verification_warning(),
-                    attempt_context=(
-                        self._attempt_context(choice.name)
-                        + (
-                            "\n\nCONTINUATION FIX:\n"
-                            + self._continuation_fix_now
-                            if self._continuation_fix_now
-                            else ""
-                        )
-                    ),
-                    attempt_diff=self._attempt_diff(choice.name),
-                    attempt_close=self._attempt_was_close(choice.name),
-                    reference_text=reference_line,
-                    failure_notes=self._generation_failure_notes(),
-                )
-                identical_note = self._identical_generation_note(
-                    choice.name, candidate_code
-                )
-                guard_issue = cheating_guard.check(candidate_code)
-                if guard_issue:
-                    self.agent_logger.warning(
-                        f"Step {self.step_count}: anti-cheat: {guard_issue}"
-                    )
-                step_phase = "repair"
-                validation = await selection.repair_until_valid(
-                    evaluator=self.evaluator,
-                    chat=self.chat,
-                    kb=self.knowledge,
-                    driver_path=self.test_code_path,
-                    gpu_sm=self.gpu_sm,
-                    code=candidate_code,
-                    driver_code=self.test_code,
-                    gpu_info=self.gpu_info,
-                    folder=self.folder,
-                    step=self.step_count,
-                    bottleneck=diagnosis.bottleneck,
-                    technique=choice.name,
-                    logger=self.agent_logger,
-                    route=diagnosis.route.value,
-                    target_kernel=diagnosis.target_kernel or "",
-                    precheck_issue=guard_issue or "",
+                    base_code=base_code,
+                    measurement=measurement,
+                    reference_line=reference_line,
                 )
             except Exception as exc:
+                step_phase = self._step_phase
                 report = extract_error_report(exc)
                 if isinstance(exc, NetworkError):
                     # The candidate was generated but never judged; retry the
@@ -2460,6 +2487,7 @@ class KernelAgent:
             ):
 
                 async def observe(code, e2e_ms, binary_path, edit=None):
+                    base_counts, base_total = self._load_baseline_sass_counts()
                     return await selection.observe_candidate(
                         folder=self.folder,
                         step=self.step_count,
@@ -2484,6 +2512,8 @@ class KernelAgent:
                             base_profile or measurement.ncu_summary
                         ),
                         gate=self.commit_gate,
+                        baseline_counts=base_counts,
+                        baseline_total=base_total,
                     )
 
                 try:
