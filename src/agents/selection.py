@@ -1463,7 +1463,6 @@ async def choose_technique(
     None means no entry under this bottleneck survives the GPU filter.
     ``history`` and ``tried_on_version`` are usage statistics passed to the
     prompt as soft guidance; no entry is filtered for having been tried.
-    ``family`` selects an optional operator-family playbook for the prompt.
     ``exhausted`` maps entry names to how often they were implemented on the
     current version without a faster version; those entries are left out of
     the menu unless nothing else remains. When every entry is exhausted,
