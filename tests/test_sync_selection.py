@@ -1,0 +1,205 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from src.agents import selection
+from src.agents.knowledge import KnowledgeBase, Route
+from src.agents.selection import (
+    Diagnosis,
+    Measurement,
+    match_name,
+    parse_alternatives,
+)
+
+
+class FakeChat:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.prompts = []
+        self.calls = []
+
+    async def complete(self, prompt, *, step, purpose="", **kwargs):
+        self.prompts.append(prompt)
+        self.calls.append(purpose)
+        return self.replies.pop(0)
+
+
+class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fuzzy_name_matching_layers(self):
+        candidates = [
+            "tensor_core_precision_tuning",
+            "vectorized_memory_access",
+        ]
+        self.assertEqual(
+            match_name(candidates, "Tensor Core Precision Tuning"),
+            "tensor_core_precision_tuning",
+        )
+        self.assertEqual(
+            match_name(candidates, "tensor_core_precision_tunin"),
+            "tensor_core_precision_tuning",
+        )
+        # short names are never fuzzy-matched
+        self.assertIsNone(match_name(["abcdefgh"], "abc"))
+        self.assertEqual(
+            selection._edit_distance("kitten", "sitting"), 3
+        )
+        self.assertGreater(
+            selection._edit_distance("a" * 10, "b" * 10, cutoff=4), 4
+        )
+
+    def test_parse_alternatives_keeps_distinct_menu_names(self):
+        names = [
+            "memory_bandwidth_saturated",
+            "memory_latency_bound",
+            "compute_throughput_saturated",
+        ]
+        text = (
+            "ALTERNATIVE_BOTTLENECK_1: memory_latency_bound\n"
+            "ALTERNATIVE_CONFIDENCE_1: medium\n"
+            "ALTERNATIVE_REASON_1: stalls\n"
+            "ALTERNATIVE_BOTTLENECK_2: memory_bandwidth_saturated\n"
+            "ALTERNATIVE_CONFIDENCE_2: low\n"
+            "REASON: x\n"
+        )
+        alternatives = parse_alternatives(
+            text, names, "memory_bandwidth_saturated"
+        )
+        self.assertEqual(len(alternatives), 1)
+        self.assertEqual(alternatives[0].bottleneck, "memory_latency_bound")
+        self.assertEqual(alternatives[0].confidence, "medium")
+        self.assertIn("stalls", alternatives[0].reason)
+
+    def test_menu_entries_filter_by_operator_type(self):
+        techs, combs = selection.menu_entries(
+            self.kb,
+            "memory_bandwidth_saturated",
+            "sm_86",
+            operator_type="gemm",
+        )
+        self.assertNotIn(
+            "contiguous_tensor_reduction", [c.name for c in combs]
+        )
+        _, combs = selection.menu_entries(
+            self.kb,
+            "memory_bandwidth_saturated",
+            "sm_86",
+            operator_type="reduction",
+        )
+        self.assertIn(
+            "contiguous_tensor_reduction", [c.name for c in combs]
+        )
+
+    def test_sass_features_rendering(self):
+        report = SimpleNamespace(
+            sass_ok=True,
+            features={"cp_async": True, "mma": False},
+            loaded=True,
+        )
+        text = selection._sass_features(report)
+        self.assertIn("cp_async: found", text)
+        self.assertIn("mma: absent", text)
+        self.assertEqual(
+            selection._sass_features(SimpleNamespace(sass_ok=False)),
+            "SASS dump unavailable",
+        )
+
+    async def test_review_mechanism_parses_verdicts(self):
+        report = SimpleNamespace(
+            sass_ok=True, features={"cp_async": True}, loaded=True
+        )
+        chat = FakeChat(
+            ["VERDICT: IMPLEMENTED\nREASON: cp.async is in the kernel\n"]
+        )
+        result = await selection.review_mechanism(
+            kb=self.kb,
+            chat=chat,
+            strategy="cp_async_pipelining",
+            witness={"any": ["cp_async"]},
+            report=report,
+            source_code="cp.async",
+            evidence="- e",
+            gpu_info="A40",
+            folder=self.folder,
+            step=1,
+            logger=None,
+        )
+        self.assertEqual(result["verdict"], "IMPLEMENTED")
+        self.assertTrue(result["loaded"])
+        chat = FakeChat(
+            ["VERDICT: NOT_IMPLEMENTED\nREASON: no async copy\n"]
+        )
+        result = await selection.review_mechanism(
+            kb=self.kb,
+            chat=chat,
+            strategy="cp_async_pipelining",
+            witness={"any": ["cp_async"]},
+            report=report,
+            source_code="x",
+            evidence="- e",
+            gpu_info="A40",
+            folder=self.folder,
+            step=1,
+            logger=None,
+        )
+        self.assertFalse(result["loaded"])
+
+    async def test_observe_candidate_writes_attempt_without_profile(self):
+        code = "typedef float T; __global__ void k(){}"
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(side_effect=RuntimeError("profile down")),
+        ), patch(
+            "src.agents.selection.mechanism.detect",
+            return_value=SimpleNamespace(
+                sass_ok=False,
+                features={"cp_async": False},
+                witness={"any": ["cp_async"]},
+                loaded=None,
+                counts={},
+                total=0,
+                to_dict=lambda: {"sass_ok": False, "loaded": None},
+            ),
+        ):
+            record = await selection.observe_candidate(
+                folder=self.folder,
+                step=1,
+                strategy="vectorized_memory_access",
+                kind="single",
+                code=code,
+                base_code="base",
+                base_id="V0",
+                base_path="V0/init.cu",
+                base_e2e=1.0,
+                incumbent_e2e=1.0,
+                e2e_ms=0.98,
+                binary_path=Path("/tmp/fake.bin"),
+                driver_path=Path("/tmp/driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=None,
+                logger=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None),
+                bottleneck="memory_bandwidth_saturated",
+                gate=1.05,
+            )
+        self.assertFalse(record["profile_ok"])
+        self.assertEqual(record["status"], "near_miss")
+        rows = (self.folder / "attempts.jsonl").read_text().splitlines()
+        self.assertEqual(len(rows), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

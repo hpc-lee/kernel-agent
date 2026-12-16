@@ -1,13 +1,15 @@
 """Measurement, routing, diagnosis, strategy selection, generation, repair."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from . import artifacts
+from ..config import config
+from . import artifacts, attribution, cheating_guard, mechanism
 from .adapters import compile_cu, lint_cu
 from .errors import (
     CompileError,
@@ -22,6 +24,7 @@ from .execution import (
     KernelEvaluator,
     classify_error,
     classify_failure,
+    cross_call_state,
     extract_error_report,
     harness_float_dtype,
     narrow_float_tokens,
@@ -42,9 +45,11 @@ from .prompts import (
     build_bottleneck_prompt,
     build_generation_prompt,
     build_launcher_prompt,
+    build_performance_repair_prompt,
     build_reformat_prompt,
     build_repair_prompt,
     build_technique_prompt,
+    render_not_offered,
 )
 from .profiling import KernelProfiler, clean_kernel_name
 from .profile_digest import digest_profile
@@ -58,11 +63,20 @@ __all__ = [
     "SECOND_KERNEL_MIN_SHARE",
     "Measurement",
     "Diagnosis",
+    "BottleneckAlternative",
     "TechniqueChoice",
     "Validation",
     "match_name",
     "is_deterministic_ncu_failure",
     "measure_and_route",
+    "observe_candidate",
+    "attribution_of",
+    "review_mechanism",
+    "_sass_features",
+    "_edit_distance",
+    "should_refine",
+    "refine_candidate",
+    "Refinement",
     "diagnose",
     "choose_technique",
     "generate",
@@ -144,7 +158,8 @@ def _driver_dtype(driver_code: str) -> str:
     one in the TensorOptions chain.
     """
     match = re.search(
-        r"TensorOptions\(\)\s*\.dtype\(torch::(\w+)\)", driver_code or ""
+        r"TensorOptions\(\)\s*\.dtype\(\s*(?:torch|at)::(\w+)\s*\)",
+        driver_code or "",
     )
     if not match:
         return "fp32"
@@ -152,6 +167,8 @@ def _driver_dtype(driver_code: str) -> str:
         "kFloat16": "fp16",
         "kHalf": "fp16",
         "kBFloat16": "bf16",
+        "kFloat64": "fp64",
+        "kDouble": "fp64",
     }.get(match.group(1), "fp32")
 
 
@@ -159,6 +176,14 @@ def _with_verification_warning(evidence: str, warning: str) -> str:
     if not warning:
         return evidence or ""
     return f"{warning}\n{evidence}" if evidence else warning
+
+
+def _with_reference(evidence: str, reference_line: str) -> str:
+    """Append the reference-time line to the measured evidence."""
+    if not reference_line:
+        return evidence
+    body = evidence.rstrip("\n") + "\n" if evidence else ""
+    return body + reference_line + "\n"
 
 
 def _require_answer(text: str, purpose: str) -> str:
@@ -206,6 +231,15 @@ class Measurement:
 
 
 @dataclass
+class BottleneckAlternative:
+    """A ranked runner-up diagnosis, never the one used for the first attempt."""
+
+    bottleneck: str
+    confidence: str
+    reason: str
+
+
+@dataclass
 class Diagnosis:
     bottleneck: str
     route: Route
@@ -214,6 +248,11 @@ class Diagnosis:
     evidence: str
     ncu_summary: str
     target_kernel: Optional[str] = None
+    # How directly the evidence supports ``bottleneck``: high, medium, low.
+    confidence: str = ""
+    # Ranked alternatives, used only when the primary bottleneck has no
+    # selectable strategy.
+    alternatives: tuple[BottleneckAlternative, ...] = ()
     # Set when the choice came from a deterministic fallback, not the model.
     fallback: str = ""
 
@@ -241,8 +280,56 @@ def _normalize_token(value: str) -> str:
     return re.sub(r"[\s_\-]+", "", (value or "").lower())
 
 
+def _edit_distance(a: str, b: str, cutoff: int = 5) -> int:
+    """Levenshtein distance with early exit above ``cutoff``."""
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > cutoff:
+        return cutoff + 1
+    if len(a) > len(b):
+        a, b = b, a
+    previous = list(range(len(a) + 1))
+    for j, cb in enumerate(b, 1):
+        current = [j]
+        best = j
+        for i, ca in enumerate(a, 1):
+            cost = 0 if ca == cb else 1
+            value = min(
+                previous[i] + 1,
+                current[i - 1] + 1,
+                previous[i - 1] + cost,
+            )
+            current.append(value)
+            best = min(best, value)
+        if best > cutoff:
+            return cutoff + 1
+        previous = current
+    return previous[-1]
+
+
+def _fuzzy_match(candidates: list[str], name: str) -> Optional[str]:
+    """Edit-distance match: d<=3, or d==4 when the runner-up is >=6 away."""
+    if len(name) < 8:
+        return None
+    normalized = [(candidate, _normalize_token(candidate)) for candidate in candidates]
+    query = _normalize_token(name)
+    distances = sorted(
+        (_edit_distance(query, token, cutoff=5), candidate, token)
+        for candidate, token in normalized
+    )
+    if not distances:
+        return None
+    best_distance, best_candidate, _ = distances[0]
+    second = distances[1][0] if len(distances) > 1 else 99
+    if best_distance <= 3:
+        return best_candidate
+    if best_distance == 4 and second >= 6:
+        return best_candidate
+    return None
+
+
 def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
-    """Match an LLM-returned name to a canonical candidate name."""
+    """Match an LLM-returned name: exact, normalized, first token, fuzzy."""
     if not name:
         return None
     name = name.strip().strip("`\"'")
@@ -257,17 +344,65 @@ def match_name(candidates: list[str], name: Optional[str]) -> Optional[str]:
             return variant
         if variant in normalized:
             return normalized[variant]
-    return None
+    return _fuzzy_match(candidates, name)
+
+
+_CONFIDENCE_LEVELS = ("high", "medium", "low")
+
+
+def parse_confidence(value: Optional[str]) -> str:
+    """Normalize a model confidence to high/medium/low, else empty."""
+    token = (value or "").strip().strip("`\"'").lower()
+    return token if token in _CONFIDENCE_LEVELS else ""
+
+
+def parse_alternatives(
+    text: str,
+    names: list[str],
+    selected: str,
+    limit: int = 2,
+) -> tuple[BottleneckAlternative, ...]:
+    """Parse the ranked alternatives, keeping only distinct menu names."""
+    alternatives = []
+    seen = {selected}
+    for index in range(1, limit + 1):
+        name = match_name(
+            names, parse_field(text, f"ALTERNATIVE_BOTTLENECK_{index}")
+        )
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        alternatives.append(
+            BottleneckAlternative(
+                bottleneck=name,
+                confidence=parse_confidence(
+                    parse_field(text, f"ALTERNATIVE_CONFIDENCE_{index}")
+                ),
+                reason=parse_field(text, f"ALTERNATIVE_REASON_{index}") or "",
+            )
+        )
+    return tuple(alternatives)
+
+
+def _operator_type_applies(doc, operator_type: str) -> bool:
+    """An entry with no declared types stays applicable to every type."""
+    if not operator_type or operator_type == "other":
+        return True
+    types = getattr(doc, "operator_types", getattr(doc, "applicable_operator_types", None))
+    return not types or operator_type in types
 
 
 def menu_entries(
     kb: KnowledgeBase,
     bottleneck: str,
     gpu_sm: str = "",
+    operator_type: str = "",
 ):
     """Every entry mounted under one bottleneck that this GPU can run.
 
-    The only filter is the architecture whitelist; usage history is not a
+    The architecture whitelist is always applied. When ``operator_type`` is
+    given, entries that explicitly declare other operator types are left out;
+    an entry with no declared types stays selectable. Usage history is not a
     gate and is reported to the model in the prompt instead. Entries are
     returned in knowledge-base order.
     """
@@ -276,9 +411,17 @@ def menu_entries(
     for technique in kb.techniques_for(bottleneck, gpu_sm):
         if technique.name in seen:
             continue
+        if not _operator_type_applies(
+            kb.strategy_doc(technique.name), operator_type
+        ):
+            continue
         seen.add(technique.name)
         techniques.append(technique)
-    combinations = list(kb.combinations_for(bottleneck, gpu_sm))
+    combinations = [
+        combination
+        for combination in kb.combinations_for(bottleneck, gpu_sm)
+        if _operator_type_applies(combination, operator_type)
+    ]
     return techniques, combinations
 
 
@@ -458,8 +601,9 @@ async def measure_and_route(
     profiler: KernelProfiler,
     logger,
     force_kernel: bool = False,
+    label: str = "step-start",
 ) -> Measurement:
-    """Step-start duration probe, launcher/kernel routing, top-kernel detail."""
+    """Duration probe, launcher/kernel routing, top-kernel detail."""
     step_input = artifacts.write_step_input(folder, current_code)
     profile_driver = ncu_driver_path or driver_path
     binary_path = await compile_cu(
@@ -467,7 +611,7 @@ async def measure_and_route(
         step_input,
         gpu_sm,
         timeout=600,
-        job_name=f"{step_input} (step-start)",
+        job_name=f"{step_input} ({label})",
         inject_stress=False,
     )
 
@@ -605,6 +749,479 @@ async def measure_and_route(
     )
 
 
+async def observe_candidate(
+    *,
+    folder: Path,
+    step: int,
+    strategy: str,
+    kind: str,
+    code: str,
+    base_code: str,
+    base_id: str,
+    base_path: str,
+    base_e2e: float,
+    incumbent_e2e: float,
+    e2e_ms: float,
+    binary_path: Path,
+    driver_path: Path,
+    ncu_driver_path: Optional[Path],
+    gpu_sm: str,
+    profiler: KernelProfiler,
+    logger,
+    edit: Optional[int] = None,
+    bottleneck: str = "",
+    base_summary: str = "",
+    gate: float = 0.0,
+) -> dict:
+    """Record one validated candidate's mechanism, diff, profile, and verdict.
+
+    Observation only: this never changes the commit decision. A missing SASS
+    dump or a failed candidate profile is recorded as unknown/not_measured and
+    must not fail the step. ``edit`` numbers a performance edit of the
+    first candidate; ``bottleneck``, ``base_summary`` and ``gate`` let the
+    record say why the candidate did or did not clear the gate.
+    """
+    try:
+        expected = mechanism.expected_features(strategy)
+    except Exception as exc:
+        logger.warning(f"Step {step}: mechanism map unavailable: {exc}")
+        expected = None
+    report = mechanism.detect(binary_path, expected, source_code=code)
+    diff = artifacts.save_attempt_diff(
+        folder, step, strategy, base_code, code, edit
+    )
+    profile = None
+    profile_path = None
+    profile_error = ""
+    try:
+        measurement = await measure_and_route(
+            current_code=code,
+            current_e2e=e2e_ms,
+            folder=folder,
+            driver_path=driver_path,
+            ncu_driver_path=ncu_driver_path,
+            gpu_sm=gpu_sm,
+            profiler=profiler,
+            logger=logger,
+            label="candidate",
+        )
+        profile = {
+            "route": measurement.route.value,
+            "e2e_ms": measurement.e2e_ms,
+            "kernel_ms": measurement.kernel_ms,
+            "non_kernel_ms": measurement.non_kernel_ms,
+            "share": measurement.share,
+            "top_kernel": measurement.top_kernel,
+            "ncu_kernels": list(measurement.ncu_kernels),
+            "evidence": measurement.evidence,
+            "ncu_summary": measurement.ncu_summary,
+        }
+        profile_path = artifacts.save_candidate_profile(
+            folder, step, strategy, profile, edit
+        )
+    except Exception as exc:
+        profile_error = f"{type(exc).__name__}: {exc}"
+        logger.warning(
+            f"Step {step}: candidate profile failed ({profile_error}); "
+            "observation continues without it."
+        )
+    speedup = base_e2e / e2e_ms if e2e_ms > 0 else 0.0
+    speedup_vs_incumbent = incumbent_e2e / e2e_ms if e2e_ms > 0 else 0.0
+    expected_metrics = attribution.expected_metrics(bottleneck)
+    deltas = {}
+    if profile is not None and base_summary:
+        deltas = attribution.metric_deltas(
+            attribution.parse_metrics(base_summary),
+            attribution.parse_metrics(profile["ncu_summary"]),
+        )
+    moved = attribution.moved_metrics(deltas, expected_metrics)
+    verdict = attribution.Attribution("measured", "not classified", {}, deltas)
+    if gate > 0:
+        verdict = attribution.classify(
+            speedup_vs_incumbent=speedup_vs_incumbent,
+            gate=gate,
+            loaded=report.loaded,
+            moved=moved or None,
+            deltas=deltas,
+        )
+    record = {
+        "time": artifacts.now_str(),
+        "step": step,
+        "strategy": strategy,
+        "kind": kind,
+        "base_id": base_id,
+        "base_path": base_path,
+        "base_e2e": base_e2e,
+        "expected_mechanism": expected,
+        "mechanism": report.to_dict(),
+        "cross_call_state": cross_call_state(code),
+        "diff": diff,
+        "profile_ok": profile is not None,
+        "profile_path": profile_path,
+        "profile_error": profile_error or None,
+        "candidate_route": (profile or {}).get("route"),
+        "kernel_ms": (profile or {}).get("kernel_ms"),
+        "non_kernel_ms": (profile or {}).get("non_kernel_ms"),
+        "non_kernel_share": (profile or {}).get("share"),
+        "e2e_ms": e2e_ms,
+        "speedup_vs_base": speedup,
+        "speedup_vs_incumbent": speedup_vs_incumbent,
+        "edit": edit,
+        "expected_metrics": expected_metrics,
+        "metric_deltas": deltas,
+        "attribution": {
+            "status": verdict.status,
+            "reason": verdict.reason,
+            "moved": moved,
+        },
+        "status": verdict.status,
+    }
+    artifacts.log_attempt(folder, record)
+    logger.info(
+        f"Step {step}: candidate observed strategy={strategy} "
+        f"route={record['candidate_route']} "
+        f"profile_ok={record['profile_ok']} "
+        f"mechanism={report.loaded} e2e={e2e_ms:.6f} ms "
+        f"({speedup:.3f}x vs base) status={verdict.status}"
+    )
+    return record
+
+
+@dataclass
+class Refinement:
+    """The best correct version reached by the performance edits of a step."""
+
+    code: str
+    e2e_ms: float
+    binary_path: Path
+    record: dict
+    edits: list
+    stop_reason: str
+
+
+# Whether a correct candidate is worth a performance edit (see attribution).
+should_refine = attribution.should_refine
+
+
+def attribution_of(record: dict) -> attribution.Attribution:
+    """Rebuild the verdict stored in an observation record."""
+    verdict = record.get("attribution") or {}
+    return attribution.Attribution(
+        status=verdict.get("status", "measured"),
+        reason=verdict.get("reason", ""),
+        moved=verdict.get("moved") or {},
+        deltas=record.get("metric_deltas") or {},
+    )
+
+
+def _sass_features(report) -> str:
+    """Render a mechanism report's SASS features for prompts/records."""
+    if report is None:
+        return ""
+    if not getattr(report, "sass_ok", False):
+        return "SASS dump unavailable"
+    features = getattr(report, "features", {}) or {}
+    lines = [
+        f"{name}: {'found' if found else 'absent'}"
+        for name, found in sorted(features.items())
+    ]
+    return "\n".join(lines)
+
+
+async def review_mechanism(
+    *,
+    kb: KnowledgeBase,
+    chat: ChatModel,
+    strategy: str,
+    witness,
+    report,
+    source_code: str,
+    evidence: str,
+    gpu_info: str,
+    folder: Path,
+    step: int,
+    logger,
+) -> dict:
+    """Ask the model to review whether the strategy's mechanism is present."""
+    from .prompts import build_mechanism_review_prompt
+
+    prompt = build_mechanism_review_prompt(
+        kb,
+        strategy_name=strategy,
+        witness_text=json.dumps(witness, ensure_ascii=False) if witness else "",
+        sass_features=_sass_features(report),
+        source_code=source_code,
+        evidence=evidence,
+        gpu_info=gpu_info,
+    )
+    verdict = "UNCLEAR"
+    reason = ""
+    try:
+        text = await chat.complete(
+            prompt.text, step=step, purpose="mechanism_review"
+        )
+        raw = parse_field(text, "VERDICT") or ""
+        reason = parse_field(text, "REASON") or ""
+        normalized = _normalize_token(raw)
+        if "notimplemented" in normalized:
+            verdict = "NOT_IMPLEMENTED"
+        elif "implemented" in normalized:
+            verdict = "IMPLEMENTED"
+    except Exception as exc:
+        logger.warning(f"Step {step}: mechanism review failed: {exc}")
+    loaded = {
+        "IMPLEMENTED": True,
+        "NOT_IMPLEMENTED": False,
+    }.get(verdict)
+    return {"verdict": verdict, "loaded": loaded, "reason": reason}
+
+
+def _profile_summary(folder: Path, record: dict) -> str:
+    """The rendered NCU summary stored with an observed candidate."""
+    path = record.get("profile_path")
+    if not path:
+        return ""
+    try:
+        return json.loads((Path(folder) / path).read_text(encoding="utf-8")).get(
+            "ncu_summary", ""
+        )
+    except (OSError, ValueError):
+        return ""
+
+
+def _change_text(record: dict, edits: list) -> str:
+    """What differs from the version to beat, and what earlier edits did."""
+    lines = []
+    summary = record.get("diff") or {}
+    if summary:
+        line = (
+            f"This kernel differs from the version to beat by "
+            f"+{summary['added']}/-{summary['removed']} lines"
+        )
+        if summary.get("added_apis"):
+            line += "; constructs added: " + ", ".join(summary["added_apis"])
+        if summary.get("touches_launcher"):
+            line += "; it changes the launch path"
+        lines.append(line + ".")
+    for previous in edits:
+        if previous.get("e2e_ms") is None:
+            lines.append(
+                f"Performance edit {previous['edit']} did not pass "
+                f"validation ({previous.get('error', '')[:160]}) and was "
+                "discarded."
+            )
+        else:
+            lines.append(
+                f"Performance edit {previous['edit']} measured "
+                f"{previous['e2e_ms']:.6f} ms and was "
+                f"{previous['outcome']}."
+            )
+    return "\n".join(lines) or "No change has been recorded yet."
+
+
+async def refine_candidate(
+    *,
+    chat: ChatModel,
+    kb: KnowledgeBase,
+    evaluator: KernelEvaluator,
+    observe,
+    code: str,
+    e2e_ms: float,
+    binary_path: Path,
+    record: dict,
+    incumbent_e2e: float,
+    gate: float,
+    diagnosis: Diagnosis,
+    choice: TechniqueChoice,
+    driver_path: Path,
+    gpu_sm: str,
+    gpu_info: str,
+    driver_code: str,
+    folder: Path,
+    step: int,
+    logger,
+    max_edits: int,
+    correctness_attempts: int,
+    reference_text: str = "",
+) -> Refinement:
+    """Give a correct candidate a few evidence-based performance edits.
+
+    Correctness repair fixes a kernel that is wrong; this improves one that
+    is right but too slow. Each edit sends the model the time to beat, the
+    profile comparison with the version to beat, the mechanism check and
+    what the previous edit did, and asks for one targeted change. Every
+    edited kernel is validated again; an edit that fails validation or does
+    not make the kernel faster is discarded and the best correct version is
+    kept. Nothing here is allowed to fail the step.
+
+    ``observe(code, e2e_ms, binary_path, edit)`` records one validated
+    version and returns its observation record.
+    """
+    best = Refinement(code, e2e_ms, binary_path, record, [], "budget")
+    reference_line = reference_text[2:] if reference_text.startswith("- ") else reference_text
+    dtype = _driver_dtype(driver_code)
+    operator_type = operator_type_hint(driver_code) or diagnosis.operator_type or "other"
+    for edit in range(1, max_edits + 1):
+        speedup = incumbent_e2e / best.e2e_ms
+        if speedup > gate:
+            best.stop_reason = "accepted"
+            break
+        verdict = attribution_of(best.record)
+        mechanism_info = best.record.get("mechanism") or {}
+        prompt = build_performance_repair_prompt(
+            code=best.code,
+            driver_code=driver_code,
+            gpu_info=gpu_info,
+            route=diagnosis.route.value,
+            target_kernel=diagnosis.target_kernel or "",
+            technique_name=choice.name,
+            finding=(
+                f"{verdict.reason} ({speedup:.3f}x the speed of the "
+                "version to beat)"
+            ),
+            measurement_text=(
+                f"- This kernel: {best.e2e_ms:.6f} ms per call\n"
+                f"- Version to beat: {incumbent_e2e:.6f} ms per call\n"
+                f"- To be accepted, one call must take at most "
+                f"{incumbent_e2e / gate:.6f} ms ({gate:g}x faster than the "
+                "version to beat)."
+            )
+            + ("\n- " + reference_line if reference_line else ""),
+            metric_table=attribution.render_metric_table(
+                verdict.deltas, verdict.moved
+            ),
+            mechanism_text=attribution.render_mechanism_check(
+                mechanism.MechanismReport(
+                    True,
+                    mechanism_info.get("features", {}),
+                    best.record.get("expected_mechanism"),
+                    mechanism_info.get("loaded"),
+                    mechanism_info.get("counts") or {},
+                    mechanism_info.get("total") or 0,
+                )
+            ),
+            change_text=_change_text(best.record, best.edits),
+            profiler_digest=digest_profile(
+                _profile_summary(folder, best.record), dtype, operator_type
+            ).render(),
+            cheating=kb.match_cheating(choice.name),
+            edit=edit,
+            max_edits=max_edits,
+        )
+        try:
+            text = await chat.complete(
+                prompt.text, step=step, purpose="perf_repair", attempt=edit
+            )
+            new_code = parse_code_fence(text)
+        except Exception as exc:
+            best.stop_reason = "no_code"
+            logger.warning(
+                f"Step {step}: performance edit {edit} produced no usable "
+                f"code ({type(exc).__name__}: {str(exc)[:200]}); stopping."
+            )
+            break
+        if new_code == best.code:
+            best.stop_reason = "unchanged"
+            logger.info(
+                f"Step {step}: performance edit {edit} returned the kernel "
+                "unchanged; stopping."
+            )
+            break
+        try:
+            validation = await repair_until_valid(
+                evaluator=evaluator,
+                chat=chat,
+                kb=kb,
+                driver_path=driver_path,
+                gpu_sm=gpu_sm,
+                code=new_code,
+                driver_code=driver_code,
+                gpu_info=gpu_info,
+                folder=folder,
+                step=step,
+                bottleneck=diagnosis.bottleneck,
+                technique=choice.name,
+                logger=logger,
+                route=diagnosis.route.value,
+                target_kernel=diagnosis.target_kernel or "",
+                max_attempts=correctness_attempts,
+            )
+        except Exception as exc:
+            report = extract_error_report(exc)
+            best.edits.append(
+                {"edit": edit, "outcome": "invalid", "error": report[:300]}
+            )
+            artifacts.log_perf_edit(
+                folder,
+                {"step": step, "technique": choice.name, **best.edits[-1]},
+            )
+            best.stop_reason = "invalid"
+            logger.warning(
+                f"Step {step}: performance edit {edit} did not pass "
+                f"validation; keeping the previous version ({report[:200]})"
+            )
+            break
+        new_record = await observe(
+            validation.code, validation.e2e_ms, Path(validation.binary_path), edit
+        )
+        Path(validation.binary_path).unlink(missing_ok=True)
+        summary = new_record.get("diff") or {}
+        edit_row = {
+            "edit": edit,
+            "e2e_ms": validation.e2e_ms,
+            "speedup": new_record.get("speedup_vs_incumbent"),
+            "status": new_record.get("status"),
+        }
+        if summary.get("identical") or summary.get("only_comments"):
+            edit_row["outcome"] = "unchanged"
+            best.edits.append(edit_row)
+            best.stop_reason = "unchanged"
+            artifacts.log_perf_edit(
+                folder, {"step": step, "technique": choice.name, **edit_row}
+            )
+            break
+        if validation.e2e_ms < best.e2e_ms:
+            best = Refinement(
+                validation.code,
+                validation.e2e_ms,
+                Path(validation.binary_path),
+                new_record,
+                best.edits,
+                best.stop_reason,
+            )
+            edit_row["outcome"] = "kept"
+        else:
+            edit_row["outcome"] = "discarded"
+        best.edits.append(edit_row)
+        artifacts.log_perf_edit(
+            folder, {"step": step, "technique": choice.name, **edit_row}
+        )
+        logger.info(
+            f"Step {step}: performance edit {edit} measured "
+            f"{validation.e2e_ms:.6f} ms ({edit_row['outcome']}); best "
+            f"{best.e2e_ms:.6f} ms"
+        )
+        if incumbent_e2e / best.e2e_ms > gate:
+            best.stop_reason = "accepted"
+            break
+        if edit_row["outcome"] == "discarded":
+            best.stop_reason = "no_improvement"
+            break
+    artifacts.log_perf_edit(
+        folder,
+        {
+            "step": step,
+            "technique": choice.name,
+            "summary": True,
+            "edits": len(best.edits),
+            "stop_reason": best.stop_reason,
+            "best_e2e_ms": best.e2e_ms,
+            "best_speedup": incumbent_e2e / best.e2e_ms,
+        },
+    )
+    return best
+
+
 async def diagnose(
     *,
     kb: KnowledgeBase,
@@ -619,15 +1236,19 @@ async def diagnose(
     model: str = "",
     history: str = "",
     verification_warning: str = "",
+    reference_text: str = "",
+    shortlist: bool = False,
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
     ``verification_warning`` is prepended to the evidence shown to the model
     (empty when verification is sound); the Measurement object itself is not
-    mutated.
+    mutated. ``shortlist`` also asks for a confidence and ranked alternatives;
+    they are otherwise empty.
     """
-    evidence = _with_verification_warning(
-        measurement.evidence, verification_warning
+    evidence = _with_reference(
+        _with_verification_warning(measurement.evidence, verification_warning),
+        reference_text,
     )
     if measurement.route == Route.KERNEL and not (
         measurement.ncu_summary or ""
@@ -671,6 +1292,7 @@ async def diagnose(
             ncu_kernels=measurement.ncu_kernels,
             history=history,
             profiler_digest=digest,
+            shortlist=shortlist,
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
@@ -776,6 +1398,14 @@ async def diagnose(
             evidence=measurement.evidence,
             ncu_summary=measurement.ncu_summary,
             target_kernel=target_kernel,
+            confidence=(
+                parse_confidence(parse_field(text, "CONFIDENCE"))
+                if shortlist
+                else ""
+            ),
+            alternatives=(
+                parse_alternatives(text, names, matched) if shortlist else ()
+            ),
         )
 
     _log_unparsed(
@@ -819,21 +1449,59 @@ async def choose_technique(
     history=None,
     tried_on_version=(),
     verification_warning: str = "",
+    family: str = "",
     failure_notes: str = "",
+    reference_text: str = "",
+    exhausted: Optional[dict] = None,
+    diagnosis_reason: str = "",
+    confidence: str = "",
+    alternatives=(),
+    exhausted_fallback: bool = False,
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination.
 
     None means no entry under this bottleneck survives the GPU filter.
     ``history`` and ``tried_on_version`` are usage statistics passed to the
     prompt as soft guidance; no entry is filtered for having been tried.
+    ``family`` selects an optional operator-family playbook for the prompt.
+    ``exhausted`` maps entry names to how often they were implemented on the
+    current version without a faster version; those entries are left out of
+    the menu unless nothing else remains. When every entry is exhausted,
+    ``exhausted_fallback`` returns None instead of re-offering the full menu,
+    so the caller can try a shortlisted alternative diagnosis.
+    ``diagnosis_reason``, ``confidence`` and ``alternatives`` explain the
+    diagnosis ranking; they do not change the menu.
     """
-    evidence = _with_verification_warning(
-        measurement.evidence, verification_warning
+    evidence = _with_reference(
+        _with_verification_warning(measurement.evidence, verification_warning),
+        reference_text,
     )
     info = kb.bottleneck(diagnosis.bottleneck)
-    techniques, combinations = menu_entries(kb, info.name, gpu_sm)
+    operator_type = ""
+    if getattr(config, "OPERATOR_TYPE_FILTER", False):
+        operator_type = (
+            operator_type_hint(driver_code)
+            or diagnosis.operator_type
+            or ""
+        )
+    techniques, combinations = menu_entries(
+        kb, info.name, gpu_sm, operator_type=operator_type
+    )
     if not techniques and not combinations:
         return None
+    not_offered = ""
+    if exhausted:
+        remaining = (
+            [t for t in techniques if t.name not in exhausted],
+            [c for c in combinations if c.name not in exhausted],
+        )
+        if remaining[0] or remaining[1]:
+            techniques, combinations = remaining
+            not_offered = render_not_offered(exhausted, history)
+        elif exhausted_fallback:
+            # Every entry under this diagnosis has failed too often. Let the
+            # caller try a shortlisted alternative instead of the full menu.
+            return None
 
     prompt = build_technique_prompt(
         kb,
@@ -851,6 +1519,10 @@ async def choose_technique(
         techniques=techniques,
         combinations=combinations,
         failure_notes=failure_notes,
+        not_offered=not_offered,
+        diagnosis_reason=diagnosis_reason,
+        confidence=confidence,
+        alternatives=alternatives,
     )
 
     fallback = ""
@@ -985,14 +1657,18 @@ async def generate(
     verification_warning: str = "",
     attempt_context: str = "",
     attempt_diff: str = "",
+    attempt_close: Optional[bool] = None,
+    reference_text: str = "",
+    failure_notes: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
         kb,
         bottleneck=diagnosis.bottleneck,
         route=diagnosis.route.value,
-        evidence=_with_verification_warning(
-            diagnosis.evidence, verification_warning
+        evidence=_with_reference(
+            _with_verification_warning(diagnosis.evidence, verification_warning),
+            reference_text,
         ),
         technique_name=choice.name,
         generation_excerpt=choice.generation_excerpt,
@@ -1006,6 +1682,8 @@ async def generate(
         commit_rule=commit_rule,
         attempt_context=attempt_context,
         attempt_diff=attempt_diff,
+        attempt_close=attempt_close,
+        failure_notes=failure_notes,
     )
     text = await chat.complete(
         prompt.text, step=step, purpose="generate"    )
@@ -1064,6 +1742,8 @@ async def repair_until_valid(
     ``precheck_issue`` is a deterministic pre-compile finding (the
     anti-cheat guard).  It is treated as attempt 1's failure so one repair
     request is made with that exact reason; no separate LLM round is added.
+    Every attempt is also re-scanned by the C14 guard, because a repair may
+    reintroduce a forbidden library that the initial generation did not use.
     A report identical to the previous attempt's means the repair changed
     nothing observable; after ``REPEAT_ERROR_LIMIT`` such repeats the loop
     stops instead of spending the rest of the budget on the same defect.
@@ -1074,6 +1754,8 @@ async def repair_until_valid(
     for attempt in range(1, max_attempts + 1):
         current = artifacts.write_current(folder, code)
         issue = precheck_issue if attempt == 1 else ""
+        if not issue:
+            issue = cheating_guard.check(code) or ""
         failed_stage = "anti_cheat" if issue else "contract"
         try:
             if issue:
