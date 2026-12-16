@@ -1851,5 +1851,68 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts["LDGSTS"], 8)
 
 
+    async def test_commit_audit_asks_mechanism_review_when_witness_is_unclear(self):
+        from types import SimpleNamespace
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        binary = self.folder / "candidate.bin"
+        binary.write_bytes(b"\x7fELF")
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "vectorized_memory_access", "single", "", "g"
+            )
+        )
+        record = {
+            "status": "mechanism_unchecked",
+            "mechanism": {"loaded": None, "features": {"vec4": None}},
+            "attribution": {"status": "mechanism_unchecked", "moved": {}},
+            "metric_deltas": {},
+            "diff": {},
+        }
+        review = AsyncMock(
+            return_value={
+                "verdict": "IMPLEMENTED",
+                "loaded": True,
+                "reason": "float4 loads are present",
+            }
+        )
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("candidate", 0.5, binary=binary)],
+            )
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.selection.observe_candidate",
+            new=AsyncMock(return_value=record),
+        ), patch(
+            "src.agents.mechanism.detect",
+            return_value=SimpleNamespace(
+                sass_ok=True,
+                loaded=None,
+                features={"vec4": None},
+                witness={"any": ["vec4"]},
+                counts={},
+                total=0,
+            ),
+        ), patch(
+            "src.agents.selection.review_mechanism", new=review
+        ):
+            await self.agent.run()
+        self.assertEqual(review.await_count, 1)
+        self.assertEqual(self.agent.version_count, 2)
+        audits = [
+            json.loads(line)
+            for line in (self.folder / "commit_audits.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(audits[-1]["verdict"], "MATCH")
+        self.assertEqual(
+            audits[-1]["mechanism_review"]["verdict"], "IMPLEMENTED"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

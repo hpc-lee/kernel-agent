@@ -923,10 +923,6 @@ class KernelAgent:
         )
         return "; identical regeneration"
 
-    def _retry_current_step(self) -> None:
-        """Put the current step back so a service outage spends no budget."""
-        self.step_count = max(0, self.step_count - 1)
-
     def _note_service_outage(self, step: int) -> None:
         """Count consecutive service failures on one step; abort when dead."""
         if self._outage_step == step:
@@ -1589,6 +1585,31 @@ class KernelAgent:
         rules = self._commit_audit_rules(
             choice=choice, record=record, report=report
         )
+        mechanism_review = None
+        if (
+            rules["verdict"] == "UNKNOWN"
+            and rules.get("witness") is not None
+            and report is not None
+            and rules.get("loaded") is None
+        ):
+            mechanism_review = await selection.review_mechanism(
+                kb=self.knowledge,
+                chat=self.chat,
+                strategy=choice.name,
+                witness=rules.get("witness"),
+                report=report,
+                source_code=validation.code,
+                evidence=measurement.evidence,
+                gpu_info=self.gpu_info,
+                folder=self.folder,
+                step=self.step_count,
+                logger=self.agent_logger,
+            )
+            if mechanism_review.get("loaded") is not None:
+                rules["loaded"] = mechanism_review["loaded"]
+                rules["verdict"] = (
+                    "MATCH" if mechanism_review["loaded"] else "MISMATCH"
+                )
         artifacts.append_jsonl(
             self.folder / "commit_audits.jsonl",
             {
@@ -1599,6 +1620,7 @@ class KernelAgent:
                 "loaded": rules.get("loaded"),
                 "moved": rules.get("moved"),
                 "status": rules.get("status"),
+                "mechanism_review": mechanism_review,
             },
         )
         if rules["verdict"] == "MISMATCH":
@@ -2096,7 +2118,7 @@ class KernelAgent:
                         message=f"step {self.step_count}: {error_type}",
                     )
                     self._note_service_outage(self.step_count)
-                    self._retry_current_step()
+                    self.step_count = max(0, self.step_count - 1)  # retry the same step after a service outage
                     self._save_state(self.step_count + 1)
                     continue
                 if isinstance(exc, NcuError):
@@ -2341,7 +2363,7 @@ class KernelAgent:
                         retry_max=selection.MAX_REPAIR_CALLS,
                     )
                     self._note_service_outage(self.step_count)
-                    self._retry_current_step()
+                    self.step_count = max(0, self.step_count - 1)  # retry the same step after a service outage
                     self._save_state(self.step_count + 1)
                     continue
                 # A failed or empty reply is a fault of the request, not of
