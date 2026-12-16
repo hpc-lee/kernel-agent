@@ -1924,37 +1924,38 @@ class KernelAgent:
         """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
             raise RuntimeError("initialize() must be called before run()")
-        current_code = self.init_code
-        current_e2e = (
-            self.current_e2e
-            if self.current_e2e is not None
-            else self.initial_e2e
+        ctx = _LoopContext(
+            current_code=self.init_code,
+            current_e2e=(
+                self.current_e2e
+                if self.current_e2e is not None
+                else self.initial_e2e
+            ),
+            measurement_cache={},
         )
-        # A measured profile is valid until the code (or the route) changes.
-        measurement_cache: dict[str, selection.Measurement] = {}
 
         while self.step_count < self.num_iterations:
             self.step_count += 1
             self._refresh_commit_gate()
             self._warn_if_harness_changed()
             reference_line = reference.reference_text(
-                self.reference_ms, current_e2e
+                self.reference_ms, ctx.current_e2e
             )
             self.agent_logger.info(
                 f"=== Step {self.step_count}/{self.num_iterations} "
-                f"(current e2e: {current_e2e} ms) ==="
+                f"(current e2e: {ctx.current_e2e} ms) ==="
             )
             async def measure(force_kernel: bool = False):
                 # Key on the current code at call time, not on a snapshot from
                 # the start of the step: after a commit this closure must
                 # profile the committed version and let the next step reuse it.
                 key = hashlib.sha256(
-                    current_code.encode("utf-8")
+                    ctx.current_code.encode("utf-8")
                 ).hexdigest() + (":kernel" if force_kernel else "")
-                if key not in measurement_cache:
-                    measurement_cache[key] = await selection.measure_and_route(
-                        current_code=current_code,
-                        current_e2e=current_e2e,
+                if key not in ctx.measurement_cache:
+                    ctx.measurement_cache[key] = await selection.measure_and_route(
+                        current_code=ctx.current_code,
+                        current_e2e=ctx.current_e2e,
                         folder=self.folder,
                         driver_path=self.test_code_path,
                         ncu_driver_path=self.ncu_driver_path,
@@ -1964,15 +1965,15 @@ class KernelAgent:
                         force_kernel=force_kernel,
                     )
                     self._backfill_version_profile(
-                        current_code, measurement_cache[key]
+                        ctx.current_code, ctx.measurement_cache[key]
                     )
-                return measurement_cache[key]
+                return ctx.measurement_cache[key]
 
             try:
                 measurement = await measure()
                 if (
                     measurement.route == selection.Route.LAUNCHER
-                    and selection.bare_launcher(current_code)
+                    and selection.bare_launcher(ctx.current_code)
                 ):
                     # One bare launch means no launcher fix exists; diagnose
                     # the kernel instead.
@@ -1986,7 +1987,7 @@ class KernelAgent:
                     reason = selection.attribution.stop_reason(
                         ncu_summary=measurement.ncu_summary,
                         kernel_share=kernel_share,
-                        current_e2e=current_e2e,
+                        current_e2e=ctx.current_e2e,
                         reference_ms=self.reference_ms,
                         stale_rounds=self.stale_rounds,
                     )
@@ -2011,7 +2012,7 @@ class KernelAgent:
                         self._save_state(self.step_count + 1)
                         break
                 diagnosis, choice, shortlist_note = await self._direction_phase(
-                    measurement, current_code, reference_line, measure
+                    measurement, ctx.current_code, reference_line, measure
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -2029,7 +2030,7 @@ class KernelAgent:
                         error_type=selection.direction_error_type(exc),
                         raw_error=str(exc),
                         report=report,
-                        code=current_code,
+                        code=ctx.current_code,
                     )
                     self.agent_logger.warning(
                         f"Step {self.step_count}: direction LLM fault: "
@@ -2061,7 +2062,7 @@ class KernelAgent:
                         error_type=error_type,
                         raw_error=str(exc),
                         report=report,
-                        code=current_code,
+                        code=ctx.current_code,
                         reason=getattr(exc, "reason", None),
                         full_error=getattr(exc, "full_message", None),
                     )
@@ -2099,7 +2100,7 @@ class KernelAgent:
                         error_type=selection.direction_error_type(exc),
                         raw_error=str(exc),
                         report=report,
-                        code=current_code,
+                        code=ctx.current_code,
                     )
                     self.agent_logger.warning(
                         f"Step {self.step_count}: NCU collection failed "
@@ -2136,7 +2137,7 @@ class KernelAgent:
                     error_type=selection.direction_error_type(exc),
                     raw_error=str(exc),
                     report=report,
-                    code=current_code,
+                    code=ctx.current_code,
                 )
                 self.agent_logger.error(
                     f"Step {self.step_count}: direction selection failed: {report}"
@@ -2216,7 +2217,7 @@ class KernelAgent:
                 f"Selected bottleneck: {diagnosis.bottleneck}, "
                 f"technique: {choice.name}"
             )
-            step_base = self._step_base(choice, current_code, current_e2e)
+            step_base = self._step_base(choice, ctx.current_code, ctx.current_e2e)
             base_code = step_base["code"]
             base_e2e = step_base["e2e_ms"]
             base_id = step_base["id"]
@@ -2296,7 +2297,7 @@ class KernelAgent:
                         error_type=classify_error(exc),
                         raw_error=str(exc),
                         report=report,
-                        code=current_code,
+                        code=ctx.current_code,
                         reason=getattr(exc, "reason", None),
                         full_error=getattr(exc, "full_message", None),
                     )
@@ -2350,7 +2351,7 @@ class KernelAgent:
                         error_type=classify_error(exc),
                         raw_error=str(exc),
                         report=report,
-                        code=current_code,
+                        code=ctx.current_code,
                     )
                 if step_phase != "generate" and not selection.stopped_on_llm_fault(
                     exc
@@ -2403,7 +2404,7 @@ class KernelAgent:
             perf_note = ""
             record = None
             commit_candidate = (
-                current_e2e / validation.e2e_ms > self.commit_gate
+                ctx.current_e2e / validation.e2e_ms > self.commit_gate
                 if validation.e2e_ms > 0
                 else False
             )
@@ -2411,7 +2412,7 @@ class KernelAgent:
                 getattr(config, "NEAR_GATE_REMEASURE", False)
                 and validation.e2e_ms > 0
                 and config.NEAR_GATE_LOW
-                <= current_e2e / validation.e2e_ms
+                <= ctx.current_e2e / validation.e2e_ms
                 <= config.NEAR_GATE_HIGH
             )
             if (
@@ -2432,7 +2433,7 @@ class KernelAgent:
                         base_id=base_id,
                         base_path=self._relative_attempt_path(base_path),
                         base_e2e=base_e2e,
-                        incumbent_e2e=current_e2e,
+                        incumbent_e2e=ctx.current_e2e,
                         e2e_ms=e2e_ms,
                         binary_path=binary_path,
                         driver_path=self.test_code_path,
@@ -2460,7 +2461,7 @@ class KernelAgent:
                         f"profile_ok={record.get('profile_ok')}, "
                         f"mechanism={record.get('mechanism', {}).get('loaded')})"
                     )
-                    first_speedup = current_e2e / validation.e2e_ms
+                    first_speedup = ctx.current_e2e / validation.e2e_ms
                     saturation = selection.attribution.binding_saturation(
                         measurement.ncu_summary
                     )
@@ -2491,7 +2492,7 @@ class KernelAgent:
                             e2e_ms=validation.e2e_ms,
                             binary_path=validation.binary_path,
                             record=record,
-                            incumbent_e2e=current_e2e,
+                            incumbent_e2e=ctx.current_e2e,
                             gate=self.commit_gate,
                             diagnosis=diagnosis,
                             choice=choice,
@@ -2528,10 +2529,10 @@ class KernelAgent:
             # A single timing near the gate can flip the decision: measure
             # both versions a few times and judge on the medians. The
             # candidate binary is removed below, so this must run first.
-            decision_baseline = current_e2e
+            decision_baseline = ctx.current_e2e
             near_gate_note = ""
             if getattr(config, "NEAR_GATE_REMEASURE", False):
-                single_speedup = current_e2e / validation.e2e_ms
+                single_speedup = ctx.current_e2e / validation.e2e_ms
                 if (
                     config.NEAR_GATE_LOW
                     <= single_speedup
@@ -2679,8 +2680,8 @@ class KernelAgent:
                 self.stale_rounds = 0
                 self.stale_round_diagnoses = []
                 self.continuation = {}
-                current_code = validation.code
-                current_e2e = candidate_e2e
+                ctx.current_code = validation.code
+                ctx.current_e2e = candidate_e2e
                 self.technique_commits[choice.name] = (
                     self.technique_commits.get(choice.name, 0) + 1
                 )
@@ -2798,7 +2799,7 @@ class KernelAgent:
                 )
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
-                    f"({candidate_e2e:.6f} vs {current_e2e:.6f} ms e2e, "
+                    f"({candidate_e2e:.6f} vs {ctx.current_e2e:.6f} ms e2e, "
                     f"{speedup:.3f}x < {self.commit_gate:g}x); "
                     "keeping current code."
                 )
@@ -2833,7 +2834,7 @@ class KernelAgent:
                     base_code=base_code,
                 )
                 self._keep_backup(
-                    choice, validation, current_code, current_e2e, record
+                    choice, validation, ctx.current_code, ctx.current_e2e, record
                 )
             self._save_state(self.step_count + 1)
 
