@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import shutil
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..config import config
@@ -54,6 +54,105 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@dataclass
+class NameStats:
+    attempts: dict = field(default_factory=dict)
+    commits: dict = field(default_factory=dict)
+    fails: dict = field(default_factory=dict)
+    uncommitted: dict = field(default_factory=dict)
+
+
+@dataclass
+class FaultState:
+    direction: int = 0
+    ncu: int = 0
+    ncu_deterministic: int = 0
+
+
+@dataclass
+class OutageState:
+    step: int | None = None
+    count: int = 0
+
+
+@dataclass
+class StaleRoundsState:
+    rounds: int = 0
+    diagnoses: list = field(default_factory=list)
+    bottlenecks: list = field(default_factory=list)
+
+
+@dataclass
+class ContinuationState:
+    strategy: str = ""
+    kind: str = "single"
+    choice_reason: str = ""
+    excerpt: str = ""
+    bottleneck: str = ""
+    route: str = "kernel"
+    operator_type: object = None
+    diagnosis_reason: str = ""
+    target_kernel: object = None
+    fix: str = ""
+    cause: str = ""
+    used: int = 0
+    budget: int = 0
+
+    def as_dict(self) -> dict:
+        if not self.strategy:
+            return {}
+        return {
+            "strategy": self.strategy,
+            "kind": self.kind,
+            "choice_reason": self.choice_reason,
+            "excerpt": self.excerpt,
+            "bottleneck": self.bottleneck,
+            "route": self.route,
+            "operator_type": self.operator_type,
+            "diagnosis_reason": self.diagnosis_reason,
+            "target_kernel": self.target_kernel,
+            "fix": self.fix,
+            "cause": self.cause,
+            "used": self.used,
+            "budget": self.budget,
+        }
+
+    @classmethod
+    def from_dict(cls, raw) -> "ContinuationState":
+        if not isinstance(raw, dict):
+            return cls()
+        known = {
+            name: raw[name]
+            for name in (
+                "strategy",
+                "kind",
+                "choice_reason",
+                "excerpt",
+                "bottleneck",
+                "route",
+                "operator_type",
+                "diagnosis_reason",
+                "target_kernel",
+                "fix",
+                "cause",
+                "used",
+                "budget",
+            )
+            if name in raw
+        }
+        try:
+            return cls(**known)
+        except TypeError:
+            return cls()
+
+
+@dataclass
+class _LoopContext:
+    current_code: str = ""
+    current_e2e: float = 0.0
+    measurement_cache: dict = field(default_factory=dict)
 
 
 class KernelAgent:
@@ -120,44 +219,28 @@ class KernelAgent:
         self.step_count = 0
         self.last_technique = None
         # Per-operator counters shown to the model; they never filter the menu.
-        self.technique_attempts: dict[str, int] = {}
-        self.technique_commits: dict[str, int] = {}
-        self.technique_fails: dict[str, int] = {}
-        self.bottleneck_attempts: dict[str, int] = {}
-        self.bottleneck_commits: dict[str, int] = {}
+        self.technique_stats = NameStats()
+        self.bottleneck_stats = NameStats()
         self.last_bottleneck = None
-        self.direction_failures = 0
-        # Consecutive NCU collection failures; instrumentation, not direction.
-        self.ncu_failures = 0
-        # How many of those are deterministic (no kernels collected or an
-        # unparseable CSV). Observability only: it never gates the run.
-        self.ncu_deterministic_failures = 0
+        self.fault = FaultState()
         # Consecutive shared-service failures on one step. Unlike a code
         # defect, a dead service means every operator would fail, so a
         # sustained outage aborts the whole run.
-        self._outage_step: int | None = None
-        self._outage_count = 0
+        self.outage = OutageState()
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
         # How often each entry produced a validated candidate on the current
         # version; an entry that keeps failing there is not offered again.
         self.version_attempts: dict[str, int] = {}
-        # Validated attempts per entry since that entry's last commit (or
-        # since the operator started); reset on a commit from the entry.
-        self.technique_uncommitted: dict[str, int] = {}
-        # Validated attempts per bottleneck since its last commit.
-        self.bottleneck_uncommitted: dict[str, int] = {}
         self.lessons: list[str] = []
         # Cross-version per-technique attempt history. Survives commits:
         # a new code version does not erase what a strategy has measured.
         self.attempts: dict[str, dict] = {}
         # Correct, uncommitted candidates kept as alternative starting points.
         self.backups: list[dict] = []
-        self.stale_rounds: int = 0
-        self.stale_round_diagnoses: list[str] = []
-        self.stale_bottlenecks: list[str] = []
-        self.continuation: dict = {}
+        self.stale_state = StaleRoundsState()
+        self._continuation = ContinuationState()
         self._continuation_fix_now: str = ""
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
@@ -165,6 +248,134 @@ class KernelAgent:
         # experiments). No per-GPU calibration may change the commit gate.
         self.commit_gate = float(config.COMMIT_SPEEDUP_THRESHOLD)
         self._harness_changed_warned = False
+
+    @property
+    def technique_attempts(self):
+        return self.technique_stats.attempts
+
+    @technique_attempts.setter
+    def technique_attempts(self, value):
+        self.technique_stats.attempts = dict(value or {})
+
+    @property
+    def technique_commits(self):
+        return self.technique_stats.commits
+
+    @technique_commits.setter
+    def technique_commits(self, value):
+        self.technique_stats.commits = dict(value or {})
+
+    @property
+    def technique_fails(self):
+        return self.technique_stats.fails
+
+    @technique_fails.setter
+    def technique_fails(self, value):
+        self.technique_stats.fails = dict(value or {})
+
+    @property
+    def technique_uncommitted(self):
+        return self.technique_stats.uncommitted
+
+    @technique_uncommitted.setter
+    def technique_uncommitted(self, value):
+        self.technique_stats.uncommitted = dict(value or {})
+
+    @property
+    def bottleneck_attempts(self):
+        return self.bottleneck_stats.attempts
+
+    @bottleneck_attempts.setter
+    def bottleneck_attempts(self, value):
+        self.bottleneck_stats.attempts = dict(value or {})
+
+    @property
+    def bottleneck_commits(self):
+        return self.bottleneck_stats.commits
+
+    @bottleneck_commits.setter
+    def bottleneck_commits(self, value):
+        self.bottleneck_stats.commits = dict(value or {})
+
+    @property
+    def bottleneck_uncommitted(self):
+        return self.bottleneck_stats.uncommitted
+
+    @bottleneck_uncommitted.setter
+    def bottleneck_uncommitted(self, value):
+        self.bottleneck_stats.uncommitted = dict(value or {})
+
+    @property
+    def direction_failures(self):
+        return self.fault.direction
+
+    @direction_failures.setter
+    def direction_failures(self, value):
+        self.fault.direction = int(value or 0)
+
+    @property
+    def ncu_failures(self):
+        return self.fault.ncu
+
+    @ncu_failures.setter
+    def ncu_failures(self, value):
+        self.fault.ncu = int(value or 0)
+
+    @property
+    def ncu_deterministic_failures(self):
+        return self.fault.ncu_deterministic
+
+    @ncu_deterministic_failures.setter
+    def ncu_deterministic_failures(self, value):
+        self.fault.ncu_deterministic = int(value or 0)
+
+    @property
+    def _outage_step(self):
+        return self.outage.step
+
+    @_outage_step.setter
+    def _outage_step(self, value):
+        self.outage.step = value
+
+    @property
+    def _outage_count(self):
+        return self.outage.count
+
+    @_outage_count.setter
+    def _outage_count(self, value):
+        self.outage.count = int(value or 0)
+
+    @property
+    def stale_rounds(self):
+        return self.stale_state.rounds
+
+    @stale_rounds.setter
+    def stale_rounds(self, value):
+        self.stale_state.rounds = int(value or 0)
+
+    @property
+    def stale_round_diagnoses(self):
+        return self.stale_state.diagnoses
+
+    @stale_round_diagnoses.setter
+    def stale_round_diagnoses(self, value):
+        self.stale_state.diagnoses = list(value or [])
+
+    @property
+    def stale_bottlenecks(self):
+        return self.stale_state.bottlenecks
+
+    @stale_bottlenecks.setter
+    def stale_bottlenecks(self, value):
+        self.stale_state.bottlenecks = list(value or [])
+
+    @property
+    def continuation(self):
+        return self._continuation.as_dict()
+
+    @continuation.setter
+    def continuation(self, value):
+        self._continuation = ContinuationState.from_dict(value)
 
     def _freeze_harness(self) -> None:
         """Freeze the driver copy so every compile uses one harness version."""
@@ -1183,6 +1394,13 @@ class KernelAgent:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
+    def _note_stale_round(self, diagnosis, choice) -> None:
+        self.stale_rounds += 1
+        self.stale_round_diagnoses.append(
+            f"step {self.step_count}: {diagnosis.bottleneck}/{choice.name}"
+        )
+        self.stale_round_diagnoses = self.stale_round_diagnoses[-10:]
+
     def _commit_audit_rules(self, *, choice, record, report) -> dict:
         """Rule channels for the commit audit: SASS, metrics, attribution."""
         witness = mechanism.expected_features(choice.name)
@@ -1571,11 +1789,11 @@ class KernelAgent:
                 reason=cont.get("choice_reason", ""),
                 generation_excerpt=cont.get("excerpt", ""),
             )
-            self.continuation["used"] = int(cont.get("used", 1)) + 1
+            self._continuation.used = int(cont.get("used", 1)) + 1
             self._continuation_fix_now = cont.get("fix", "")
             self.agent_logger.info(
                 f"Step {self.step_count}: continuation attempt "
-                f"{self.continuation['used']}/{cont.get('budget')} "
+                f"{self._continuation.used}/{cont.get('budget')} "
                 f"for {choice.name}"
             )
             return diagnosis, choice, ""
@@ -2155,6 +2373,7 @@ class KernelAgent:
                     f"Step {self.step_count} applying '{choice.name}' failed: "
                     f"{stop_text}. {report}"
                 )
+                self._note_stale_round(diagnosis, choice)
                 artifacts.log_step(
                     self.folder,
                     step=self.step_count,
@@ -2423,6 +2642,7 @@ class KernelAgent:
                         f"Step {self.step_count}: candidate rejected by the "
                         f"recompute probe: {lesson}"
                     )
+                    self._note_stale_round(diagnosis, choice)
                     artifacts.log_step(
                         self.folder,
                         step=self.step_count,
@@ -2602,11 +2822,7 @@ class KernelAgent:
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
             if speedup <= self.commit_gate:
-                self.stale_rounds += 1
-                self.stale_round_diagnoses.append(
-                    f"step {self.step_count}: {diagnosis.bottleneck}/{choice.name}"
-                )
-                self.stale_round_diagnoses = self.stale_round_diagnoses[-10:]
+                self._note_stale_round(diagnosis, choice)
                 await self._maybe_schedule_continuation(
                     choice=choice,
                     diagnosis=diagnosis,

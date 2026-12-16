@@ -1237,6 +1237,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(record["last_speedup"])
         self.assertEqual(record["last_kind"], "compile")
         self.assertEqual(record["last_step"], 4)
+        self.assertEqual(self.agent.stale_rounds, 2)
 
     def test_uncommitted_attempts_still_record_the_best_speedup(self):
         for _ in range(124):
