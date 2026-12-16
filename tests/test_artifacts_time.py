@@ -72,6 +72,7 @@ class ArtifactTimeTests(unittest.TestCase):
                 bottleneck="b",
                 technique="t",
                 success=True,
+                outcome=artifacts.STEP_COMMITTED,
                 message="m",
             )
             artifacts.log_check(
@@ -124,6 +125,7 @@ class ArtifactTimeTests(unittest.TestCase):
                 bottleneck="b",
                 technique="t",
                 success=True,
+                outcome=artifacts.STEP_COMMITTED,
                 message="m",
             )
             artifacts.log_check(

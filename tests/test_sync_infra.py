@@ -250,3 +250,13 @@ class ArtifactsTests(unittest.TestCase):
                 (artifacts.STEP_COMMITTED, artifacts.STEP_NO_COMMIT, artifacts.STEP_NO_CANDIDATE),
                 ("committed", "no_commit", "no_candidate"),
             )
+            with self.assertRaises(ValueError):
+                artifacts.log_step(
+                    folder,
+                    step=3,
+                    bottleneck="b",
+                    technique="t",
+                    success=False,
+                    outcome="failed",
+                    message="legacy",
+                )

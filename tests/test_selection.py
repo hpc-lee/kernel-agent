@@ -1275,15 +1275,6 @@ class RepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             (self.folder / "repair_diagnoses.jsonl").exists()
         )
-        lines = (
-            self.folder / "optimization_log.jsonl"
-        ).read_text(encoding="utf-8").splitlines()
-        entry = json.loads(lines[0])
-        # No repair call has happened yet when the first validation fails.
-        self.assertEqual(entry["retry"], 0)
-        self.assertEqual(entry["retry_max"], 2)
-        self.assertFalse(entry["success"])
-
         checks = [
             json.loads(line)
             for line in (self.folder / "check_stats.jsonl")

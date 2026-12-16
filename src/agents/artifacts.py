@@ -23,6 +23,7 @@ BEIJING_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 STEP_COMMITTED = "committed"
 STEP_NO_COMMIT = "no_commit"
 STEP_NO_CANDIDATE = "no_candidate"
+STEP_OUTCOMES = (STEP_COMMITTED, STEP_NO_COMMIT, STEP_NO_CANDIDATE)
 
 __all__ = [
     "BEIJING_TZ",
@@ -34,6 +35,7 @@ __all__ = [
     "STEP_COMMITTED",
     "STEP_NO_COMMIT",
     "STEP_NO_CANDIDATE",
+    "STEP_OUTCOMES",
     "log_check",
     "log_error",
     "log_version",
@@ -88,6 +90,10 @@ def log_step(
     remain version-only data in versions.jsonl (see ``log_version``).
     ``failure_kind`` is null on rows without a failure.
     """
+    if outcome not in STEP_OUTCOMES:
+        raise ValueError(f"invalid step outcome: {outcome!r}")
+    if attempts is None and retry is not None:
+        attempts = int(retry) + 1
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
         {

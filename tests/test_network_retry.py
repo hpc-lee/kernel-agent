@@ -259,14 +259,6 @@ class RepairNetworkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[-1]["error_kind"], "network")
             self.assertEqual(events[-1]["reason"], "connection")
             self.assertNotIn("LINT", events[-1]["error_type"])
-            rows = [
-                json.loads(line)
-                for line in (folder / "optimization_log.jsonl")
-                .read_text(encoding="utf-8")
-                .splitlines()
-            ]
-            self.assertEqual(rows[-1]["retry"], 0)
-            self.assertIn("NETWORK", rows[-1]["message"])
 
     async def test_infrastructure_statuses_never_reach_the_repair_llm(self):
         cases = [
@@ -358,16 +350,6 @@ class RepairNetworkTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertNotIn("LINT", events[-1]["error_type"])
 
-                    rows = [
-                        json.loads(line)
-                        for line in (folder / "optimization_log.jsonl")
-                        .read_text(encoding="utf-8")
-                        .splitlines()
-                    ]
-                    self.assertEqual(rows[-1]["retry"], 0)
-                    self.assertIn(
-                        f"reason={expected_reason}", rows[-1]["message"]
-                    )
 
 
 if __name__ == "__main__":

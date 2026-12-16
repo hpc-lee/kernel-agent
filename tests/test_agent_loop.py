@@ -602,7 +602,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         committed = next(row for row in rows if row["outcome"] == "committed")
         no_commit = next(row for row in rows if row["outcome"] == "no_commit")
-        failed = next(row for row in rows if row["outcome"] == "failed")
+        failed = next(row for row in rows if row["outcome"] == "no_candidate")
         self.assertEqual(committed["e2e_ms"], 0.5)
         self.assertAlmostEqual(committed["speedup"], 2.0)
         self.assertIsNone(committed["failure_kind"])
@@ -900,7 +900,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("exhausted", final["message"])
         # retry counts repairs and never exceeds the budget
         self.assertEqual((final["retry"], final["retry_max"]), (2, 10))
-        self.assertEqual([r["retry"] for r in rows[:-1]], [0, 1, 2])
+        self.assertEqual(len(rows), 1)
 
     async def test_repair_failure_continues_to_next_step(self):
         await self._initialize()
@@ -1726,7 +1726,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .read_text(encoding="utf-8")
             .splitlines()[-1]
         )
-        self.assertEqual(row["outcome"], "stopped")
+        self.assertEqual(row["outcome"], "no_candidate")
+        self.assertEqual(row["failure_kind"], "stopped")
         self.assertIn("3 consecutive stale rounds", row["message"])
 
 

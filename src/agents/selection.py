@@ -1890,16 +1890,6 @@ async def repair_until_valid(
                 reason=getattr(exc, "reason", None),
                 full_error=getattr(exc, "full_message", None),
             )
-            artifacts.log_step(
-                folder,
-                step=step,
-                bottleneck=bottleneck,
-                technique=technique,
-                success=False,
-                message=f"step {step}: {error_type}",
-                retry=attempt - 1,
-                retry_max=max(0, max_attempts - 1),
-            )
             if failure_kind == FailureKind.LINT:
                 # Safety net: /lint is handled before evaluation and is
                 # advisory only. A LintError reaching the repair loop is a

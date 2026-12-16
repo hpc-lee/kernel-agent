@@ -124,18 +124,31 @@ def summarize_operator(folder, gate):
     rows = read_jsonl(folder / "optimization_log.jsonl")
     # Step 0 is the seed commit, not an optimization step. A step that only
     # stopped the operator made no request and is reported separately.
+    def _is_stopped(row):
+        return row.get("outcome") == "stopped" or (
+            row.get("outcome") == "no_candidate"
+            and (
+                row.get("failure_kind") == "stopped"
+                or "stopped before any request" in str(row.get("message") or "")
+            )
+        )
+
+    stopped = [row["step"] for row in rows if _is_stopped(row)]
     terminal = [
         row
         for row in rows
-        if row.get("outcome") in ("committed", "no_commit", "failed")
+        if row.get("outcome")
+        in ("committed", "no_commit", "no_candidate", "failed")
         and row.get("step", 0) >= 1
-    ]
-    stopped = [
-        row["step"] for row in rows if row.get("outcome") == "stopped"
+        and not _is_stopped(row)
     ]
     commits = [r for r in terminal if r["outcome"] == "committed"]
     no_commit = [r for r in terminal if r["outcome"] == "no_commit"]
-    failed = [r for r in terminal if r["outcome"] == "failed"]
+    failed = [
+        r
+        for r in terminal
+        if r["outcome"] in ("no_candidate", "failed")
+    ]
     versions = read_jsonl(folder / "versions.jsonl")
     seed = next((v["e2e_ms"] for v in versions if v.get("e2e_ms")), None)
     best = min((v["e2e_ms"] for v in versions if v.get("e2e_ms")), default=None)

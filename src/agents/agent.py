@@ -835,7 +835,7 @@ class KernelAgent:
                 bottleneck=None,
                 technique=None,
                 success=False,
-                outcome="failed",
+                outcome=artifacts.STEP_NO_CANDIDATE,
                 failure_kind="initialization",
                 message=f"step 0: initialization failed: {report}",
             )
@@ -875,7 +875,7 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=True,
-            outcome="committed",
+            outcome=artifacts.STEP_COMMITTED,
             e2e_ms=validation.e2e_ms,
             message="initialization succeeded (seed)",
         )
@@ -918,7 +918,7 @@ class KernelAgent:
             bottleneck=None,
             technique=None,
             success=False,
-            outcome="failed",
+            outcome=artifacts.STEP_NO_CANDIDATE,
             failure_kind="probe",
             message=message,
         )
@@ -1735,7 +1735,8 @@ class KernelAgent:
                             bottleneck=None,
                             technique=None,
                             success=True,
-                            outcome="stopped",
+                            outcome=artifacts.STEP_NO_CANDIDATE,
+                            failure_kind="stopped",
                             message=(
                                 f"step {self.step_count}: stopped before any "
                                 f"request: {reason}"
@@ -1774,7 +1775,7 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
-                        outcome="failed",
+                        outcome=artifacts.STEP_NO_CANDIDATE,
                         failure_kind="llm",
                         message=f"step {self.step_count}: {stop_text}",
                     )
@@ -1808,7 +1809,7 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
-                        outcome="failed",
+                        outcome=artifacts.STEP_NO_CANDIDATE,
                         failure_kind="network",
                         message=f"step {self.step_count}: {error_type}",
                     )
@@ -1847,7 +1848,7 @@ class KernelAgent:
                         bottleneck=None,
                         technique=None,
                         success=False,
-                        outcome="failed",
+                        outcome=artifacts.STEP_NO_CANDIDATE,
                         failure_kind="ncu",
                         message=f"step {self.step_count}: {report}",
                     )
@@ -1880,7 +1881,7 @@ class KernelAgent:
                     bottleneck=None,
                     technique=None,
                     success=False,
-                    outcome="failed",
+                    outcome=artifacts.STEP_NO_CANDIDATE,
                     failure_kind="direction",
                     message=f"step {self.step_count}: {report}",
                 )
@@ -1930,7 +1931,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=None,
                     success=False,
-                    outcome="failed",
+                    outcome=artifacts.STEP_NO_CANDIDATE,
                     failure_kind="no_strategy",
                     message=(
                         f"step {self.step_count}: no selectable strategy "
@@ -2044,7 +2045,7 @@ class KernelAgent:
                         bottleneck=diagnosis.bottleneck,
                         technique=choice.name,
                         success=False,
-                        outcome="failed",
+                        outcome=artifacts.STEP_NO_CANDIDATE,
                         failure_kind=classify_failure(exc).value,
                         message=(
                             f"step {self.step_count}: {stop_text}: {report}"
@@ -2112,7 +2113,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=False,
-                    outcome="failed",
+                    outcome=artifacts.STEP_NO_CANDIDATE,
                     failure_kind=failure_kind,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
@@ -2362,7 +2363,7 @@ class KernelAgent:
                         bottleneck=diagnosis.bottleneck,
                         technique=choice.name,
                         success=False,
-                        outcome="failed",
+                        outcome=artifacts.STEP_NO_CANDIDATE,
                         failure_kind="contract",
                         message=f"step {self.step_count}: {lesson}",
                     )
@@ -2450,7 +2451,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    outcome="committed",
+                    outcome=artifacts.STEP_COMMITTED,
                     e2e_ms=candidate_e2e,
                     speedup=speedup,
                     message=(
@@ -2520,7 +2521,7 @@ class KernelAgent:
                     bottleneck=diagnosis.bottleneck,
                     technique=choice.name,
                     success=True,
-                    outcome="no_commit",
+                    outcome=artifacts.STEP_NO_COMMIT,
                     e2e_ms=candidate_e2e,
                     speedup=speedup,
                     message=(
