@@ -1457,6 +1457,21 @@ class KernelAgent:
                 "evidence": evidence[:400],
             },
         )
+        if old and new and old != new:
+            for mapping in (
+                self.technique_attempts,
+                self.technique_commits,
+                self.technique_fails,
+                self.technique_uncommitted,
+                self.version_attempts,
+            ):
+                if old in mapping:
+                    mapping[new] = mapping.get(new, 0) + mapping.pop(old)
+            if old in self.tried_on_version:
+                self.tried_on_version.discard(old)
+                self.tried_on_version.add(new)
+            if old in self.attempts and new not in self.attempts:
+                self.attempts[new] = self.attempts.pop(old)
         try:
             rows = [
                 json.loads(line)

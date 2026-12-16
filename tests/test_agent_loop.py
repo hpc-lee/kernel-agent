@@ -1691,6 +1691,12 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(relabels[-1]["from"], "vectorized_memory_access")
         self.assertEqual(relabels[-1]["to"], "mma_sync_instructions")
+        self.assertNotIn(
+            "vectorized_memory_access", self.agent.technique_attempts
+        )
+        self.assertEqual(
+            self.agent.technique_attempts.get("mma_sync_instructions"), 1
+        )
         versions = [
             json.loads(line)
             for line in (self.folder / "versions.jsonl")
