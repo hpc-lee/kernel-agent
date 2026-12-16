@@ -1795,5 +1795,16 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("high_level_inefficiency", history)
 
 
+    def test_strategy_helpers_and_numbered_diff(self):
+        strategies = self.agent._strategies_for_features(["cp_async"])
+        self.assertIn("cp_async_pipelining", strategies)
+        self.assertIn("sm80_gemm_cpasync_multistage", strategies)
+        self.assertTrue(self.agent._strategy_reference("cp_async_pipelining"))
+        diff = self.agent._numbered_unified_diff("a\nold\n", "a\nnew\n")
+        self.assertIn("-old", diff)
+        self.assertIn("+new", diff)
+        self.assertIn("@@", diff)
+
+
 if __name__ == "__main__":
     unittest.main()

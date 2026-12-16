@@ -1391,6 +1391,8 @@ class KernelAgent:
             path = record["diff"].get("path")
             if path and (self.folder / path).exists():
                 diff_text = (self.folder / path).read_text(encoding="utf-8")
+        if not diff_text:
+            diff_text = self._numbered_unified_diff(base_code, validation.code)
         reference_line = reference.reference_text(
             self.reference_ms, self.current_e2e or 0.0
         )
@@ -1458,6 +1460,44 @@ class KernelAgent:
             )
         else:
             self.continuation = {}
+
+    def _numbered_unified_diff(self, base_code: str, code: str) -> str:
+        """Unified diff with hunk headers used in continuation prompts."""
+        lines = list(
+            difflib.unified_diff(
+                (base_code or "").splitlines(),
+                (code or "").splitlines(),
+                fromfile="base",
+                tofile="candidate",
+                lineterm="",
+                n=2,
+            )
+        )
+        return "\n".join(lines)
+
+    def _strategies_for_features(self, features) -> list[str]:
+        """Strategies/combinations whose witness mentions one of these features."""
+        wanted = set(features or ())
+        names = set()
+        if not wanted:
+            return []
+        for bottleneck in self.knowledge.bottlenecks.values():
+            for technique in bottleneck.techniques:
+                witness = mechanism.expected_features(technique.name)
+                if wanted & set(mechanism.witness_feature_names(witness)):
+                    names.add(technique.name)
+        for doc in self.knowledge.all_combinations():
+            witness = mechanism.expected_features(doc.name)
+            if wanted & set(mechanism.witness_feature_names(witness)):
+                names.add(doc.name)
+        return sorted(names)
+
+    def _strategy_reference(self, name: str) -> str:
+        """Short strategy document excerpt for audit/continuation prompts."""
+        doc = self.knowledge.strategy_doc(name) or self.knowledge.combination_doc(name)
+        if doc is None:
+            return ""
+        return (doc.generation_excerpt or "")[:600]
 
     async def _direction_phase(
         self, measurement, current_code: str, reference_line: str, measure

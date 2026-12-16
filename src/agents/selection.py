@@ -74,6 +74,7 @@ __all__ = [
     "review_mechanism",
     "_sass_features",
     "_edit_distance",
+    "_first_fresh",
     "should_refine",
     "refine_candidate",
     "Refinement",
@@ -390,6 +391,18 @@ def _operator_type_applies(doc, operator_type: str) -> bool:
         return True
     types = getattr(doc, "operator_types", getattr(doc, "applicable_operator_types", None))
     return not types or operator_type in types
+
+
+def _first_fresh(entries, history=None, tried_on_version=()):
+    """First entry never tried on this operator/version; else the first one."""
+    history = history or {}
+    for entry in entries or ():
+        name = getattr(entry, "name", entry)
+        record = history.get(name) or {}
+        if name not in tried_on_version and not record.get("attempts"):
+            return entry
+    entries = list(entries or ())
+    return entries[0] if entries else None
 
 
 def menu_entries(

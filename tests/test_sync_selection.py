@@ -201,5 +201,19 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
 
 
+    def test_first_fresh_prefers_untried_entries(self):
+        entries = ["used", "fresh", "other"]
+        history = {"used": {"attempts": 2}}
+        self.assertEqual(
+            selection._first_fresh(entries, history=history), "fresh"
+        )
+        self.assertEqual(
+            selection._first_fresh(entries, history={"used": {"attempts": 1}},
+                                   tried_on_version={"fresh"}),
+            "other",
+        )
+        self.assertIsNone(selection._first_fresh([]))
+
+
 if __name__ == "__main__":
     unittest.main()
