@@ -60,6 +60,78 @@ class SystemConfig:
     LLM_MAX_LENGTH_ATTEMPTS = int(
         os.getenv("LLM_MAX_LENGTH_ATTEMPTS", "10")
     )
+    # Empty answer retry (no truncation) before treating it as a model fault.
+    LLM_EMPTY_RETRIES = max(0, int(os.getenv("LLM_EMPTY_RETRIES", "1")))
+    # Timeout for one GPU-service job (compile/run/profile).
+    GPU_JOB_TIMEOUT_S = max(
+        1.0, float(os.getenv("GPU_JOB_TIMEOUT_S", "600"))
+    )
+    # Continuation: a correct but uncommitted candidate gets a deep analysis;
+    # CONTINUE yes re-generates the same strategy with budget 1 + this value.
+    MAX_CONTINUATION_STEPS = max(
+        0, int(os.getenv("MAX_CONTINUATION_STEPS", "2"))
+    )
+    # Retry limits for repeated attempts (0 disables the version limit).
+    MAX_ATTEMPTS_PER_VERSION = max(
+        0, int(os.getenv("MAX_ATTEMPTS_PER_VERSION", "0"))
+    )
+    MAX_ATTEMPTS_PER_BOTTLENECK = max(
+        0, int(os.getenv("MAX_ATTEMPTS_PER_BOTTLENECK", "4"))
+    )
+    MAX_ATTEMPTS_WITHOUT_COMMIT = max(
+        0, int(os.getenv("MAX_ATTEMPTS_WITHOUT_COMMIT", "0"))
+    )
+    # Near-gate paired re-measurement.
+    NEAR_GATE_REMEASURE = os.getenv(
+        "NEAR_GATE_REMEASURE", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    NEAR_GATE_LOW = float(os.getenv("NEAR_GATE_LOW", "0.95"))
+    NEAR_GATE_HIGH = float(os.getenv("NEAR_GATE_HIGH", "1.10"))
+    NEAR_GATE_RUNS = max(1, int(os.getenv("NEAR_GATE_RUNS", "3")))
+    # Backup bases.
+    BACKUP_BASE = os.getenv("BACKUP_BASE", "false").strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+    BACKUP_LIMIT = max(1, int(os.getenv("BACKUP_LIMIT", "2")))
+    BACKUP_MIN_SHARE = float(os.getenv("BACKUP_MIN_SHARE", "0.9"))
+    BACKUP_KEEP_SHARE = max(
+        1.0, float(os.getenv("BACKUP_KEEP_SHARE", "1.2"))
+    )
+    # Reference time and reference-parity stop.
+    REFERENCE_TIMES_PATH = os.getenv("REFERENCE_TIMES_PATH", "").strip()
+    STOP_AT_REFERENCE_PARITY = os.getenv(
+        "STOP_AT_REFERENCE_PARITY", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    # Commit-time recompute probe and candidate observation.
+    RECOMPUTE_PROBE = os.getenv(
+        "RECOMPUTE_PROBE", "true"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    CANDIDATE_PROFILE = os.getenv(
+        "CANDIDATE_PROFILE", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    # Feature switches (off by default).
+    GENERATION_FAILURE_MEMORY = os.getenv(
+        "GENERATION_FAILURE_MEMORY", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    OPERATOR_TYPE_FILTER = os.getenv(
+        "OPERATOR_TYPE_FILTER", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    DIAGNOSIS_SHORTLIST = os.getenv(
+        "DIAGNOSIS_SHORTLIST", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    PHASE_REASONING_EFFORT = os.getenv(
+        "PHASE_REASONING_EFFORT", "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    PHASE_REASONING_EFFORT_LOW = os.getenv(
+        "PHASE_REASONING_EFFORT_LOW", "low"
+    ).strip()
+    PHASE_REASONING_EFFORT_PURPOSES = os.getenv(
+        "PHASE_REASONING_EFFORT_PURPOSES",
+        "diagnose,repair_diagnose,technique,reformat",
+    ).strip()
     # A candidate is committed only when it is at least this much faster on
     # the driver's single-shape end-to-end time.
     COMMIT_SPEEDUP_THRESHOLD = float(

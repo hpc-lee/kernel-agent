@@ -22,6 +22,7 @@ from typing import Protocol, Tuple, runtime_checkable
 
 import pandas as pd
 
+from ..config import config
 from .adapters import run_gpu_executable
 from .errors import ExecutionError, NcuError
 
@@ -354,7 +355,7 @@ class KernelProfiler:
         try:
             stdout, stderr = await run_gpu_executable(
                 binary_path,
-                3600,
+                config.GPU_JOB_TIMEOUT_S,
                 job_name=f"{filepath} (durations)",
                 prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {command} ",
             )
@@ -411,7 +412,7 @@ class KernelProfiler:
             try:
                 stdout, stderr = await run_gpu_executable(
                     binary_path,
-                    3600,
+                    config.GPU_JOB_TIMEOUT_S,
                     job_name=f"{filepath} (details{replay_mode})",
                     prefix_command=f"NVIDIA_TF32_OVERRIDE=0 {command} ",
                 )
@@ -574,6 +575,17 @@ class KernelProfiler:
             note += f"; other kernels: {', '.join(skipped)}"
         return note + "."
 
+    @staticmethod
+    def _metric_text(row) -> str:
+        value = row["Metric Value"]
+        try:
+            missing = bool(pd.isna(value)) or str(value).strip().lower() in (
+                "nan", "n/a", "none", ""
+            )
+        except (TypeError, ValueError):
+            missing = False
+        return "null (not executed)" if missing else str(value)
+
     def _build_ncu_summary(self, df: pd.DataFrame, kernel_name: str) -> str:
         """Render the parsed detail CSV in PROFILE_METRIC_GROUPS order."""
         lines = [f"Kernel: {kernel_name}"]
@@ -596,7 +608,7 @@ class KernelProfiler:
                 else ""
             )
             lines.append(
-                f"Duration (SpeedOfLight): {row['Metric Value']} {unit}".rstrip()
+                f"Duration (SpeedOfLight): {self._metric_text(row)} {unit}".rstrip()
             )
 
         for group_name, metrics in PROFILE_METRIC_GROUPS:
@@ -614,7 +626,7 @@ class KernelProfiler:
                     else ""
                 )
                 group_lines.append(
-                    f"  {display}: {row['Metric Value']} {unit}".rstrip()
+                    f"  {display}: {self._metric_text(row)} {unit}".rstrip()
                 )
             if group_lines:
                 lines.append(f"Group: {group_name}")

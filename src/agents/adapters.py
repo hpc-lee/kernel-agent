@@ -426,25 +426,41 @@ async def _run_gpu_binary(
         ) as response:
             if response.status != 200:
                 response_text = await response.text()
-                raise ExecutionError(
-                    f"GPU execution failed for {job_name}: {response_text}"
+                reason = (
+                    _service_failure_reason(response.status, response_text)
+                    or "bad-response"
+                )
+                raise NetworkError(
+                    f"GPU server HTTP {response.status} for {job_name} "
+                    f"(reason={reason}): {response_text[:300]}; the "
+                    "candidate was not judged",
+                    reason=reason,
                 )
             try:
                 result = await response.json()
             except Exception as json_error:
                 response_text = await response.text()
-                raise ExecutionError(
+                raise NetworkError(
                     f"GPU server returned invalid JSON for {job_name}: "
-                    f"{json_error}. Response: {response_text[:500]}"
-                )
+                    f"{json_error}. Response: {response_text[:500]}",
+                    reason="bad-response",
+                ) from json_error
             if not result.get("success", False):
                 message = result.get("message", result.get("detail", "Unknown error"))
                 raise ExecutionError(f"Execution failed for {job_name}: {message}")
             return result.get("stdout", ""), result.get("stderr", "")
+    except NetworkError:
+        raise
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
         error_msg = str(e).lower()
-        transient = (
+        is_timeout = (
             isinstance(e, asyncio.TimeoutError)
+            or "timeout" in error_msg
+            or "timed out" in error_msg
+        )
+        reason = "client-timeout" if is_timeout else "connection"
+        transient = (
+            is_timeout
             or "can not write request body" in error_msg
             or "connection" in error_msg
         )
@@ -463,10 +479,11 @@ async def _run_gpu_binary(
                 env_vars,
                 attempt=1,
             )
-        raise ExecutionError(
+        raise NetworkError(
             f"GPU server error for {job_name} ({binary_filename}, "
-            f"{binary_size} bytes, url: {url}/gpu/binary): {e}"
-        )
+            f"{binary_size} bytes, url: {url}/gpu/binary): {e}",
+            reason=reason,
+        ) from e
 
 
 async def run_gpu_executable(

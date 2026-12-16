@@ -56,6 +56,27 @@ class ParseError(ValueError):
     """The model response did not contain the required field or code block."""
 
 
+def _effort_for(purpose: str) -> str:
+    """Reasoning effort for one request.
+
+    The global effort is used unless PHASE_REASONING_EFFORT is on, in which
+    case diagnosis and selection use PHASE_REASONING_EFFORT_LOW and
+    generation/repair keep the global effort.
+    """
+    if not getattr(config, "PHASE_REASONING_EFFORT", False):
+        return config.REASONING_EFFORT
+    purposes = {
+        item.strip()
+        for item in str(
+            getattr(config, "PHASE_REASONING_EFFORT_PURPOSES", "")
+        ).split(",")
+        if item.strip()
+    }
+    if purpose in purposes:
+        return config.PHASE_REASONING_EFFORT_LOW or config.REASONING_EFFORT
+    return config.REASONING_EFFORT
+
+
 @runtime_checkable
 class ChatModel(Protocol):
     async def complete(
@@ -181,6 +202,12 @@ def _truncation_type(
     if not _is_truncated(finish_reason):
         return None
     return "answer" if (response or "").strip() else "reasoning"
+
+
+_EMPTY_ANSWER_NUDGE = (
+    "\n\n---\nYour previous reply contained no answer. Do not repeat your "
+    "earlier reasoning; write the final answer now."
+)
 
 
 _CONTINUE_INSTRUCTION = (
@@ -396,17 +423,24 @@ class OpenAIChatModel:
             base_call_id += f"_{attempt}"
 
         max_attempts = max(1, config.LLM_MAX_LENGTH_ATTEMPTS)
+        max_empty_retries = max(0, int(getattr(config, "LLM_EMPTY_RETRIES", 0)))
+        empty_retries = 0
         continuation = ""
         reasoning_parts: list[str] = []
         last_truncation: str | None = None
         for round_index in range(1, max_attempts + 1):
+            continuations = round_index - 1 - empty_retries
             call_id = base_call_id
-            if round_index > 1:
-                call_id = f"{base_call_id}_continue{round_index - 1}"
+            if continuations:
+                call_id += f"_continue{continuations}"
+            if empty_retries:
+                call_id += f"_empty{empty_retries}"
             # Reasoning truncation carries the latest thinking; answer
             # truncation carries the accumulated partial answer so it can be
             # continued. The original prompt stays fixed.
             request_prompt = prompt + continuation
+            if empty_retries:
+                request_prompt += _EMPTY_ANSWER_NUDGE
 
             if self.trace_dir:
                 self._write_text(
@@ -422,6 +456,7 @@ class OpenAIChatModel:
                     logger=self.logger,
                     max_retries=self.max_retries,
                     max_tokens=config.LLM_MAX_TOKENS,
+                    reasoning_effort=_effort_for(purpose),
                 )
                 # This round's limit covers the request and its retries. A
                 # continuation after max_tokens starts a new round and limit.
@@ -494,6 +529,17 @@ class OpenAIChatModel:
             if truncation is None:
                 answer = text
                 if not answer.strip():
+                    if empty_retries < max_empty_retries:
+                        # A reply with reasoning but no answer ends the step
+                        # for a reason that says nothing about the request;
+                        # ask for the answer once more before giving up.
+                        empty_retries += 1
+                        self._warn(
+                            f"LLM call {base_call_id} returned an empty "
+                            f"answer; asking again "
+                            f"({empty_retries}/{max_empty_retries})"
+                        )
+                        continue
                     self._warn(
                         f"LLM call {base_call_id} returned an empty answer"
                     )
@@ -869,7 +915,12 @@ def _is_bad_request(exc: Exception) -> bool:
 
 
 async def llm_request_openai(
-    client, messages, n_tasks, model: str, max_tokens: int | None = None
+    client,
+    messages,
+    n_tasks,
+    model: str,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> LLMResponse:
     """Streaming generation; thinking is always enabled.
 
@@ -887,8 +938,13 @@ async def llm_request_openai(
     }
     if max_tokens is not None:
         args["max_tokens"] = max_tokens
-    if config.REASONING_EFFORT:
-        args["extra_body"] = {"reasoning_effort": config.REASONING_EFFORT}
+    effort = (
+        reasoning_effort
+        if reasoning_effort is not None
+        else config.REASONING_EFFORT
+    )
+    if effort:
+        args["extra_body"] = {"reasoning_effort": effort}
 
     outputs = [""] * n_tasks
     reasonings = [""] * n_tasks
@@ -943,7 +999,7 @@ async def llm_request_openai(
                     message = getattr(choice, "message", None)
                     if message is not None:
                         content = getattr(message, "content", None)
-                        if content:
+                        if content and len(content) >= len(outputs[i]):
                             outputs[i] = content
                         reasonings[i] += _reasoning_text(message)
 
@@ -977,7 +1033,11 @@ async def llm_request_openai(
 
 
 async def llm_request(
-    messages, n_tasks=1, model=None, max_tokens: int | None = None
+    messages,
+    n_tasks=1,
+    model=None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> LLMResponse:
     """Send a streaming LLM request using the OpenAI-compatible client."""
     if oai_client is None:
@@ -988,7 +1048,12 @@ async def llm_request(
         raise RuntimeError("No model configured. Set MODEL in the environment or .env.")
 
     return await llm_request_openai(
-        oai_client, messages, n_tasks, model, max_tokens=max_tokens
+        oai_client,
+        messages,
+        n_tasks,
+        model,
+        max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -999,6 +1064,7 @@ async def llm_request_retry(
     n_tasks: int = 1,
     max_retries: int = 3,
     max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
     **kwargs,
 ) -> LLMResponse:
     """Robust wrapper around llm_request that automatically retries."""
@@ -1033,6 +1099,7 @@ async def llm_request_retry(
                 n_tasks=n_tasks,
                 model=model,
                 max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
             )
             break
         except openai.AuthenticationError as e:

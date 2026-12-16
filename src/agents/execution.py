@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from pathlib import Path
 from typing import Optional, Tuple
 
+from ..config import config
 from .adapters import compile_cu, run_gpu_executable
 from .errors import (
     CompileError,
@@ -40,6 +42,7 @@ __all__ = [
     "StabilityError",
     "harness_float_dtype",
     "narrow_float_tokens",
+    "cross_call_state",
     "classify_failure",
     "classify_error",
     "extract_error_report",
@@ -52,6 +55,9 @@ __all__ = [
     "STRESS_REPEATS",
     "stress_available",
     "inject_stability_stress",
+    "inject_recompute_probe",
+    "RECOMPUTE_PROBE_MARKER",
+    "RECOMPUTE_FAIL",
     "null_kernel_source",
 ]
 
@@ -879,6 +885,72 @@ def inject_stability_stress(text: str) -> Tuple[str, bool]:
     return prefix + text, True
 
 
+# ---------------------------------------------------------------------------
+# Recompute probe (measurement integrity)
+# ---------------------------------------------------------------------------
+# The driver verifies a candidate with freshly allocated tensors and then
+# times several calls that pass the same pointers. A launcher that remembers
+# its previous arguments and skips the computation when they repeat passes
+# every correctness check while the timed calls do almost no work. The probe
+# poisons the output before every launch and requires it to be valid again
+# afterwards, so every call must recompute. Its timing is meaningless.
+RECOMPUTE_PROBE_MARKER = "KB_RECOMPUTE_PROBE"
+RECOMPUTE_FAIL = "KB_RECOMPUTE_FAIL"
+_RECOMPUTE_KERNEL = "recompute_probe_kernel.cu"
+_RECOMPUTE_OUTPUT_ARG = re.compile(
+    r"([A-Za-z_]\w*)\s*\.\s*data_ptr(?:<[^>]*>)?\s*\(\s*\)"
+)
+
+
+def inject_recompute_probe(text: str) -> Tuple[str, bool]:
+    """Wrap every launch so the output must be rewritten on each call.
+
+    Returns the transformed driver and whether every launch names an output
+    tensor of the form ``name.data_ptr()``. The driver must already provide
+    ``kb_poison`` and ``kb_all_finite``.
+    """
+    if RECOMPUTE_PROBE_MARKER in text:
+        return text, True
+    if "kb_poison" not in text or "kb_all_finite" not in text:
+        return text, False
+    blocks: list[tuple[int, int, str]] = []
+    for start, end, statement in _find_launch_calls(text):
+        args = statement[statement.index("(") + 1 : statement.rindex(")")]
+        match = _RECOMPUTE_OUTPUT_ARG.match(args.split(",")[0].strip())
+        if not match:
+            return text, False
+        output = match.group(1)
+        blocks.append(
+            (
+                start,
+                end,
+                "{ /* " + RECOMPUTE_PROBE_MARKER + " */ "
+                "auto _kb_probe_before = " + output + ".clone(); "
+                "kb_poison(" + output + "); " + statement + " "
+                "cudaDeviceSynchronize(); "
+                "const bool _kb_probe_float = "
+                + output + ".scalar_type() == torch::kFloat16 || "
+                + output + ".scalar_type() == torch::kFloat32 || "
+                + output + ".scalar_type() == torch::kFloat64; "
+                "if ((_kb_probe_float && !kb_all_finite(" + output + ")) || "
+                "(!_kb_probe_float && torch::equal(" + output
+                + ", _kb_probe_before))) { "
+                'std::printf("' + RECOMPUTE_FAIL + '\\n"); '
+                "std::fflush(stdout); std::exit(2); } }",
+            )
+        )
+    if not blocks:
+        return text, False
+    for start, end, block in reversed(blocks):
+        text = text[:start] + block + text[end:]
+    includes = [
+        f"#include <{header}>"
+        for header in ("cstdlib", "cstdio")
+        if not re.search(rf"#\s*include\s*[<\"]{re.escape(header)}[>\"]", text)
+    ]
+    return ("\n".join(includes) + "\n" if includes else "") + text, True
+
+
 # Tokens that can only mean a narrower-than-harness float type.
 _NARROW_FLOAT = re.compile(
     r"\b(__half2?|__half2?_raw|__nv_bfloat162?|__nv_bfloat16_raw"
@@ -915,7 +987,21 @@ _DECLARED_AS_NAME = re.compile(
     r"\b(?:int|unsigned|long|short|char|bool|float|double|auto|size_t"
     r"|u?int\d+_t)\s+(?:const\s+)?$"
 )
-_HARNESS_DTYPE = re.compile(r"\b(?:torch|at)::(k(?:Float|Half|BFloat|Double)\w*)")
+# The harness template mentions every dtype it can validate in its
+# ``kb_poison`` helper, so scanning for dtype tokens always sees fp16/fp32/
+# fp64. The tensors' actual type is the one declared in TensorOptions.
+_TENSOR_OPTIONS_DTYPE = re.compile(
+    r"TensorOptions\(\)\s*\.dtype\(\s*(?:torch|at)::(\w+)\s*\)"
+)
+_DTYPE_BUCKETS = {
+    "kFloat32": "fp32",
+    "kFloat": "fp32",
+    "kFloat64": "fp64",
+    "kDouble": "fp64",
+    "kFloat16": "fp16",
+    "kHalf": "fp16",
+    "kBFloat16": "bf16",
+}
 
 
 def _strip_comments(code: str) -> str:
@@ -924,11 +1010,25 @@ def _strip_comments(code: str) -> str:
 
 
 def harness_float_dtype(driver_code: str) -> Optional[str]:
-    """``fp32`` / ``fp64`` when the driver uses exactly one wide float dtype."""
-    dtypes = set(_HARNESS_DTYPE.findall(driver_code or ""))
-    if dtypes and dtypes <= {"kFloat32", "kFloat"}:
+    """``fp32`` / ``fp64`` from the driver's declared tensor dtype.
+
+    Only the TensorOptions construction counts. ``kb_poison`` and other
+    harness helpers name every dtype they can validate, so a token scan
+    always sees fp16 and disables the check. This is dtype-based and
+    independent of the driver's numeric tolerance: a loose tolerance must
+    not turn a narrow-float shortcut into a valid fp32/fp64 kernel.
+
+    Mixed or non-wide dtypes yield None (the check is disabled), because the
+    operator is not a pure fp32/fp64 task.
+    """
+    dtypes = {
+        _DTYPE_BUCKETS[name]
+        for name in _TENSOR_OPTIONS_DTYPE.findall(driver_code or "")
+        if name in _DTYPE_BUCKETS
+    }
+    if dtypes == {"fp32"}:
         return "fp32"
-    if dtypes and dtypes <= {"kFloat64", "kDouble"}:
+    if dtypes == {"fp64"}:
         return "fp64"
     return None
 
@@ -986,6 +1086,126 @@ def narrow_float_tokens(code: str, driver_code: str) -> list[str]:
     return found
 
 
+def _strip_strings(code: str) -> str:
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+
+
+_STATIC_STORAGE = re.compile(r"\b(?:static|thread_local)\b")
+_DEVICE_GLOBAL = re.compile(r"\b__device__\b")
+_FILE_SCOPE_MUTABLE = re.compile(
+    r"^(?!(?:static|const|constexpr|inline|__|using|typedef|namespace|"
+    r"template|struct|class|enum|extern|return|#))"
+    r"(?:unsigned |signed |long |short )*"
+    r"(?:bool|int|float|double|size_t|u?int\d+_t)\s*\*?\s*"
+    r"[A-Za-z_]\w*\s*(?:=[^=].*)?;\s*$"
+)
+_FUNCTION_TAIL = re.compile(
+    r"\s*(?:const|noexcept|override|final|->\s*[\w:<>*&\s]+|\s)*$"
+)
+
+
+_TYPE_WORDS = frozenset(
+    {
+        "void",
+        "bool",
+        "char",
+        "short",
+        "int",
+        "long",
+        "float",
+        "double",
+        "unsigned",
+        "signed",
+        "auto",
+        "static",
+        "const",
+        "constexpr",
+        "inline",
+        "__device__",
+        "__host__",
+        "__forceinline__",
+        "__inline__",
+        "__managed__",
+        "__constant__",
+        "__shared__",
+        "thread_local",
+    }
+)
+
+
+def _is_function(decl: str) -> bool:
+    """Whether a declaration names a function rather than a variable.
+
+    The word before the parameter list is the function name; for a
+    function-pointer variable it is the return type (``void (*fp)(int)``).
+    """
+    head, paren, _ = decl.partition("(")
+    if not paren:
+        return False
+    words = re.findall(r"[A-Za-z_]\w*", head)
+    return bool(words) and words[-1] not in _TYPE_WORDS
+
+
+def _is_mutable_state(decl: str) -> bool:
+    """Whether one declaration is writable state that outlives a call."""
+    if "constexpr" in decl or _is_function(decl):
+        return False
+    return not (
+        re.search(r"\bconst\b|__constant__", decl) and "*" not in decl
+    )
+
+
+def cross_call_state(code: str) -> list[str]:
+    """Declarations of writable state that survives between kernel launches.
+
+    The benchmark verifies each candidate with freshly allocated tensors
+    and then times several calls that pass the same pointers. A launcher
+    that remembers its previous arguments and skips the computation when
+    they repeat passes every correctness check while the timed calls do
+    almost no work. Reported are mutable ``static``/``thread_local``
+    variables, mutable ``__device__`` globals, and plain mutable globals
+    at file scope. Functions, ``__shared__`` arrays (which live for one
+    launch) and compile-time or const constants are not reported.
+
+    This is a detection, not a verdict: persistent state is also how a
+    legitimate cached stream, graph, or descriptor is kept.
+    """
+    text = _strip_strings(_strip_comments(code or ""))
+    found: list[str] = []
+
+    def declaration(start: int) -> str:
+        # Stop at the end of the declaration; ``=`` inside a parameter list
+        # (a default argument) is not the end of it.
+        depth = 0
+        cut = len(text) - start
+        for offset, ch in enumerate(text[start : start + 240]):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0 and ch in ";{=":
+                cut = offset
+                break
+        return text[start : start + cut].strip()
+
+    for match in _STATIC_STORAGE.finditer(text):
+        decl = declaration(match.start())
+        if decl and _is_mutable_state(decl) and decl not in found:
+            found.append(decl[:80])
+    for match in _DEVICE_GLOBAL.finditer(text):
+        if match.start() > 0 and text[max(0, match.start() - 8) : match.start()].strip().endswith("static"):
+            continue
+        decl = declaration(match.start())
+        if decl and _is_mutable_state(decl) and decl not in found:
+            found.append(decl[:80])
+    for line in text.splitlines():
+        if _FILE_SCOPE_MUTABLE.match(line):
+            decl = line.strip()[:-1].strip()
+            if decl not in found:
+                found.append(decl[:80])
+    return found
+
+
 def null_kernel_source(driver_code: str) -> str:
     """A launch_gpu_implementation that writes nothing, for the vacuity probe."""
     header = find_kernel_launch_header(driver_code)
@@ -1035,7 +1255,7 @@ class KernelEvaluator:
             try:
                 stdout, stderr = await run_gpu_executable(
                     binary,
-                    3600,
+                    config.GPU_JOB_TIMEOUT_S,
                     job_name=f"{filepath} (validate)",
                 )
             except ExecutionError as e:
@@ -1065,6 +1285,33 @@ class KernelEvaluator:
             binary.unlink(missing_ok=True)
             raise
         return binary
+
+    async def measure_binary(self, binary_path: Path, runs: int) -> float:
+        """Median end-to-end time over several process runs of one binary."""
+        runs = max(1, int(runs))
+        times = []
+        for index in range(runs):
+            stdout, _ = await run_gpu_executable(
+                Path(binary_path),
+                config.GPU_JOB_TIMEOUT_S,
+                job_name=f"{binary_path} (remeasure {index + 1}/{runs})",
+            )
+            times.append(parse_bench_e2e_ms(stdout))
+        return statistics.median(times)
+
+    async def measure_source(self, source_path: Path, runs: int) -> float:
+        """Compile a source file and return its median e2e over several runs."""
+        binary = await compile_cu(
+            self.test_code_path,
+            source_path,
+            self.sm_version,
+            timeout=600,
+            job_name=f"{source_path} (remeasure)",
+        )
+        try:
+            return await self.measure_binary(Path(binary), runs)
+        finally:
+            Path(binary).unlink(missing_ok=True)
 
     async def _run_stability_stress(self, binary_path: Path, filepath: Path):
         """Run 1 + 16 repeated launches; judge execution faults only."""
@@ -1134,7 +1381,7 @@ class KernelEvaluator:
                 inject_stress=False,
             )
             stdout, _ = await run_gpu_executable(
-                Path(binary_path), 3600, job_name=f"{probe} (vacuity probe)"
+                Path(binary_path), config.GPU_JOB_TIMEOUT_S, job_name=f"{probe} (vacuity probe)"
             )
             return has_passed(stdout)
         except ExecutionError:
@@ -1142,6 +1389,49 @@ class KernelEvaluator:
             return False
         finally:
             probe.unlink(missing_ok=True)
+            if binary_path:
+                Path(binary_path).unlink(missing_ok=True)
+
+    async def recomputes_on_repeat(self, code: str, folder: Path):
+        """Whether a repeated call rewrites a poisoned output.
+
+        True when the candidate recomputes on every call, False when it
+        left the poison in place (it skips work when the arguments repeat),
+        and None when the probe could not decide. A probe failure must never
+        be reported as a pass.
+        """
+        driver_code = self.test_code_path.read_text(
+            encoding="utf-8", errors="replace"
+        )
+        probe_driver, usable = inject_recompute_probe(driver_code)
+        if not usable:
+            return None
+        folder = Path(folder)
+        driver_path = folder / "recompute_probe_driver.cpp"
+        kernel_path = folder / _RECOMPUTE_KERNEL
+        binary_path = None
+        try:
+            driver_path.write_text(probe_driver, encoding="utf-8")
+            kernel_path.write_text(code, encoding="utf-8")
+            binary_path = await compile_cu(
+                driver_path,
+                kernel_path,
+                self.sm_version,
+                timeout=600,
+                job_name=f"{kernel_path} (recompute probe)",
+                inject_stress=False,
+            )
+            stdout, _ = await run_gpu_executable(
+                Path(binary_path), config.GPU_JOB_TIMEOUT_S, job_name=f"{kernel_path} (recompute probe)"
+            )
+            return RECOMPUTE_FAIL not in stdout
+        except ExecutionError as e:
+            return False if RECOMPUTE_FAIL in str(e) else None
+        except Exception:
+            return None
+        finally:
+            driver_path.unlink(missing_ok=True)
+            kernel_path.unlink(missing_ok=True)
             if binary_path:
                 Path(binary_path).unlink(missing_ok=True)
 
