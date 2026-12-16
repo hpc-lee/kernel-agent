@@ -2133,8 +2133,23 @@ class KernelAgent:
             # the mechanism check needs the compiled SASS.
             perf_note = ""
             record = None
-            if getattr(config, "CANDIDATE_PROFILE", False) or getattr(
-                config, "PERF_EDIT", False
+            commit_candidate = (
+                current_e2e / validation.e2e_ms > self.commit_gate
+                if validation.e2e_ms > 0
+                else False
+            )
+            near_gate_candidate = (
+                getattr(config, "NEAR_GATE_REMEASURE", False)
+                and validation.e2e_ms > 0
+                and config.NEAR_GATE_LOW
+                <= current_e2e / validation.e2e_ms
+                <= config.NEAR_GATE_HIGH
+            )
+            if (
+                getattr(config, "CANDIDATE_PROFILE", False)
+                or getattr(config, "PERF_EDIT", False)
+                or commit_candidate
+                or near_gate_candidate
             ):
 
                 async def observe(code, e2e_ms, binary_path, edit=None):

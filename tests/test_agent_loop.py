@@ -625,7 +625,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ncu_summary="",
         )
         measure = AsyncMock(
-            side_effect=[measurement(Route.LAUNCHER), measurement()]
+            side_effect=[
+                measurement(Route.LAUNCHER),
+                measurement(),
+                measurement(),
+            ]
         )
         diagnose_mock = AsyncMock(side_effect=[sentinel, diagnosis()])
         with patch(
@@ -643,7 +647,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             new=AsyncMock(return_value=validation("candidate", 0.5)),
         ):
             await self.agent.run()
-        self.assertEqual(measure.await_count, 2)
+        self.assertEqual(measure.await_count, 3)
         self.assertTrue(measure.await_args_list[1].kwargs["force_kernel"])
         self.assertEqual(diagnose_mock.await_count, 2)
         self.assertEqual(self.agent.version_count, 2)
@@ -1662,11 +1666,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
-            "src.agents.agent.config.CANDIDATE_PROFILE", True
-        ), patch(
             "src.agents.selection.observe_candidate",
             new=AsyncMock(return_value=record),
-        ), patch(
+        ) as observe, patch(
             "src.agents.mechanism.detect",
             return_value=SimpleNamespace(
                 sass_ok=True,
@@ -1678,6 +1680,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             await self.agent.run()
+        self.assertEqual(observe.await_count, 1)
         self.assertEqual(self.agent.version_count, 2)
         relabels = [
             json.loads(line)
