@@ -52,7 +52,6 @@ class KnowledgeLoadTests(unittest.TestCase):
             "constraints": 14,
             "cheat_mappings": 99,
             "pitfalls": 15,
-            "playbooks": 5,
         }
         self.assertEqual(self.kb.stats(), expected)
 
@@ -76,27 +75,43 @@ class KnowledgeLoadTests(unittest.TestCase):
         self.assertIn("missing techniques", str(ctx.exception))
         self.assertIn("cuda_graphs", str(ctx.exception))
 
-    def test_playbooks_are_loaded_with_known_techniques(self):
-        for family in ("scan", "conv", "norm", "pooling", "elementwise"):
-            doc = self.kb.playbook(family)
-            self.assertIsNotNone(doc)
-            self.assertTrue(3 <= len(doc.techniques) <= 5)
-            for technique in doc.techniques:
-                self.assertIsNotNone(self.kb.strategy_doc(technique))
+    def test_operator_types_metadata_and_filter(self):
+        from src.agents.knowledge import parse_operator_types
 
-    def test_operator_family_mapping(self):
-        cases = {
-            "003_Batched_matrix_multiplication": "",
-            "021_Sigmoid": "elementwise",
-            "050_conv_standard_2D__square_input__square_kernel": "conv",
-            "089_cumsum": "scan",
-            "023_Softmax": "norm",
-            "041_Max_Pooling_1D": "pooling",
-            "094_MSELoss": "norm",
-            "088_MinGPTNewGelu": "elementwise",
-        }
-        for name, family in cases.items():
-            self.assertEqual(self.kb.family_for(name), family, name)
+        self.assertIsNone(parse_operator_types("no metadata"))
+        self.assertEqual(
+            parse_operator_types("- Operator types: GEMM, conv"),
+            frozenset({"gemm", "conv"}),
+        )
+        self.assertEqual(
+            parse_operator_types("operator_types: reduction"),
+            frozenset({"reduction"}),
+        )
+        with self.assertRaises(KnowledgeError):
+            parse_operator_types("Operator types: gemm, unknown")
+        self.assertEqual(
+            self.kb.strategy_doc("tensor_core_precision_tuning").operator_types,
+            frozenset({"gemm", "conv"}),
+        )
+        self.assertIsNone(
+            self.kb.strategy_doc("algorithmic_changes").operator_types
+        )
+        gemm_techs = [
+            t.name
+            for t in self.kb.techniques_for(
+                "compute_throughput_saturated", "sm_86", operator_type="gemm"
+            )
+        ]
+        self.assertIn("tensor_core_precision_tuning", gemm_techs)
+        elementwise = [
+            t.name
+            for t in self.kb.techniques_for(
+                "compute_throughput_saturated",
+                "sm_86",
+                operator_type="elementwise",
+            )
+        ]
+        self.assertNotIn("tensor_core_precision_tuning", elementwise)
 
     def test_strategy_document_shape(self):
         doc = self.kb.strategy_doc("access_pattern_swizzling")

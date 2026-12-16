@@ -91,8 +91,6 @@ class KernelAgent:
 
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
         self.knowledge = knowledge or KnowledgeBase.load()
-        # Playbook family is keyed by the operator task directory name.
-        self.operator_family = self.knowledge.family_for(self.operator_dir)
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
         )
@@ -882,7 +880,6 @@ class KernelAgent:
                     history=self._technique_history(),
                     tried_on_version=frozenset(self.tried_on_version),
                     verification_warning=self._verification_warning(),
-                    family=self.operator_family,
                     failure_notes=self._failure_notes(),
                 )
             except Exception as exc:

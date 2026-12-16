@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.agents import cheating_guard, execution, llm, profiling
+from src.agents import artifacts, cheating_guard, execution, llm, profiling
 from src.agents.adapters import run_gpu_executable
 from src.agents.errors import ExecutionError, NetworkError
 
@@ -209,3 +209,44 @@ class ProfilingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArtifactsTests(unittest.TestCase):
+    def test_attempt_artifacts_and_logs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            diff = artifacts.save_attempt_diff(
+                folder, 2, "cp.async_pipelining", "float x;", "float4 y; cp.async;"
+            )
+            self.assertTrue((folder / diff["path"]).exists())
+            self.assertFalse(diff["identical"])
+            self.assertIn("cp.async", diff["added_apis"])
+            profile = artifacts.save_candidate_profile(
+                folder, 2, "cp.async_pipelining", {"ncu_summary": "x"}
+            )
+            self.assertTrue((folder / profile).exists())
+            artifacts.log_attempt(folder, {"step": 2, "status": "near_miss"})
+            artifacts.log_continuation(folder, {"step": 2, "continue": "yes"})
+            artifacts.log_step(
+                folder,
+                step=2,
+                bottleneck="b",
+                technique="t",
+                success=True,
+                outcome=artifacts.STEP_NO_COMMIT,
+                attempts=2,
+                message="m",
+            )
+            attempt_rows = (folder / "attempts.jsonl").read_text().splitlines()
+            self.assertEqual(len(attempt_rows), 1)
+            cont_rows = (folder / "continuations.jsonl").read_text().splitlines()
+            self.assertEqual(len(cont_rows), 1)
+            row = json.loads(
+                (folder / "optimization_log.jsonl").read_text().splitlines()[0]
+            )
+            self.assertEqual(row["outcome"], "no_commit")
+            self.assertEqual(row["attempts"], 2)
+            self.assertEqual(
+                (artifacts.STEP_COMMITTED, artifacts.STEP_NO_COMMIT, artifacts.STEP_NO_CANDIDATE),
+                ("committed", "no_commit", "no_candidate"),
+            )

@@ -819,7 +819,6 @@ async def choose_technique(
     history=None,
     tried_on_version=(),
     verification_warning: str = "",
-    family: str = "",
     failure_notes: str = "",
 ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination.
@@ -827,13 +826,11 @@ async def choose_technique(
     None means no entry under this bottleneck survives the GPU filter.
     ``history`` and ``tried_on_version`` are usage statistics passed to the
     prompt as soft guidance; no entry is filtered for having been tried.
-    ``family`` selects an optional operator-family playbook for the prompt.
     """
     evidence = _with_verification_warning(
         measurement.evidence, verification_warning
     )
     info = kb.bottleneck(diagnosis.bottleneck)
-    playbook = kb.playbook(family)
     techniques, combinations = menu_entries(kb, info.name, gpu_sm)
     if not techniques and not combinations:
         return None
@@ -853,7 +850,6 @@ async def choose_technique(
         tried_on_version=tried_on_version,
         techniques=techniques,
         combinations=combinations,
-        playbook=playbook.text if playbook else "",
         failure_notes=failure_notes,
     )
 
@@ -1257,40 +1253,6 @@ async def repair_until_valid(
             guidance = repair_guidance(
                 error_type, attempt, code, report
             )
-            if failure_kind == FailureKind.COMPILE:
-                diagnosis_prompt = build_repair_prompt(
-                    error_type=error_type,
-                    error_report=report,
-                    code=code,
-                    driver_code=driver_code,
-                    gpu_info=gpu_info,
-                    attempt=attempt,
-                    defect_guidance=guidance,
-                    error_kind=failure_kind.value,
-                    pitfalls=pitfalls,
-                    max_attempts=max(1, max_attempts - 1),
-                    route=route,
-                    target_kernel=target_kernel,
-                    stage="diagnose",
-                )
-                try:
-                    diagnosis = await chat.complete(
-                        diagnosis_prompt.text,
-                        step=step,
-                        purpose="repair_diagnose",
-                        attempt=attempt,
-                    )
-                    artifacts.log_repair_diagnosis(
-                        folder,
-                        step=step,
-                        attempt=attempt,
-                        text=diagnosis,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        f"Step {step}: repair diagnosis failed ({exc}); "
-                        "continuing with the repair"
-                    )
             prompt = build_repair_prompt(
                 error_type=error_type,
                 error_report=report,

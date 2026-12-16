@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Operator types: gemm, conv
 - Bottleneck type: compute throughput (FMA/arithmetic-instruction-bound, Tensor Cores underused)
 
 ## Principle

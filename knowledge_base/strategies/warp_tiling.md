@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Operator types: gemm, conv
 - Bottleneck type: compute throughput / shared memory bandwidth (work distribution and data reuse among warps within a CTA)
 
 ## Principle

@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Operator types: gemm, conv
 - Bottleneck type: compute throughput (Tensor Core utilization is directly affected by the precision choice; lower precision gives higher throughput)
 
 ## Principle

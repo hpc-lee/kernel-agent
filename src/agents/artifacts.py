@@ -11,6 +11,7 @@ the failing candidate for later extraction analysis.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,9 @@ from pathlib import Path
 from loguru import logger
 
 BEIJING_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
+STEP_COMMITTED = "committed"
+STEP_NO_COMMIT = "no_commit"
+STEP_NO_CANDIDATE = "no_candidate"
 
 __all__ = [
     "BEIJING_TZ",
@@ -26,12 +30,19 @@ __all__ = [
     "now_str",
     "append_jsonl",
     "log_step",
+    "log_continuation",
+    "STEP_COMMITTED",
+    "STEP_NO_COMMIT",
+    "STEP_NO_CANDIDATE",
     "log_check",
     "log_error",
-    "log_repair_diagnosis",
     "log_version",
     "update_version_profile",
     "save_attempt_code",
+    "save_attempt_diff",
+    "save_candidate_profile",
+    "log_attempt",
+    "log_perf_edit",
     "commit_version",
     "write_current",
     "write_step_input",
@@ -68,6 +79,7 @@ def log_step(
     failure_kind: str | None = None,
     e2e_ms: float | None = None,
     speedup: float | None = None,
+    attempts: int | None = None,
 ) -> None:
     """Append one optimization_log row.
 
@@ -90,6 +102,7 @@ def log_step(
             "failure_kind": failure_kind,
             "e2e_ms": e2e_ms,
             "speedup": speedup,
+            "attempts": attempts,
             "message": message,
         },
     )
@@ -187,26 +200,6 @@ def log_error(
         )
     except Exception as exc:
         logger.warning(f"failed to write error event under {folder}: {exc}")
-
-
-def log_repair_diagnosis(
-    folder: Path, *, step: int, attempt: int, text: str
-) -> None:
-    """Append the no-code diagnosis for one failed attempt."""
-    try:
-        append_jsonl(
-            Path(folder) / "repair_diagnoses.jsonl",
-            {
-                "time": now_str(),
-                "step": step,
-                "attempt": attempt,
-                "diagnosis": text or "",
-            },
-        )
-    except Exception as exc:
-        logger.warning(
-            f"failed to write repair diagnosis under {folder}: {exc}"
-        )
 
 
 def log_version(
@@ -348,3 +341,148 @@ def save_proposal(folder: Path, kind: str, payload: dict, model: str) -> None:
             **payload,
         },
     )
+
+
+def _artifact_slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "_", name or "unknown")
+
+
+def _artifact_name(step: int, technique: str, edit: int | None) -> str:
+    """``step{N}_{technique}``, with ``_edit{k}`` for a performance edit."""
+    name = f"step{step}_{_artifact_slug(technique)}"
+    return name if edit is None else f"{name}_edit{edit}"
+
+
+# Tokens that identify a performance mechanism in a source diff. This is a
+# summary for attribution, not a correctness gate; the SASS detector decides
+# whether the mechanism actually landed.
+_DIFF_APIS = (
+    "cp.async",
+    "cp_async",
+    "mbarrier",
+    "__syncthreads",
+    "__syncwarp",
+    "wmma",
+    "mma.sync",
+    "wgmma",
+    "tcgen05",
+    "__shared__",
+    "float4",
+    "float2",
+    "cudaGraph",
+    "cudaFuncSetAttribute",
+    "__ldg",
+    "half",
+    "bfloat16",
+    "tf32",
+    "tma",
+)
+
+
+def save_attempt_diff(
+    folder: Path,
+    step: int,
+    technique: str,
+    base_code: str,
+    code: str,
+    edit: int | None = None,
+) -> dict:
+    """Write the full diff against the attempt's base and return its summary."""
+    directory = Path(folder) / "diffs"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (_artifact_name(step, technique, edit) + ".diff")
+    diff_lines = list(
+        difflib.unified_diff(
+            (base_code or "").splitlines(),
+            (code or "").splitlines(),
+            fromfile="base",
+            tofile="candidate",
+            n=2,
+            lineterm="",
+        )
+    )
+    path.write_text(
+        "\n".join(diff_lines) + ("\n" if diff_lines else ""),
+        encoding="utf-8",
+    )
+    added = [
+        line[1:]
+        for line in diff_lines
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    removed = [
+        line[1:]
+        for line in diff_lines
+        if line.startswith("-") and not line.startswith("---")
+    ]
+    added_text = "\n".join(added).lower()
+    removed_text = "\n".join(removed).lower()
+    base_lower = (base_code or "").lower()
+    added_apis = [
+        token
+        for token in _DIFF_APIS
+        if token.lower() in added_text and token.lower() not in base_lower
+    ]
+    removed_apis = [
+        token for token in _DIFF_APIS if token.lower() in removed_text
+    ]
+    changed = [line for line in added + removed if line.strip()]
+    only_comments = bool(changed) and all(
+        line.lstrip().startswith(("//", "/*", "*")) for line in changed
+    )
+    touches_launcher = any(
+        token in (added_text + removed_text)
+        for token in (
+            "launch_gpu_implementation",
+            "cudamalloc",
+            "cudamemcpy",
+            "cudastream",
+            "cudaevent",
+            "cudagraph",
+            "cudafuncsetattribute",
+        )
+    )
+    return {
+        "path": str(path.relative_to(folder)),
+        "added": len(added),
+        "removed": len(removed),
+        "added_apis": added_apis,
+        "removed_apis": removed_apis,
+        "only_comments": only_comments,
+        "touches_launcher": touches_launcher,
+        "identical": (base_code or "") == (code or ""),
+    }
+
+
+def save_candidate_profile(
+    folder: Path,
+    step: int,
+    technique: str,
+    profile: dict,
+    edit: int | None = None,
+) -> str:
+    """Write the candidate's NCU profile; return its folder-relative path."""
+    directory = Path(folder) / "profiles"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (_artifact_name(step, technique, edit) + ".json")
+    path.write_text(
+        json.dumps(profile, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return str(path.relative_to(folder))
+
+
+def log_attempt(folder: Path, record: dict) -> None:
+    """Append one structured attempt/observation record."""
+    append_jsonl(Path(folder) / "attempts.jsonl", record)
+
+
+def log_perf_edit(folder: Path, row: dict) -> None:
+    """Append one performance edit, or the outcome of a step's edits."""
+    entry = {"time": now_str(), **row}
+    append_jsonl(Path(folder) / "perf_edits.jsonl", entry)
+
+
+def log_continuation(folder: Path, record: dict) -> None:
+    """Append one continuation analysis/decision record."""
+    append_jsonl(Path(folder) / "continuations.jsonl", {"time": now_str(), **record})

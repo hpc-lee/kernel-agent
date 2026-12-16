@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Operator types: reduction
 - Bottleneck type: parallelism / latency (reduction-style operations)
 
 ## Principle

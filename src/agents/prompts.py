@@ -949,7 +949,6 @@ def build_technique_prompt(
     tried_on_version=(),
     techniques=None,
     combinations=None,
-    playbook: str = "",
     failure_notes: str = "",
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck.
@@ -983,15 +982,6 @@ def build_technique_prompt(
             f"- Operator type: {operator_type or 'unknown'}",
         ),
         _section("MEASURED EVIDENCE", evidence),
-        _section(
-            "OPERATOR FAMILY PLAYBOOK",
-            (
-                "Family-level guidance for this operator. It is advisory: the "
-                "menu below and the current evidence decide.\n\n" + playbook
-            )
-            if playbook
-            else "",
-        ),
         _section(
             "NCU PROFILE",
             f"```\n{ncu_summary}\n```" if ncu_summary else "",

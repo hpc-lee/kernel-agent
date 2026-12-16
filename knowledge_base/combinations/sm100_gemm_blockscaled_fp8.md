@@ -3,6 +3,7 @@
 ## Overview
 - Members (in application order): tma_async_copy -> cp_async_pipelining -> warp_specialization -> tcgen05_blackwell -> tmem_allocation_tuning -> tensor_core_precision_tuning
 - Target architecture: sm_100*, sm_103*, sm_110*
+- Operator types: gemm, conv
 - Bottleneck type: compute throughput (Blackwell block-scaled FP8 GEMM; tensor cores and TMEM must be fed continuously)
 
 ## Principle

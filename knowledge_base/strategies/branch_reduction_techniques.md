@@ -2,6 +2,7 @@
 
 ## Overview
 - Target architecture: all
+- Operator types: reduction
 - Bottleneck type: warp branch divergence / control flow
 
 ## Principle
