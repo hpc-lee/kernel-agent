@@ -118,6 +118,13 @@ self.pending_retry: dict | None  # {technique, base_id, missing: [..], attempt: 
 ### 回退
 `RETRY_WITH_EVIDENCE=0`。
 
+### 续跑触发口径（continuation）
+
+- 触发条件：**所有**验证通过但 speedup ≤ `COMMIT_SPEEDUP_THRESHOLD`（默认 1.05x）的候选都要做深度分析；不存在“接近门限才分析”的条件。
+- `_attempt_was_close`（阈值 `PREVIOUS_DIFF_MIN_SPEEDUP=0.9`）只用于 generation prompt 决定是否展示上一次的 diff，**不得**参与续跑触发。
+- 深度分析输出 `CAUSE` / `DECISION: CONTINUE yes|no` / `FIX`；`CONTINUE yes` 时下一步用同一策略重生成并传入 FIX，预算 `1 + MAX_CONTINUATION_STEPS`；同一策略连续 3 次未提交后放弃。
+- 测试：`test_far_below_gate_candidate_still_triggers_continuation` 用 0.5x 的正确候选验证会调用 `build_continuation_prompt` 并写入 `continuations.jsonl`。
+
 ---
 
 ## C4 第二基座（best-uncommitted）

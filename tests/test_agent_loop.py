@@ -1730,5 +1730,47 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("3 consecutive stale rounds", row["message"])
 
 
+    async def test_far_below_gate_candidate_still_triggers_continuation(self):
+        from src.agents import prompts as prompt_module
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        self.agent.chat.complete = AsyncMock(
+            return_value=(
+                "CAUSE: the kernel does 4x redundant work\n"
+                "DECISION: CONTINUE yes\n"
+                "FIX: remove the redundant pass"
+            )
+        )
+        choose = AsyncMock(return_value=choice())
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("candidate", 2.0)],  # 0.5x, far below the gate
+            )
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.prompts.build_continuation_prompt",
+            wraps=prompt_module.build_continuation_prompt,
+        ) as continuation_prompt:
+            await self.agent.run()
+        self.assertEqual(continuation_prompt.call_count, 1)
+        kwargs = continuation_prompt.call_args.kwargs
+        self.assertEqual(kwargs["technique_name"], "algorithmic_changes")
+        self.assertLess(0.5, self.agent.commit_gate)
+        self.assertFalse(self.agent._attempt_was_close("algorithmic_changes"))
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "continuations.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["strategy"], "algorithmic_changes")
+        self.assertEqual(rows[0]["continue"], True)
+        self.assertIn("4x redundant work", rows[0]["cause"])
+        self.assertEqual(self.agent.continuation.get("strategy"), "algorithmic_changes")
+
+
 if __name__ == "__main__":
     unittest.main()
