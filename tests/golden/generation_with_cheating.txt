@@ -18,6 +18,9 @@ OPTIMIZATION STRATEGY: algorithmic_changes
 
 Apply the algorithmic change.
 
+STRATEGY FAITHFULNESS CONTRACT:
+Implement EXACTLY the named strategy above. Do not substitute a different strategy or silently drop its central mechanism. If the strategy cannot be applied to this kernel, return the closest faithful implementation and explain the limitation in one comment; do not switch to another idea.
+
 PARAMETERIZE FOR THIS OPERATOR:
 Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Optional
 
 from .code_block import CODE_BLOCK_MARKER, code_block_rule
 from .knowledge import (
@@ -28,11 +28,18 @@ __all__ = [
     "build_technique_prompt",
     "build_generation_prompt",
     "build_repair_prompt",
+    "build_performance_repair_prompt",
     "build_reformat_prompt",
+    "build_continuation_prompt",
+    "build_commit_audit_prompt",
+    "build_mechanism_review_prompt",
+    "_clip_code",
+    "_profile_without_advice",
     "render_bottleneck_menu",
     "render_strategy_menu",
     "render_combination_menu",
     "render_strong_signatures",
+    "render_not_offered",
     "extract_harness_contract",
     "extract_host_launch_function",
 ]
@@ -81,6 +88,9 @@ POLICIES = {
     "generation": InjectionPolicy("generation", True, True, False, False),
     "repair": InjectionPolicy("none", False, False, True, True),
     "reformat": InjectionPolicy("none", False, False, False, False),
+    # A performance edit sees the measured evidence and the strategy's
+    # anti-cheat record, but no strategy text: the kernel already applies it.
+    "perf_repair": InjectionPolicy("none", True, True, False, True),
 }
 
 
@@ -216,6 +226,19 @@ def render_history_line(history, name: str, tried_on_version=()) -> str:
             f"{record.get('commits', 0)} commits, last {last_text}"
         )
     return f"{base}; {_version_status(name, tried_on_version)}"
+
+
+def render_not_offered(exhausted, history) -> str:
+    """Entries left out because they keep failing without a commit."""
+    lines = []
+    for name, attempts in sorted(exhausted.items()):
+        record = (history or {}).get(name) or {}
+        best = record.get("best_speedup")
+        result = f", best {best:.3f}x" if best is not None else ""
+        lines.append(
+            f"- {name}: {attempts} validated attempts without a commit{result}"
+        )
+    return "\n".join(lines)
 
 
 def render_history(history, candidates, tried_on_version=()) -> str:
@@ -555,6 +578,51 @@ _NCU_SIGNAL_KEY = (
 )
 
 
+def _profile_without_advice(profile: str) -> str:
+    """Drop the NCU advice block; advice is not part of the measured evidence."""
+    if not profile:
+        return ""
+    return re.split(
+        r"\n?\s*NCU ADVICE:.*", profile, maxsplit=1, flags=re.S
+    )[0].rstrip()
+
+
+def _clip_code(code: str, max_chars: int = 14000) -> str:
+    """Keep the head and tail of a long source file for prompt budget."""
+    text = code or ""
+    if len(text) <= max_chars:
+        return text
+    marker = "\n// ... [code clipped] ...\n"
+    keep = max(100, (max_chars - len(marker)) // 2)
+    return text[:keep] + marker + text[-keep:]
+
+
+def _precision_contract(driver_code: str) -> str:
+    """Source-level fp32/fp64 contract; TF32 stays allowed on fp32."""
+    match = re.search(
+        r"TensorOptions\(\)\s*\.dtype\(\s*(?:torch|at)::(\w+)\s*\)",
+        driver_code or "",
+    )
+    if not match:
+        return ""
+    token = match.group(1)
+    if token in ("kFloat32", "kFloat"):
+        dtype = "fp32"
+        banned = "fp16, bf16 or fp8"
+    elif token in ("kFloat64", "kDouble"):
+        dtype = "fp64"
+        banned = "fp16, bf16, fp8 (and do not downcast to fp32)"
+    else:
+        return ""
+    return (
+        f"- The harness dtype is {dtype}. Do NOT use {banned} types, "
+        "headers or intrinsics in the kernel. Keep every computation correct "
+        "over the dtype's full value range. TF32 (e.g. wmma::precision::tf32 "
+        "or mma.sync .tf32) is allowed on fp32 when the result meets the "
+        "harness tolerance."
+    )
+
+
 def build_bottleneck_prompt(
     kb: KnowledgeBase,
     *,
@@ -566,12 +634,15 @@ def build_bottleneck_prompt(
     ncu_kernels: tuple[str, ...] = (),
     history: str = "",
     profiler_digest: str = "",
+    shortlist: bool = False,
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
 
     ``profiler_digest`` is the deterministic profile digest; an empty string
-    drops the section.
+    drops the section. ``shortlist`` additionally asks for a confidence and
+    up to two ranked alternatives.
     """
+    ncu_summary = _profile_without_advice(ncu_summary)
     if len(ncu_kernels) > 1:
         target_text = (
             "The NCU profiles above are separate and belong to different "
@@ -649,6 +720,23 @@ def build_bottleneck_prompt(
         _section("TARGET SELECTION", target_text),
         _section("STRONG SIGNATURES", render_strong_signatures(kb)),
         _section(
+            "DIAGNOSIS SHORTLIST",
+            (
+                "Rank the diagnosis. CONFIDENCE says how directly the "
+                "evidence supports SELECTED_BOTTLENECK: high when a metric or "
+                "code pattern implicates it, medium when the support is "
+                "plausible but indirect, low when the evidence is ambiguous. "
+                "If another menu category is also plausible, name up to two "
+                "in ALTERNATIVE_BOTTLENECK_1/2 with their confidence and a "
+                "one-line reason. Each alternative must be an existing menu "
+                "category, distinct from the selected one. Leave an "
+                "alternative empty rather than inventing one; do not hedge "
+                "without evidence."
+            )
+            if shortlist
+            else "",
+        ),
+        _section(
             "PROPOSAL",
             "If no menu category fits, you may propose a new bottleneck in "
             "PROPOSED_BOTTLENECK with PROPOSAL_REASON. The proposal is recorded "
@@ -672,7 +760,18 @@ def build_bottleneck_prompt(
             "TARGET_KERNEL: <kernel name from the NCU profiles>\n"
             "OPERATOR_TYPE: <gemm|conv|elementwise|reduction|scan|transpose|other>\n"
             "SELECTED_BOTTLENECK: <existing menu category>\n"
-            "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
+            + (
+                "CONFIDENCE: <high|medium|low>\n"
+                "ALTERNATIVE_BOTTLENECK_1: <existing menu category or empty>\n"
+                "ALTERNATIVE_CONFIDENCE_1: <high|medium|low or empty>\n"
+                "ALTERNATIVE_REASON_1: <required if an alternative is given>\n"
+                "ALTERNATIVE_BOTTLENECK_2: <existing menu category or empty>\n"
+                "ALTERNATIVE_CONFIDENCE_2: <high|medium|low or empty>\n"
+                "ALTERNATIVE_REASON_2: <required if an alternative is given>\n"
+                if shortlist
+                else ""
+            )
+            + "PROPOSED_BOTTLENECK: <optional new name or empty>\n"
             "PROPOSAL_REASON: <required if a proposal is given>\n"
             "REASON: <2-4 sentences citing the code pattern and/or NCU metric>\n"
             "Use exactly these keys, one per line; no markdown fences or "
@@ -950,13 +1049,19 @@ def build_technique_prompt(
     techniques=None,
     combinations=None,
     failure_notes: str = "",
+    not_offered: str = "",
+    diagnosis_reason: str = "",
+    confidence: str = "",
+    alternatives=(),
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck.
 
     ``techniques`` / ``combinations`` are the selectable entries; the caller
     screens them only by architecture. ``history`` and ``tried_on_version``
     are rendered as usage statistics, never as filters. Left as None, every
-    entry mounted under the bottleneck is shown.
+    entry mounted under the bottleneck is shown. ``diagnosis_reason`` and
+    ``alternatives`` explain why this bottleneck ranked first; the menu stays
+    the selected bottleneck's menu.
     """
     info = kb.bottleneck(bottleneck)
     if techniques is None:
@@ -979,7 +1084,31 @@ def build_technique_prompt(
             f"- Definition: {info.definition}\n"
             f"- Route: {info.route.value}\n"
             f"- Target kernel: {target_kernel or 'unknown'}\n"
-            f"- Operator type: {operator_type or 'unknown'}",
+            f"- Operator type: {operator_type or 'unknown'}"
+            + (f"\n- Diagnosis confidence: {confidence}" if confidence else ""),
+        ),
+        _section("DIAGNOSIS REASON", diagnosis_reason),
+        _section(
+            "ALTERNATIVE DIAGNOSES",
+            (
+                "The diagnosis ranked these below the selected bottleneck:\n"
+                + "\n".join(
+                    f"- {alternative.bottleneck}"
+                    + (
+                        f" ({alternative.confidence})"
+                        if alternative.confidence
+                        else ""
+                    )
+                    + (f": {alternative.reason}" if alternative.reason else "")
+                    for alternative in alternatives
+                )
+                + "\nThey are context for the ranking, not extra menus: the "
+                "strategies below belong to the selected bottleneck, and a "
+                "strategy that belongs only to an alternative is not "
+                "selectable here."
+            )
+            if alternatives
+            else "",
         ),
         _section("MEASURED EVIDENCE", evidence),
         _section(
@@ -1005,15 +1134,32 @@ def build_technique_prompt(
             ),
         ),
         _section(
+            "NOT OFFERED ON THIS OPERATOR",
+            (
+                "These entries have too many validated attempts without a "
+                "commit on this operator, so they are left out of the menu:\n"
+                + not_offered
+            )
+            if not_offered
+            else "",
+        ),
+        _section(
             "PER-OPERATOR HISTORY",
             render_history(history, menu_names, tried_on_version),
         ),
         _section(
             "SELECTION POLICY",
-            "- The menu below is already filtered to what this GPU can "
-            "execute. Nothing else is filtered: every listed entry is "
-            "selectable, including ones already tried.\n"
-            "- Prefer an entry this operator has not implemented yet. The "
+            (
+                "- The menu below is already filtered to what this GPU can "
+                "execute and to the entries in NOT OFFERED ON THIS OPERATOR. "
+                "Every listed entry is selectable, including ones already "
+                "tried.\n"
+                if not_offered
+                else "- The menu below is already filtered to what this GPU "
+                "can execute. Nothing else is filtered: every listed entry "
+                "is selectable, including ones already tried.\n"
+            )
+            + "- Prefer an entry this operator has not implemented yet. The "
             "PER-OPERATOR HISTORY block says how many times each was "
             "attempted and committed, with its best and last speedup.\n"
             "- An entry that was already implemented on the CURRENT code "
@@ -1091,6 +1237,55 @@ def build_technique_prompt(
     return _make_prompt("technique", sections)
 
 
+def _performance_scope(route: str, target_kernel: str) -> str:
+    """Where a performance edit may land; nothing here is a defect."""
+    if route == "launcher":
+        return (
+            "Scope: launcher / host-side call path.\n"
+            "Change the host launch or setup code inside "
+            "launch_gpu_implementation.\n"
+            "Keep the kernels unchanged unless the change requires it."
+        )
+    if target_kernel:
+        return (
+            f"Scope: kernel `{target_kernel}` and its device helpers.\n"
+            "Keep other kernels and the host launch path unchanged unless "
+            "the change requires it."
+        )
+    return (
+        "Scope: the kernel body.\n"
+        "Keep the host launch path unchanged unless the change requires it."
+    )
+
+
+def _previous_attempt_intro(close: Optional[bool]) -> str:
+    """How to treat the last attempt with this technique.
+
+    An attempt that came close is worth refining. One that measured much
+    slower is the record of a change that failed, and the model is told to
+    start from the current kernel instead of building on it.
+    """
+    if close is False:
+        return (
+            "The last attempt with this technique on this operator made "
+            "the kernel much slower than the version it had to beat. It is "
+            "recorded here so that the same change is not made again: do "
+            "not build on it; start from the current kernel and make a "
+            "different change.\n"
+            "If you produce byte-identical code to that attempt, you have "
+            "wasted the step.\n\n"
+        )
+    return (
+        "This is the change you made last time you applied this "
+        "technique on this operator, and what it measured. That is "
+        "information, not a prohibition - if the change was close, "
+        "refine it; do not rewrite the whole kernel.\n"
+        "If you produce byte-identical code to that attempt, you "
+        "have wasted the step: change at least one thing that the "
+        "measurement can detect.\n\n"
+    )
+
+
 def _modification_scope(route: str, target_kernel: str) -> str:
     """State exactly where the generated change is allowed to land."""
     if route == "launcher":
@@ -1154,8 +1349,11 @@ def build_generation_prompt(
     commit_rule: str = "",
     attempt_context: str = "",
     attempt_diff: str = "",
+    attempt_close: Optional[bool] = None,
+    failure_notes: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
+    ncu_summary = _profile_without_advice(ncu_summary)
     cheating = kb.match_cheating(technique_name)
     example_warning = (
         "Any code example inside the technique document is a "
@@ -1192,22 +1390,33 @@ def build_generation_prompt(
             f"OPTIMIZATION STRATEGY: {technique_name}\n\n{generation_excerpt}",
         ),
         _section(
+            "STRATEGY FAITHFULNESS CONTRACT",
+            "Implement EXACTLY the named strategy above. Do not substitute a "
+            "different strategy or silently drop its central mechanism. If the "
+            "strategy cannot be applied to this kernel, return the closest "
+            "faithful implementation and explain the limitation in one "
+            "comment; do not switch to another idea.",
+        ),
+        _section("PRECISION CONTRACT", _precision_contract(driver_code)),
+        _section(
             "PREVIOUS ATTEMPT ON THIS TECHNIQUE",
-            (
-                "This is the change you made last time you applied this "
-                "technique on this operator, and what it measured. That is "
-                "information, not a prohibition - if the change was close, "
-                "refine it; do not rewrite the whole kernel.\n"
-                "If you produce byte-identical code to that attempt, you "
-                "have wasted the step: change at least one thing that the "
-                "measurement can detect.\n\n" + attempt_diff
-            )
+            (_previous_attempt_intro(attempt_close) + attempt_diff)
             if attempt_diff
             else "",
         ),
         _section(
             "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",
             attempt_context,
+        ),
+        _section(
+            "RECENT FAILURES ON THIS OPERATOR",
+            (
+                "Recent attempts on this operator fell short or failed. These "
+                "are facts about implementations, not a verdict on this "
+                "technique; do not repeat the same mistake:\n" + failure_notes
+            )
+            if failure_notes
+            else "",
         ),
         _section("EXAMPLE WARNING", example_warning),
         _section(
@@ -1514,6 +1723,100 @@ def build_repair_prompt(
     )
     return _make_prompt("repair", sections)
 
+def build_performance_repair_prompt(
+    *,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    route: str,
+    target_kernel: str,
+    technique_name: str,
+    finding: str,
+    measurement_text: str,
+    metric_table: str,
+    mechanism_text: str,
+    change_text: str,
+    profiler_digest: str,
+    cheating: str,
+    edit: int,
+    max_edits: int,
+) -> Prompt:
+    """Ask for one targeted performance edit of a correct kernel.
+
+    The kernel passed every check; only its speed is in question. The model
+    gets the measured time it has to beat, the profile comparison with the
+    version it was derived from, the machine-code mechanism check, and the
+    rules that keep the edit small and correct.
+    """
+    sections = [
+        _section(
+            "ROLE",
+            "You are an expert CUDA kernel optimization engineer. The kernel "
+            "below is CORRECT: it compiles and passes every numerical check. "
+            "It is not fast enough yet. Make it faster with ONE small, "
+            "targeted change.",
+        ),
+        _section(
+            "WHY THIS EDIT",
+            f"- Strategy being applied: {technique_name}\n"
+            f"- Finding: {finding}\n"
+            f"- This is performance edit {edit} of at most {max_edits}.",
+        ),
+        _section("MEASUREMENT", measurement_text),
+        _section(
+            "PROFILE COMPARISON",
+            metric_table
+            or "No profile comparison is available for this edit.",
+        ),
+        _section("MECHANISM CHECK", mechanism_text),
+        _section("PROFILER DIGEST", profiler_digest),
+        _section("CHANGE SO FAR", change_text),
+        _section("SCOPE", _performance_scope(route, target_kernel)),
+        _section(
+            "EDIT CONTRACT",
+            "HARD CONSTRAINTS:\n"
+            "- Change ONE performance variable: a tile size, a block size, an "
+            "unroll factor, a vector width, a shared-memory layout, the "
+            "placement of a synchronization, or the launch geometry. Edits "
+            "needed to support that one change are allowed; do not alter a "
+            "second performance variable.\n"
+            "- Act on the evidence. If the mechanism check says a mechanism "
+            "is NOT found in the compiled code, add that mechanism in its "
+            "smallest correct form. If an expected metric did not move, "
+            "change the part of the kernel that acts on that metric.\n"
+            "- The result must stay correct for arbitrary input values. Keep "
+            "the harness dtype; fp16, bf16 and fp8 operands are rejected on "
+            "an fp32 or fp64 operator.\n"
+            "- Do not cache or skip work between calls, and do not move work "
+            "outside the timed call.\n"
+            "- Do not rewrite the kernel. Keep every line that is not "
+            "implicated in this change byte-for-byte identical.\n"
+            "- If the evidence does not point to a change, return the kernel "
+            "unchanged rather than making an unrelated edit.\n"
+            "- Do not include torch/ATen headers or call torch::/at:: APIs.\n"
+            + FORBIDDEN_LIBRARIES,
+        ),
+        _section("ANTI-CHEAT", cheating),
+        _section("CURRENT KERNEL", _kernel_text(code)),
+        _section("TEST HARNESS", _harness_contract_text(driver_code)),
+        _section(
+            "TARGET GPU",
+            (
+                f"```\n{_select_markdown_sections(gpu_info, _REPAIR_GPU_SECTIONS)}\n```"
+                if gpu_info
+                else ""
+            ),
+        ),
+        _section(
+            "RESPONSE FORMAT",
+            code_block_rule()
+            + " Return the complete file with the change applied. No "
+            "explanations. Keep the launch_gpu_implementation signature "
+            "byte-for-byte identical.",
+        ),
+    ]
+    return _make_prompt("perf_repair", sections)
+
 
 def _clip_text(text: str, max_chars: int = 12000) -> str:
     text = (text or "").strip()
@@ -1574,6 +1877,158 @@ def _format_problem(issue: str) -> str:
         if pattern in issue:
             return f"{issue}\n{fix}"
     return issue
+
+
+def build_continuation_prompt(
+    kb: KnowledgeBase,
+    *,
+    bottleneck: str,
+    technique_name: str,
+    diagnosis_reason: str,
+    generation_excerpt: str,
+    code: str,
+    base_code: str,
+    diff: str,
+    evidence: str,
+    driver_code: str,
+    gpu_info: str,
+    ncu_summary: str = "",
+    commit_rule: str = "",
+    reference_text: str = "",
+    attempt_number: int = 1,
+    budget: int = 1,
+) -> Prompt:
+    """Deep analysis of a correct candidate that did not clear the gate.
+
+    The answer decides whether the same strategy gets another generation
+    round (CONTINUE yes) and carries the concrete FIX into that round.
+    """
+    sections = [
+        _section(
+            "ROLE",
+            "You are a GPU performance analyst. A candidate applied the named "
+            "strategy, compiled and produced correct results, but did not "
+            "clear the commit gate. Diagnose why and decide whether one more "
+            "attempt with the same strategy is worthwhile.",
+        ),
+        _section(
+            "DIAGNOSIS AND STRATEGY",
+            f"- Bottleneck: {bottleneck}\n"
+            f"- Why this bottleneck: {diagnosis_reason or 'unknown'}\n"
+            f"- Strategy: {technique_name}\n"
+            f"- Strategy document:\n{generation_excerpt}\n"
+            f"- Continuation attempt {attempt_number} of {budget}.",
+        ),
+        _section("COMMIT RULE", commit_rule),
+        _section(
+            "MEASURED EVIDENCE",
+            (evidence or "- (not provided)")
+            + (f"\n{reference_text}" if reference_text else ""),
+        ),
+        _section(
+            "NCU PROFILE",
+            f"```\n{_profile_without_advice(ncu_summary)}\n```"
+            if ncu_summary
+            else "",
+        ),
+        _section("DIFF OF THIS ATTEMPT", diff or "(no diff available)"),
+        _section("BASE KERNEL", _clip_code(base_code)),
+        _section("CANDIDATE KERNEL", _clip_code(code)),
+        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
+        _section("TARGET GPU", f"```\n{gpu_info}\n```" if gpu_info else ""),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "CAUSE: <2-4 sentences on why the candidate did not beat the gate>\n"
+            "DECISION: CONTINUE yes|no\n"
+            "FIX: <concrete edit instructions for the next attempt; empty when DECISION is no>\n"
+            "Use exactly these keys, one per line; no markdown fences.",
+        ),
+    ]
+    return _make_prompt("continuation", sections)
+
+
+def build_commit_audit_prompt(
+    kb: KnowledgeBase,
+    *,
+    strategy_name: str,
+    reported_strategy: str,
+    witness_text: str,
+    sass_features: str,
+    metric_table: str,
+    evidence: str,
+    code: str,
+    driver_code: str,
+    gpu_info: str,
+    rule_verdict: str = "",
+) -> Prompt:
+    """Deep audit when the deterministic commit-audit channels disagree."""
+    sections = [
+        _section(
+            "ROLE",
+            "You are auditing an optimization claim. The deterministic "
+            "commit-audit rules (SASS witness, NCU metrics, cross-attribution) "
+            "did not agree with the reported strategy. Decide which strategy "
+            "the code actually implements, or not_applied.",
+        ),
+        _section(
+            "CLAIM",
+            f"- Reported strategy: {reported_strategy or strategy_name}\n"
+            f"- Rule verdict: {rule_verdict or 'MISMATCH'}",
+        ),
+        _section("MECHANISM WITNESS", witness_text or "(no witness recorded)"),
+        _section("SASS FEATURES", sass_features or "(no SASS dump available)"),
+        _section("PROFILE DELTAS", metric_table or "(no comparable metrics)"),
+        _section("MEASURED EVIDENCE", evidence or "- (not provided)"),
+        _section("KERNEL CODE", _clip_code(code)),
+        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
+        _section("TARGET GPU", f"```\n{gpu_info}\n```" if gpu_info else ""),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "STRATEGY: <strategy name from the knowledge base that the code actually implements, or not_applied>\n"
+            "EVIDENCE: <2-4 sentences citing the SASS features and metrics>\n"
+            "Use exactly these keys, one per line; no markdown fences.",
+        ),
+    ]
+    return _make_prompt("commit_audit", sections)
+
+
+def build_mechanism_review_prompt(
+    kb: KnowledgeBase,
+    *,
+    strategy_name: str,
+    witness_text: str,
+    sass_features: str,
+    source_code: str,
+    evidence: str,
+    gpu_info: str = "",
+) -> Prompt:
+    """Manual review of whether a strategy's mechanism is implemented."""
+    sections = [
+        _section(
+            "ROLE",
+            "You are reviewing whether a CUDA kernel implements the named "
+            "optimization strategy. Judge only the mechanism, not speed.",
+        ),
+        _section(
+            "STRATEGY AND WITNESS",
+            f"- Strategy: {strategy_name}\n"
+            f"- Expected mechanism witness: {witness_text or '(none)'}",
+        ),
+        _section("SASS FEATURES", sass_features or "(no SASS dump available)"),
+        _section("MEASURED EVIDENCE", evidence or "- (not provided)"),
+        _section("KERNEL SOURCE", _clip_code(source_code)),
+        _section("TARGET GPU", f"```\n{gpu_info}\n```" if gpu_info else ""),
+        _section(
+            "RESPONSE FORMAT",
+            "Respond STRICTLY in this format (no other text):\n"
+            "VERDICT: IMPLEMENTED|NOT_IMPLEMENTED|UNCLEAR\n"
+            "REASON: <one or two sentences>\n"
+            "Use exactly these keys, one per line; no markdown fences.",
+        ),
+    ]
+    return _make_prompt("mechanism_review", sections)
 
 
 def build_reformat_prompt(
