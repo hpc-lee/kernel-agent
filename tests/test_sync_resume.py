@@ -97,5 +97,39 @@ class SyncResumeTests(unittest.TestCase):
             self.assertEqual(loaded.stale_rounds, 2)
 
 
+    def test_streak_base_uses_versions_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "versions.jsonl").write_text(
+                "\n".join(
+                    json.dumps(row)
+                    for row in (
+                        {"step": 0, "version": 0, "e2e_ms": 1.0},
+                        {"step": 1, "version": 1, "e2e_ms": 0.5},
+                    )
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (folder / "optimization_log.jsonl").write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "outcome": "committed",
+                        "bottleneck": "b1",
+                        "technique": "t1",
+                        "success": True,
+                        "message": "m",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            stats = replay_history(folder)
+            # V0 + V1 are the two committed versions at step 1.
+            self.assertEqual(stats["technique_streak_base"]["t1"], 2)
+            self.assertEqual(stats["bottleneck_streak_base"]["b1"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

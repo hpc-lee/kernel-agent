@@ -163,6 +163,23 @@ def replay_history(folder: Path) -> dict:
         if isinstance(step, int) and step >= 1:
             steps.setdefault(step, []).append(row)
 
+    version_by_step = {}
+    try:
+        version_rows = [
+            json.loads(line)
+            for line in (Path(folder) / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+    except (OSError, ValueError):
+        version_rows = []
+    for row in version_rows:
+        step = row.get("step")
+        version = row.get("version")
+        if isinstance(step, int) and isinstance(version, int):
+            version_by_step[step] = version
+
     stats = {
         "technique_attempts": {},
         "technique_commits": {},
@@ -242,17 +259,23 @@ def replay_history(folder: Path) -> dict:
                         stats["technique_commits"].get(technique, 0) + 1
                     )
                     stats["technique_uncommitted"][technique] = 0
-                    stats["technique_streak_base"][technique] = sum(
-                        stats["technique_commits"].values()
+                    base = (
+                        version_by_step[step] + 1
+                        if step in version_by_step
+                        else 1 + sum(stats["technique_commits"].values())
                     )
+                    stats["technique_streak_base"][technique] = base
                 if bottleneck:
                     stats["bottleneck_commits"][bottleneck] = (
                         stats["bottleneck_commits"].get(bottleneck, 0) + 1
                     )
                     stats["bottleneck_uncommitted"][bottleneck] = 0
-                    stats["bottleneck_streak_base"][bottleneck] = sum(
-                        stats["bottleneck_commits"].values()
+                    base = (
+                        version_by_step[step] + 1
+                        if step in version_by_step
+                        else 1 + sum(stats["bottleneck_commits"].values())
                     )
+                    stats["bottleneck_streak_base"][bottleneck] = base
                 last_commit_step = step
                 stats["lessons"] = []
             elif technique:

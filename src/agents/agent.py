@@ -146,6 +146,8 @@ class KernelAgent:
         # Validated attempts per entry since that entry's last commit (or
         # since the operator started); reset on a commit from the entry.
         self.technique_uncommitted: dict[str, int] = {}
+        # Validated attempts per bottleneck since its last commit.
+        self.bottleneck_uncommitted: dict[str, int] = {}
         self.lessons: list[str] = []
         # Cross-version per-technique attempt history. Survives commits:
         # a new code version does not erase what a strategy has measured.
@@ -407,6 +409,17 @@ class KernelAgent:
                 if count >= operator_limit:
                     exhausted[name] = max(exhausted.get(name, 0), count)
         return dict(sorted(exhausted.items()))
+
+    def _refresh_stale_bottlenecks(self) -> None:
+        limit = int(getattr(config, "MAX_ATTEMPTS_PER_BOTTLENECK", 0) or 0)
+        if limit <= 0:
+            self.stale_bottlenecks = []
+            return
+        self.stale_bottlenecks = sorted(
+            name
+            for name, count in self.bottleneck_uncommitted.items()
+            if count >= limit
+        )
 
     def _backup_profile_summary(self, backup: dict) -> str:
         stored = backup.get("profile_path")
@@ -736,6 +749,9 @@ class KernelAgent:
         self.technique_fails = dict(history["technique_fails"])
         self.bottleneck_attempts = dict(history["bottleneck_attempts"])
         self.bottleneck_commits = dict(history["bottleneck_commits"])
+        self.bottleneck_uncommitted = dict(
+            history.get("bottleneck_uncommitted") or {}
+        )
         self.tried_on_version = set(history["tried_on_version"])
         self.version_attempts = dict(history.get("version_attempts") or {})
         self.lessons = list(history["lessons"])
@@ -1097,6 +1113,17 @@ class KernelAgent:
         for name, attempts in sorted(self.bottleneck_attempts.items()):
             commits = self.bottleneck_commits.get(name, 0)
             lines.append(f"- {name}: diagnosed {attempts} times, committed {commits}")
+        if self.stale_bottlenecks:
+            lines.append(
+                "Stale bottlenecks (many uncommitted attempts; prefer another "
+                "diagnosis unless the evidence changed):"
+            )
+            for name in self.stale_bottlenecks:
+                lines.append(
+                    f"- {name}: "
+                    f"{self.bottleneck_uncommitted.get(name, 0)} validated "
+                    "attempts without a commit"
+                )
         if self.lessons:
             lines.append(
                 "Candidates already tried on this code version without a "
@@ -2249,6 +2276,10 @@ class KernelAgent:
             self.technique_uncommitted[choice.name] = (
                 self.technique_uncommitted.get(choice.name, 0) + 1
             )
+            self.bottleneck_uncommitted[diagnosis.bottleneck] = (
+                self.bottleneck_uncommitted.get(diagnosis.bottleneck, 0) + 1
+            )
+            self._refresh_stale_bottlenecks()
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
@@ -2330,6 +2361,8 @@ class KernelAgent:
                 self.bottleneck_commits[diagnosis.bottleneck] = (
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
+                self.bottleneck_uncommitted.pop(diagnosis.bottleneck, None)
+                self._refresh_stale_bottlenecks()
                 # A new version is a new kernel: the experiments run on the
                 # old code, and the lessons drawn from them, no longer apply.
                 self.tried_on_version.clear()

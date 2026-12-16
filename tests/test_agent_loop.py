@@ -1772,5 +1772,28 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.continuation.get("strategy"), "algorithmic_changes")
 
 
+    async def test_stale_bottleneck_is_tracked_and_shown_in_diagnosis_history(self):
+        await self._initialize()
+        self.agent.num_iterations = 2
+        choose = AsyncMock(return_value=choice())
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("c1", 0.98), validation("c2", 0.97)],
+            )
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.agent.config.MAX_ATTEMPTS_PER_BOTTLENECK", 2
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.bottleneck_uncommitted["high_level_inefficiency"], 2)
+        self.assertEqual(
+            self.agent.stale_bottlenecks, ["high_level_inefficiency"]
+        )
+        history = self.agent._diagnosis_history()
+        self.assertIn("Stale bottlenecks", history)
+        self.assertIn("high_level_inefficiency", history)
+
+
 if __name__ == "__main__":
     unittest.main()
