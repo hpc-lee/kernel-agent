@@ -1251,6 +1251,7 @@ async def diagnose(
     verification_warning: str = "",
     reference_text: str = "",
     shortlist: bool = False,
+    stale_bottlenecks=(),
 ) -> Diagnosis:
     """Ask the LLM for one bottleneck, with deterministic fallback.
 
@@ -1306,10 +1307,13 @@ async def diagnose(
             history=history,
             profiler_digest=digest,
             shortlist=shortlist,
+            stale_bottlenecks=tuple(stale_bottlenecks or ()),
         )
 
     candidates = kb.bottlenecks_for_route(measurement.route)
-    names = [bottleneck.name for bottleneck in candidates]
+    stale = set(stale_bottlenecks or ())
+    usable = [b for b in candidates if b.name not in stale] or candidates
+    names = [bottleneck.name for bottleneck in usable]
     if not names:
         raise RuntimeError(f"no bottleneck candidates for route {measurement.route}")
 

@@ -1773,27 +1773,41 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.continuation.get("strategy"), "algorithmic_changes")
 
 
-    async def test_stale_bottleneck_is_tracked_and_shown_in_diagnosis_history(self):
+    async def test_stale_bottleneck_is_tracked_and_filtered_from_diagnosis(self):
         await self._initialize()
-        self.agent.num_iterations = 2
+        self.agent.num_iterations = 3
         choose = AsyncMock(return_value=choice())
+        diagnose = AsyncMock(return_value=diagnosis())
         patches = list(
             self._loop_patches(
                 choose,
-                [validation("c1", 0.98), validation("c2", 0.97)],
+                [
+                    validation("c1", 0.98),
+                    validation("c2", 0.97),
+                    validation("c3", 0.96),
+                ],
             )
         )
+        patches[1] = patch("src.agents.selection.diagnose", new=diagnose)
         with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
             "src.agents.agent.config.MAX_ATTEMPTS_PER_BOTTLENECK", 2
         ):
             await self.agent.run()
-        self.assertEqual(self.agent.bottleneck_uncommitted["high_level_inefficiency"], 2)
+        self.assertEqual(self.agent.bottleneck_uncommitted["high_level_inefficiency"], 3)
         self.assertEqual(
             self.agent.stale_bottlenecks, ["high_level_inefficiency"]
         )
         history = self.agent._diagnosis_history()
         self.assertIn("Stale bottlenecks", history)
         self.assertIn("high_level_inefficiency", history)
+        stale_args = [
+            call.kwargs.get("stale_bottlenecks")
+            for call in diagnose.await_args_list
+        ]
+        self.assertEqual(stale_args[0], [])
+        self.assertEqual(
+            stale_args[-1], ["high_level_inefficiency"]
+        )
 
 
     def test_strategy_helpers_and_numbered_diff(self):

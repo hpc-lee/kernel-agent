@@ -1533,10 +1533,6 @@ class KernelAgent:
             config, "DIAGNOSIS_SHORTLIST", False
         )
         shortlist_note = ""
-        shortlist_enabled = getattr(
-            config, "DIAGNOSIS_SHORTLIST", False
-        )
-        shortlist_note = ""
         diagnosis = await selection.diagnose(
             kb=self.knowledge,
             chat=self.chat,
@@ -1552,6 +1548,7 @@ class KernelAgent:
             verification_warning=self._verification_warning(),
             reference_text=reference_line,
             shortlist=shortlist_enabled,
+            stale_bottlenecks=self.stale_bottlenecks,
         )
         if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
             self.agent_logger.info(
@@ -1573,6 +1570,7 @@ class KernelAgent:
                 verification_warning=self._verification_warning(),
                 reference_text=reference_line,
                 shortlist=shortlist_enabled,
+                stale_bottlenecks=self.stale_bottlenecks,
             )
         choice = await selection.choose_technique(
             kb=self.knowledge,

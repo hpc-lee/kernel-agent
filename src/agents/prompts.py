@@ -140,9 +140,16 @@ def _render_bottleneck_lines(bottlenecks) -> list[str]:
     return lines
 
 
-def render_bottleneck_menu(kb: KnowledgeBase, route: Route | str) -> str:
+def render_bottleneck_menu(
+    kb: KnowledgeBase, route: Route | str, exclude=()
+) -> str:
     route = Route(route)
     bottlenecks = list(kb.bottlenecks_for_route(route))
+    excluded = set(exclude or ())
+    if excluded:
+        filtered = [b for b in bottlenecks if b.name not in excluded]
+        if filtered:
+            bottlenecks = filtered
     if route == Route.LAUNCHER:
         lines = ["LAUNCHER-SIDE CATEGORIES (host-side call path):"]
         lines.extend(_render_bottleneck_lines(bottlenecks))
@@ -635,6 +642,7 @@ def build_bottleneck_prompt(
     history: str = "",
     profiler_digest: str = "",
     shortlist: bool = False,
+    stale_bottlenecks=(),
 ) -> Prompt:
     """Kernel-route bottleneck diagnosis (STEP 1 code, STEP 2 NCU).
 
@@ -751,8 +759,24 @@ def build_bottleneck_prompt(
             f"```\n{gpu_info}\n```" if gpu_info else "",
         ),
         _section(
+            "STALE BOTTLENECKS",
+            (
+                "These bottlenecks have many validated attempts without a "
+                "commit on this operator and are filtered out of the menu "
+                "below; prefer a different diagnosis unless the evidence "
+                "changed materially:\n"
+                + "\n".join(f"- {name}" for name in stale_bottlenecks)
+            )
+            if stale_bottlenecks
+            and len(stale_bottlenecks)
+            < len(kb.bottlenecks_for_route(Route.KERNEL))
+            else "",
+        ),
+        _section(
             "AVAILABLE BOTTLENECK CATEGORIES",
-            render_bottleneck_menu(kb, Route.KERNEL),
+            render_bottleneck_menu(
+                kb, Route.KERNEL, exclude=stale_bottlenecks
+            ),
         ),
         _section(
             "RESPONSE FORMAT",

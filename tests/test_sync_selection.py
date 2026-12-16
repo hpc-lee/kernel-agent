@@ -215,5 +215,43 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(selection._first_fresh([]))
 
 
+    async def test_stale_bottleneck_is_filtered_from_diagnosis_menu(self):
+        measurement = Measurement(
+            e2e_ms=1.0,
+            kernel_ms=0.9,
+            non_kernel_ms=0.1,
+            share=0.1,
+            durations={"k": 0.9},
+            top_kernel="k",
+            route=Route.KERNEL,
+            ncu_summary="NCU",
+            probe_ok=True,
+            evidence="- e",
+        )
+        chat = FakeChat(
+            [
+                "SELECTED_BOTTLENECK: high_level_inefficiency\n"
+                "REASON: x"
+            ]
+        )
+        result = await selection.diagnose(
+            kb=self.kb,
+            chat=chat,
+            measurement=measurement,
+            code="code",
+            driver_code="driver",
+            gpu_info="gpu",
+            folder=self.folder,
+            step=1,
+            logger=SimpleNamespace(
+                warning=lambda *a: None, info=lambda *a: None
+            ),
+            stale_bottlenecks=["high_level_inefficiency"],
+        )
+        self.assertNotEqual(result.bottleneck, "high_level_inefficiency")
+        self.assertIn("STALE BOTTLENECKS", chat.prompts[0])
+        self.assertEqual(result.fallback, "unparsed answer")
+
+
 if __name__ == "__main__":
     unittest.main()
