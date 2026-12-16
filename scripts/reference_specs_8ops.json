@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "specs": [
+    {
+      "operator": "001_Square_matrix_multiplication",
+      "shape": "A[4096,4096] @ B[4096,4096]",
+      "kind": "matmul",
+      "a": [
+        4096,
+        4096
+      ],
+      "b": [
+        4096,
+        4096
+      ]
+    },
+    {
+      "operator": "002_Standard_matrix_multiplication",
+      "shape": "A[2048,8192] @ B[8192,4096]",
+      "kind": "matmul",
+      "a": [
+        2048,
+        8192
+      ],
+      "b": [
+        8192,
+        4096
+      ]
+    },
+    {
+      "operator": "003_Batched_matrix_multiplication",
+      "shape": "bmm A[128,512,1024] @ B[128,1024,2048]",
+      "kind": "bmm",
+      "a": [
+        128,
+        512,
+        1024
+      ],
+      "b": [
+        128,
+        1024,
+        2048
+      ]
+    },
+    {
+      "operator": "006_Matmul_with_large_K_dimension",
+      "shape": "A[256,524288] @ B[524288,256]",
+      "kind": "matmul",
+      "a": [
+        256,
+        524288
+      ],
+      "b": [
+        524288,
+        256
+      ]
+    },
+    {
+      "operator": "007_Matmul_with_small_K_dimension",
+      "shape": "A[32768,64] @ B[64,32768]",
+      "kind": "matmul",
+      "a": [
+        32768,
+        64
+      ],
+      "b": [
+        64,
+        32768
+      ]
+    },
+    {
+      "operator": "008_Matmul_with_irregular_shapes",
+      "shape": "A[8205,2949] @ B[2949,5921]",
+      "kind": "matmul",
+      "a": [
+        8205,
+        2949
+      ],
+      "b": [
+        2949,
+        5921
+      ]
+    },
+    {
+      "operator": "021_Sigmoid",
+      "shape": "sigmoid(X[4096,393216])",
+      "kind": "sigmoid",
+      "x": [
+        4096,
+        393216
+      ]
+    },
+    {
+      "operator": "089_cumsum",
+      "shape": "cumsum(X[32768,32768], dim=1)",
+      "kind": "cumsum",
+      "x": [
+        32768,
+        32768
+      ],
+      "dim": 1
+    }
+  ]
+}
