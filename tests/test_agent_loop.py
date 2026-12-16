@@ -1824,5 +1824,25 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("@@", diff)
 
 
+    def test_sass_counts_round_trip(self):
+        from types import SimpleNamespace
+
+        report = SimpleNamespace(
+            sass_ok=True,
+            counts={"LDGSTS": 4, "FADD": 6},
+            total=10,
+        )
+        self.agent._save_sass_counts(0, report)
+        counts, total = self.agent._load_baseline_sass_counts()
+        self.assertEqual(counts, {"LDGSTS": 4, "FADD": 6})
+        self.assertEqual(total, 10)
+        report2 = SimpleNamespace(
+            sass_ok=True, counts={"LDGSTS": 8, "FADD": 2}, total=10
+        )
+        self.agent._save_sass_counts(1, report2)
+        counts, total = self.agent._load_baseline_sass_counts()
+        self.assertEqual(counts["LDGSTS"], 8)
+
+
 if __name__ == "__main__":
     unittest.main()

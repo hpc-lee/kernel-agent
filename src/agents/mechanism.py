@@ -110,7 +110,7 @@ _FEATURE_SPECS = {
     "half2_math": (
         r"\b(?:HFMA2|HMUL2|HADD2|HSET2)\b",
         r"__half2|half2|__hadd2|__hmul2|__hfma2",
-        r"-RZ\s*,\s*RZ\b",
+        r"-RZ\s*,\s*RZ\b|RZ\s*,\s*-RZ\b",
     ),
     "dp_int8": (
         r"\b(?:IDP|DP4A)\b",
@@ -325,11 +325,49 @@ def _witness_item_ok(item, features: dict) -> bool:
     return bool(features.get(name))
 
 
+def _count_ok(
+    spec: dict,
+    opcode_counts: Optional[dict],
+    total: int,
+    baseline_counts: Optional[dict] = None,
+    baseline_total: int = 0,
+) -> bool:
+    if opcode_counts is None or total <= 0:
+        return False
+    opcode = str(spec.get("opcode", "")).upper()
+    count = opcode_counts.get(opcode)
+    if count is None:
+        count = opcode_counts.get(opcode.split(".")[0], 0)
+    share = count / total
+    ratio = float(spec.get("ratio", 0.0))
+    direction = spec.get("direction")
+    if baseline_counts is not None and baseline_total > 0:
+        base = baseline_counts.get(opcode)
+        if base is None:
+            base = baseline_counts.get(opcode.split(".")[0], 0)
+        base_share = base / baseline_total
+        if direction == "up":
+            if base_share <= 0:
+                return share > 0
+            return share >= base_share * (1.0 + ratio)
+        target = base_share * max(0.0, 1.0 - ratio)
+        return share <= target
+    if direction == "up":
+        return share >= ratio
+    return share <= ratio
+
+
 def evaluate_witness(
     witness, features: dict, opcode_counts: Optional[dict] = None,
-    total: int = 0,
+    total: int = 0, baseline_counts: Optional[dict] = None,
+    baseline_total: int = 0,
 ) -> Optional[bool]:
-    """Evaluate a v2 list or v3 ``all``/``any``/``count`` witness."""
+    """Evaluate a v2 list or v3 ``all``/``any``/``count`` witness.
+
+    Count specs compare the opcode's share of instructions against the
+    baseline version when baseline counts are supplied (``ratio`` is a
+    relative change), otherwise against the absolute ``ratio`` threshold.
+    """
     if witness is None:
         return None
     if isinstance(witness, list):
@@ -348,25 +386,25 @@ def evaluate_witness(
     if any_items and not any(_witness_item_ok(item, features) for item in any_items):
         return False
     if count_specs:
-        if opcode_counts is None or total <= 0:
-            return False
         for spec in count_specs:
-            opcode = str(spec.get("opcode", "")).upper()
-            count = opcode_counts.get(opcode)
-            if count is None:
-                count = opcode_counts.get(opcode.split(".")[0], 0)
-            ratio = count / total
-            if spec.get("direction") == "up":
-                if ratio < float(spec.get("ratio", 0.0)):
-                    return False
-            else:
-                if ratio > float(spec.get("ratio", 0.0)):
-                    return False
+            if not _count_ok(
+                spec,
+                opcode_counts,
+                total,
+                baseline_counts,
+                baseline_total,
+            ):
+                return False
     return True
 
 
-def presence(features: dict, witness) -> Optional[bool]:
-    return evaluate_witness(witness, features)
+def presence(features: dict, witness, baseline_counts=None, baseline_total=0) -> Optional[bool]:
+    return evaluate_witness(
+        witness,
+        features,
+        baseline_counts=baseline_counts,
+        baseline_total=baseline_total,
+    )
 
 
 def confirm_features(features: dict, source_code: str) -> dict:
@@ -413,6 +451,8 @@ def detect_from_sass(
     witness=None,
     *,
     source_code: str = "",
+    baseline_counts: Optional[dict] = None,
+    baseline_total: int = 0,
 ) -> MechanismReport:
     occurrences = _feature_occurrences(sass_text)
     features = {
@@ -421,7 +461,14 @@ def detect_from_sass(
     if source_code:
         features = confirm_features(features, source_code)
     counts, total = opcode_counts_of(sass_text)
-    loaded = evaluate_witness(witness, features, counts, total)
+    loaded = evaluate_witness(
+        witness,
+        features,
+        counts,
+        total,
+        baseline_counts=baseline_counts,
+        baseline_total=baseline_total,
+    )
     return MechanismReport(True, features, witness, loaded, counts, total)
 
 
@@ -431,10 +478,18 @@ def detect(
     *,
     source_code: str = "",
     dump: Optional[Callable[[Path], Optional[str]]] = None,
+    baseline_counts: Optional[dict] = None,
+    baseline_total: int = 0,
 ) -> MechanismReport:
     text = (dump or dump_sass)(Path(binary_path))
     if not text:
         return MechanismReport(
             False, {name: False for name in FEATURES}, witness, None, {}, 0
         )
-    return detect_from_sass(text, witness, source_code=source_code)
+    return detect_from_sass(
+        text,
+        witness,
+        source_code=source_code,
+        baseline_counts=baseline_counts,
+        baseline_total=baseline_total,
+    )

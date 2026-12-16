@@ -421,6 +421,46 @@ class KernelAgent:
             if count >= limit
         )
 
+    def _sass_counts_path(self) -> Path:
+        return self.folder / "sass_counts.json"
+
+    def _load_baseline_sass_counts(self):
+        path = self._sass_counts_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not data:
+                return None, 0
+            key = max(data, key=lambda item: int(item))
+            entry = data[key]
+            return dict(entry.get("counts") or {}), int(entry.get("total") or 0)
+        except (OSError, ValueError, TypeError):
+            return None, 0
+
+    def _save_sass_counts(self, version: int, report) -> None:
+        if (
+            report is None
+            or not getattr(report, "sass_ok", False)
+            or not getattr(report, "total", 0)
+        ):
+            return
+        path = self._sass_counts_path()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data[str(version)] = {
+            "counts": dict(report.counts),
+            "total": int(report.total),
+        }
+        try:
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self.agent_logger.warning(
+                f"could not persist SASS counts: {exc}"
+            )
+
     def _backup_profile_summary(self, backup: dict) -> str:
         stored = backup.get("profile_path")
         if not stored:
@@ -860,6 +900,16 @@ class KernelAgent:
         # Probe before V0 so the version record carries the verdict.
         await self._probe_vacuous_verification()
 
+        try:
+            if Path(validation.binary_path).exists():
+                seed_report = mechanism.detect(
+                    validation.binary_path, None, source_code=validation.code
+                )
+                self._save_sass_counts(0, seed_report)
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"could not detect seed SASS counts: {exc}"
+            )
         artifacts.commit_version(
             self.folder,
             step=0,
@@ -2304,10 +2354,13 @@ class KernelAgent:
                 and Path(validation.binary_path).exists()
             ):
                 try:
+                    base_counts, base_total = self._load_baseline_sass_counts()
                     audit_report = mechanism.detect(
                         validation.binary_path,
                         mechanism.expected_features(choice.name),
                         source_code=validation.code,
+                        baseline_counts=base_counts,
+                        baseline_total=base_total,
                     )
                 except Exception as exc:
                     self.agent_logger.warning(
@@ -2441,6 +2494,7 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
+                self._save_sass_counts(self.version_count - 1, audit_report)
                 self._record_attempt(
                     choice.name,
                     kind="committed",

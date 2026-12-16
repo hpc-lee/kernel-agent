@@ -127,5 +127,74 @@ class MechanismTests(unittest.TestCase):
         self.assertTrue(report.loaded)
 
 
+    def test_count_witness_compares_with_the_baseline_counts(self):
+        witness = {
+            "count": [
+                {"opcode": "LDGSTS", "direction": "up", "ratio": 0.5}
+            ]
+        }
+        base_counts, base_total = {"LDGSTS": 1}, 100
+        up = (
+            "/*0000*/ LDGSTS.E.128 R0, [R1] ;\n"
+            "/*0008*/ LDGSTS.E.128 R2, [R3] ;\n"
+            "/*0010*/ FADD R4, R5, R6 ;\n"
+            + "/*0018*/ FADD R4, R5, R6 ;\n" * 97
+        )
+        report = mechanism.detect_from_sass(
+            up,
+            witness,
+            baseline_counts=base_counts,
+            baseline_total=base_total,
+        )
+        self.assertTrue(report.loaded)  # 2% >= 1% * 1.5
+        flat = (
+            "/*0000*/ LDGSTS.E.128 R0, [R1] ;\n"
+            + "/*0008*/ FADD R4, R5, R6 ;\n" * 99
+        )
+        self.assertFalse(
+            mechanism.detect_from_sass(
+                flat,
+                witness,
+                baseline_counts=base_counts,
+                baseline_total=base_total,
+            ).loaded
+        )
+        down = {
+            "count": [
+                {"opcode": "LDL", "direction": "down", "ratio": 0.5}
+            ]
+        }
+        base = {"LDL": 10}
+        cleaned = "/*0000*/ FADD R4, R5, R6 ;\n" * 100
+        self.assertTrue(
+            mechanism.detect_from_sass(
+                cleaned,
+                down,
+                baseline_counts=base,
+                baseline_total=100,
+            ).loaded
+        )
+
+    def test_half2_requires_source_confirmation(self):
+        sass = "/*0000*/ HFMA2 R2, R3, R4, R5 ;\n"
+        unconfirmed = mechanism.detect_from_sass(
+            sass, {"any": ["half2_math"]}, source_code="__global__ void k(){}"
+        )
+        self.assertFalse(unconfirmed.features["half2_math"])
+        confirmed = mechanism.detect_from_sass(
+            sass,
+            {"any": ["half2_math"]},
+            source_code="__half2 h; __hfma2(h, h, h);",
+        )
+        self.assertTrue(confirmed.features["half2_math"])
+        self.assertTrue(confirmed.loaded)
+        zero = mechanism.detect_from_sass(
+            "/*0000*/ HFMA2 R0, RZ, -RZ, RZ ;\n",
+            {"any": ["half2_math"]},
+            source_code="__half2 h;",
+        )
+        self.assertFalse(zero.features["half2_math"])
+
+
 if __name__ == "__main__":
     unittest.main()
