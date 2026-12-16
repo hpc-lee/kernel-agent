@@ -6,12 +6,15 @@ import hashlib
 import json
 import re
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from ..config import config
 from . import (
     artifacts,
     cheating_guard,
+    mechanism,
+    reference,
     selection,
 )
 from .adapters import load_gpu_info
@@ -37,6 +40,12 @@ from .resume import (
 __all__ = ["KernelAgent", "COMMIT_SPEEDUP_THRESHOLD"]
 
 COMMIT_SPEEDUP_THRESHOLD = config.COMMIT_SPEEDUP_THRESHOLD
+# The diff of a technique's previous attempt is shown to the model only when
+# that attempt reached at least this share of its base version's speed. An
+# experience taken from a much weaker attempt is more likely to mislead than
+# to help (MetaKernelBench measures 54% harm against 11% help for skills whose
+# source attempt ranked below the target's own attempt).
+PREVIOUS_DIFF_MIN_SPEEDUP = 0.9
 
 
 def _sha256_file(path: Path) -> str:
@@ -90,6 +99,11 @@ class KernelAgent:
         self.init_code = self.init_code_path.read_text()
 
         self.gpu_info = load_gpu_info(gpu_model, gpu_form_factor)
+        # Measured time of an existing implementation of this operator, when
+        # a reference table is configured; shown to the model as evidence.
+        self.reference_ms = reference.load_reference_time(
+            config.REFERENCE_TIMES_PATH, self.operator_dir
+        )
         self.knowledge = knowledge or KnowledgeBase.load()
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
@@ -126,10 +140,23 @@ class KernelAgent:
         # State of the CURRENT code version; cleared on every commit, because
         # a new version is a new kernel with a new profile.
         self.tried_on_version: set[str] = set()
+        # How often each entry produced a validated candidate on the current
+        # version; an entry that keeps failing there is not offered again.
+        self.version_attempts: dict[str, int] = {}
+        # Validated attempts per entry since that entry's last commit (or
+        # since the operator started); reset on a commit from the entry.
+        self.technique_uncommitted: dict[str, int] = {}
         self.lessons: list[str] = []
         # Cross-version per-technique attempt history. Survives commits:
         # a new code version does not erase what a strategy has measured.
         self.attempts: dict[str, dict] = {}
+        # Correct, uncommitted candidates kept as alternative starting points.
+        self.backups: list[dict] = []
+        self.stale_rounds: int = 0
+        self.stale_round_diagnoses: list[str] = []
+        self.stale_bottlenecks: list[str] = []
+        self.continuation: dict = {}
+        self._continuation_fix_now: str = ""
         # True when the driver cannot tell a correct kernel from an empty one.
         self.vacuous = False
         # Fixed for every GPU: 1.05x by default (config/env override for
@@ -262,6 +289,11 @@ class KernelAgent:
             ncu_failures=self.ncu_failures,
             ncu_deterministic_failures=self.ncu_deterministic_failures,
             attempts=dict(self.attempts),
+            backups=list(self.backups),
+            stale_bottlenecks=list(self.stale_bottlenecks),
+            continuation=dict(self.continuation),
+            stale_rounds=int(self.stale_rounds),
+            stale_round_diagnoses=list(self.stale_round_diagnoses),
         )
 
     def _attempt_record(self, name: str) -> dict:
@@ -354,6 +386,170 @@ class KernelAgent:
                 )
         return "\n".join(lines[:4])
 
+    def _exhausted_entries(self) -> dict:
+        """Entries not worth offering on this operator any more.
+
+        ``MAX_ATTEMPTS_PER_VERSION`` counts validated candidates on the
+        current code version and resets on every commit.
+        ``MAX_ATTEMPTS_WITHOUT_COMMIT`` counts validated candidates since the
+        entry's last commit (or since the operator started when it never
+        committed), so it keeps working across version changes.
+        """
+        exhausted: dict[str, int] = {}
+        version_limit = config.MAX_ATTEMPTS_PER_VERSION
+        if version_limit > 0:
+            for name, count in self.version_attempts.items():
+                if count >= version_limit:
+                    exhausted[name] = count
+        operator_limit = config.MAX_ATTEMPTS_WITHOUT_COMMIT
+        if operator_limit > 0:
+            for name, count in self.technique_uncommitted.items():
+                if count >= operator_limit:
+                    exhausted[name] = max(exhausted.get(name, 0), count)
+        return dict(sorted(exhausted.items()))
+
+    def _backup_profile_summary(self, backup: dict) -> str:
+        stored = backup.get("profile_path")
+        if not stored:
+            return ""
+        try:
+            payload = json.loads(
+                (self.folder / stored).read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return ""
+        return payload.get("ncu_summary", "")
+
+    def _step_base(self, choice, current_code: str, current_e2e: float) -> dict:
+        """The code this attempt starts from: the incumbent or a backup."""
+        incumbent_path = self._incumbent_path()
+        base = {
+            "code": current_code,
+            "e2e_ms": current_e2e,
+            "id": (
+                f"V{self.version_count - 1}"
+                if self.version_count > 0
+                else "seed"
+            ),
+            "path": incumbent_path,
+            "profile_summary": "",
+            "backup": None,
+        }
+        if not getattr(config, "BACKUP_BASE", False) or not self.backups:
+            return base
+        expected = mechanism.witness_feature_names(
+            mechanism.expected_features(choice.name)
+        )
+        if not expected:
+            return base
+        incumbent_features = mechanism.source_features(current_code)
+        missing = [
+            feature
+            for feature in expected
+            if not incumbent_features.get(feature)
+        ]
+        if not missing:
+            return base
+        for backup in sorted(self.backups, key=lambda item: item["e2e_ms"]):
+            features = backup.get("features") or {}
+            if not all(features.get(feature) for feature in expected):
+                continue
+            stored = backup.get("code_path")
+            if not stored:
+                continue
+            path = self._attempt_path(stored)
+            if not path.exists():
+                continue
+            self.agent_logger.info(
+                f"Step {self.step_count}: starting from backup "
+                f"{backup.get('source')} ({backup['e2e_ms']:.6f} ms) "
+                f"because the incumbent lacks {', '.join(missing)}"
+            )
+            return {
+                "code": path.read_text(encoding="utf-8"),
+                "e2e_ms": float(backup["e2e_ms"]),
+                "id": backup.get("source") or "backup",
+                "path": path,
+                "profile_summary": self._backup_profile_summary(backup),
+                "backup": backup,
+            }
+        return base
+
+    def _keep_backup(
+        self, choice, validation, current_code: str, current_e2e: float, record
+    ) -> None:
+        """Keep a close, structurally different correct candidate as a base."""
+        if not getattr(config, "BACKUP_BASE", False) or current_e2e <= 0:
+            return
+        if validation.e2e_ms > current_e2e / config.BACKUP_MIN_SHARE:
+            return
+        candidate_features = mechanism.source_features(validation.code)
+        incumbent_features = mechanism.source_features(current_code)
+        if not any(
+            candidate_features[feature] and not incumbent_features[feature]
+            for feature in mechanism.FEATURES
+        ):
+            return
+        code_path = artifacts.save_attempt_code(
+            self.folder,
+            self.step_count,
+            f"backup_{choice.name}",
+            validation.code,
+        )
+        self.backups.append(
+            {
+                "code_path": code_path,
+                "e2e_ms": validation.e2e_ms,
+                "features": candidate_features,
+                "source": f"step{self.step_count}_{choice.name}",
+                "step": self.step_count,
+                "profile_path": (record or {}).get("profile_path"),
+            }
+        )
+        self.backups.sort(key=lambda item: item["e2e_ms"])
+        del self.backups[config.BACKUP_LIMIT:]
+        self.agent_logger.info(
+            f"Step {self.step_count}: kept backup {self.backups[0]['source']} "
+            f"({validation.e2e_ms:.6f} ms, "
+            f"{config.BACKUP_LIMIT} max)"
+        )
+
+    def _prune_backups(self, incumbent_code: str, incumbent_e2e: float) -> None:
+        """Keep backups that still add a mechanism and are close enough.
+
+        A commit replaces the starting point. A backup from the old version
+        remains usable only if the new incumbent still lacks one of its
+        features and its time is within BACKUP_KEEP_SHARE of the new
+        incumbent. Otherwise the old backups are discarded.
+        """
+        if (
+            not getattr(config, "BACKUP_BASE", False)
+            or incumbent_e2e <= 0
+        ):
+            self.backups.clear()
+            return
+        incumbent_features = mechanism.source_features(incumbent_code)
+        keep_share = getattr(config, "BACKUP_KEEP_SHARE", 1.2)
+        kept = []
+        for backup in self.backups:
+            features = backup.get("features") or {}
+            adds_feature = any(
+                features.get(feature) and not incumbent_features[feature]
+                for feature in mechanism.FEATURES
+            )
+            if not adds_feature:
+                continue
+            if float(backup.get("e2e_ms", 0)) > incumbent_e2e * keep_share:
+                continue
+            kept.append(backup)
+        kept.sort(key=lambda item: item["e2e_ms"])
+        self.backups = kept[: config.BACKUP_LIMIT]
+        if self.backups:
+            self.agent_logger.info(
+                f"Step {self.step_count}: kept {len(self.backups)} "
+                "backup(s) across the commit"
+            )
+
     def _incumbent_path(self) -> Path:
         """The versioned file holding the code the next attempt starts from."""
         if self.version_count > 0:
@@ -382,9 +578,34 @@ class KernelAgent:
         record["last_code_speedup"] = record.get("last_speedup")
         record["last_code_kind"] = record.get("last_kind")
 
-    def _attempt_diff(self, name: str) -> str:
-        """Unified diff of the last validated attempt against its base."""
+    def _attempt_was_close(self, name: str):
+        """Whether the last attempt with a technique came near to beating its base.
+
+        None when no attempt of that technique has a measurement.
+        """
         record = self.attempts.get(name) or {}
+        speedup = record.get("last_code_speedup")
+        if speedup is None:
+            return None
+        return speedup >= PREVIOUS_DIFF_MIN_SPEEDUP
+
+    def _attempt_diff(self, name: str) -> str:
+        """The last validated attempt with this technique, against its base.
+
+        The diff is shown only when that attempt came close to the version
+        it had to beat. A change that measured much slower is reported as a
+        number without its diff: showing it would invite the model to build
+        on a change that already failed.
+        """
+        record = self.attempts.get(name) or {}
+        speedup = record.get("last_code_speedup")
+        speedup_text = f"{speedup:.3f}" if speedup is not None else "n/a"
+        text = (
+            f"last attempt: step {record.get('last_code_step')}, "
+            f"{speedup_text}x, {record.get('last_code_kind')}"
+        )
+        if speedup is not None and speedup < PREVIOUS_DIFF_MIN_SPEEDUP:
+            return text + ". That change made the kernel much slower."
         code_path = record.get("last_code_path")
         base_path = record.get("last_base_path")
         if not code_path or not base_path:
@@ -409,12 +630,6 @@ class KernelAgent:
                 break
             shown.append(line)
             chars += len(line) + 1
-        speedup = record.get("last_code_speedup")
-        speedup_text = f"{speedup:.3f}" if speedup is not None else "n/a"
-        text = (
-            f"last attempt: step {record.get('last_code_step')}, "
-            f"{speedup_text}x, {record.get('last_code_kind')}"
-        )
         if shown:
             text += "\n" + "\n".join(shown)
         hidden = len(diff) - len(shown)
@@ -515,12 +730,37 @@ class KernelAgent:
         history = replay_history(self.folder)
         self.technique_attempts = dict(history["technique_attempts"])
         self.technique_commits = dict(history["technique_commits"])
+        self.technique_uncommitted = dict(
+            history.get("technique_uncommitted") or {}
+        )
         self.technique_fails = dict(history["technique_fails"])
         self.bottleneck_attempts = dict(history["bottleneck_attempts"])
         self.bottleneck_commits = dict(history["bottleneck_commits"])
         self.tried_on_version = set(history["tried_on_version"])
+        self.version_attempts = dict(history.get("version_attempts") or {})
         self.lessons = list(history["lessons"])
         # Older state files predate the code-snapshot fields.
+        self.backups = []
+        for entry in state.backups or []:
+            if not isinstance(entry, dict) or not entry.get("code_path"):
+                continue
+            if self._attempt_path(entry["code_path"]).exists():
+                self.backups.append(dict(entry))
+            else:
+                self.agent_logger.warning(
+                    f"resume state names a missing backup: "
+                    f"{entry.get('code_path')}"
+                )
+        self.stale_bottlenecks = list(
+            getattr(state, "stale_bottlenecks", None)
+            or history.get("stale_bottlenecks")
+            or []
+        )
+        self.continuation = dict(getattr(state, "continuation", None) or {})
+        self.stale_rounds = int(getattr(state, "stale_rounds", 0) or 0)
+        self.stale_round_diagnoses = list(
+            getattr(state, "stale_round_diagnoses", None) or []
+        )
         self.attempts = {}
         for name, record in (state.attempts or {}).items():
             normalized = dict(record)
@@ -712,6 +952,100 @@ class KernelAgent:
         notes = [lesson for _, lesson in slow[:3]] + failures
         return "\n".join(f"- {note}" for note in notes)
 
+    def _repair_failure_notes(self, limit: int = 3) -> str:
+        """Recent compile/numerics failures from the repair loop.
+
+        These never reach the step lessons when the repair eventually
+        succeeds, but they are exactly the mistakes a later generation should
+        not repeat.
+        """
+        path = self.folder / "error_events.jsonl"
+        try:
+            rows = [
+                json.loads(line)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except (OSError, ValueError):
+            return ""
+        notes = []
+        for row in reversed(rows):
+            if row.get("stage") != "evaluate":
+                continue
+            if row.get("error_kind") not in ("compile", "numerics", "timeout"):
+                continue
+            detail = str(row.get("error_type") or row.get("error_kind"))
+            report_path = row.get("report_path")
+            if report_path:
+                try:
+                    first = (
+                        (self.folder / report_path)
+                        .read_text(encoding="utf-8")
+                        .strip()
+                        .splitlines()[0]
+                    )
+                    if first:
+                        detail = first[:160]
+                except (OSError, IndexError):
+                    pass
+            notes.append(f"- step {row.get('step')}: {detail}")
+            if len(notes) >= limit:
+                break
+        return "\n".join(reversed(notes))
+
+    def _generation_failure_notes(self) -> str:
+        """Failure memory for the generation prompt, when the flag is on."""
+        if not getattr(config, "GENERATION_FAILURE_MEMORY", False):
+            return ""
+        return "\n".join(
+            note
+            for note in (
+                self._failure_notes(),
+                self._repair_failure_notes(),
+            )
+            if note
+        )
+
+    def _slower_lesson(self, technique: str, speedup: float, record) -> str:
+        """Why a correct but slower candidate is not worth repeating as is.
+
+        The candidate's own observation says whether the strategy's
+        mechanism ever reached the compiled code and whether the diagnosed
+        bottleneck moved. A missing mechanism means the idea was not tested
+        yet, which is a different lesson from a change that did nothing.
+        """
+        prefix = (
+            f"step {self.step_count} {technique}: correct, measured "
+            f"{speedup:.2f}x, not committed"
+        )
+        verdict = (record or {}).get("attribution") or {}
+        status = verdict.get("status", "")
+        mechanism_info = (record or {}).get("mechanism") or {}
+        if status == "implementation_weak":
+            features = mechanism_info.get("features") or {}
+            missing = [
+                name
+                for name in record.get("expected_mechanism") or []
+                if not features.get(name)
+            ]
+            return (
+                f"{prefix} - the strategy's mechanism ({', '.join(missing)}) "
+                "is absent from the compiled code, so the idea itself has "
+                "not been tested yet; a retry must implement that mechanism"
+            )
+        if status == "metric_moved_but_slower":
+            return (
+                f"{prefix} - an expected profile metric improved, but the "
+                "kernel got slower: the strategy's cost outweighs its "
+                "benefit here as implemented"
+            )
+        if status == "metric_unchanged":
+            return (
+                f"{prefix} - no expected profile metric moved, so the "
+                "change did not act on the diagnosed bottleneck"
+            )
+        return prefix + " - slower; do not repeat"
+
     def _backfill_version_profile(self, code: str, measurement) -> None:
         """Give the last committed version its own profile, once.
 
@@ -772,6 +1106,482 @@ class KernelAgent:
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
+    def _commit_audit_rules(self, *, choice, record, report) -> dict:
+        """Rule channels for the commit audit: SASS, metrics, attribution."""
+        witness = mechanism.expected_features(choice.name)
+        loaded = getattr(report, "loaded", None) if report is not None else None
+        if record and isinstance(record.get("mechanism"), dict):
+            value = record["mechanism"].get("loaded")
+            if value is not None:
+                loaded = value
+        moved = {}
+        deltas = {}
+        if record:
+            moved = (record.get("attribution") or {}).get("moved") or {}
+            deltas = record.get("metric_deltas") or {}
+        moved_any = any(moved.values()) if moved else None
+        status = record.get("status") if record else None
+        verdict = "UNKNOWN"
+        if loaded is True or moved_any is True:
+            verdict = "MATCH"
+        elif loaded is False or (moved and not moved_any):
+            verdict = "MISMATCH"
+        elif status in ("implementation_weak", "strategy_misapplied"):
+            verdict = "MISMATCH"
+        return {
+            "witness": witness,
+            "loaded": loaded,
+            "moved": moved,
+            "deltas": deltas,
+            "status": status,
+            "verdict": verdict,
+        }
+
+    def _commit_audit_note(self, rules: dict) -> str:
+        parts = []
+        if rules.get("loaded") is True:
+            parts.append("SASS witness loaded")
+        elif rules.get("loaded") is False:
+            parts.append("SASS witness absent")
+        if rules.get("moved"):
+            parts.append(
+                "metrics moved" if any(rules["moved"].values()) else "metrics unchanged"
+            )
+        detail = ", ".join(parts) or "no rule channel available"
+        return f"; commit audit: {rules.get('verdict')} ({detail})"
+
+    def _relabel_targets(self, *, old: str, new: str, evidence: str) -> None:
+        """Rewrite the stored labels of this step after a deep audit."""
+        artifacts.append_jsonl(
+            self.folder / "relabels.jsonl",
+            {
+                "time": artifacts.now_str(),
+                "step": self.step_count,
+                "from": old,
+                "to": new,
+                "evidence": evidence[:400],
+            },
+        )
+        try:
+            rows = [
+                json.loads(line)
+                for line in (self.folder / "attempts.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if line.strip()
+            ]
+        except (OSError, ValueError):
+            rows = []
+        for row in reversed(rows):
+            if row.get("step") == self.step_count:
+                fixed = dict(row)
+                fixed["strategy"] = new
+                fixed["relabeled_from"] = old
+                artifacts.log_attempt(self.folder, fixed)
+                break
+
+    async def _maybe_deep_commit_audit(
+        self,
+        *,
+        choice,
+        diagnosis,
+        measurement,
+        validation,
+        rules: dict,
+    ) -> str:
+        from . import prompts
+
+        prompt = prompts.build_commit_audit_prompt(
+            self.knowledge,
+            strategy_name=choice.name,
+            reported_strategy=choice.name,
+            witness_text=json.dumps(rules.get("witness"), ensure_ascii=False)
+            if rules.get("witness")
+            else "",
+            sass_features="",
+            metric_table=selection.attribution.render_metric_table(
+                rules.get("deltas") or {}, rules.get("moved") or {}
+            ),
+            evidence=measurement.evidence,
+            code=validation.code,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            rule_verdict="MISMATCH",
+        )
+        try:
+            text = await self.chat.complete(
+                prompt.text, step=self.step_count, purpose="commit_audit"
+            )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: deep commit audit failed: {exc}"
+            )
+            return "; commit audit: MISMATCH (deep audit failed)"
+        reported = (selection.parse_field(text, "STRATEGY") or "").strip()
+        evidence = selection.parse_field(text, "EVIDENCE") or ""
+        known = sorted(
+            {
+                technique.name
+                for bottleneck in self.knowledge.bottlenecks.values()
+                for technique in bottleneck.techniques
+            }
+            | {doc.name for doc in self.knowledge.all_combinations()}
+        )
+        matched = selection.match_name(known, reported)
+        if reported.strip().lower() in ("not_applied", "not applied", "none"):
+            self._relabel_targets(
+                old=choice.name, new="not_applied", evidence=evidence
+            )
+            choice.name = "not_applied"
+            return (
+                "; commit audit: MISMATCH -> deep audit found no strategy "
+                f"applied ({evidence[:160]})"
+            )
+        if matched and matched != choice.name:
+            old = choice.name
+            self._relabel_targets(old=old, new=matched, evidence=evidence)
+            choice.name = matched
+            return (
+                f"; commit audit: MISMATCH -> relabeled {old} to {matched} "
+                f"({evidence[:160]})"
+            )
+        if matched is None and reported:
+            artifacts.save_proposal(
+                self.folder,
+                "strategies",
+                {
+                    "name": reported,
+                    "description": evidence or "proposed by commit audit",
+                    "bottleneck": diagnosis.bottleneck,
+                    "route": diagnosis.route.value,
+                    "evidence": measurement.evidence,
+                    "code_head": validation.code[:4000],
+                },
+                self.model,
+            )
+            return (
+                f"; commit audit: MISMATCH -> unknown strategy {reported!r} "
+                "recorded as proposal only"
+            )
+        return self._commit_audit_note(rules)
+
+    async def _commit_audit(
+        self,
+        *,
+        choice,
+        diagnosis,
+        measurement,
+        validation,
+        record,
+        report,
+    ) -> str:
+        rules = self._commit_audit_rules(
+            choice=choice, record=record, report=report
+        )
+        artifacts.append_jsonl(
+            self.folder / "commit_audits.jsonl",
+            {
+                "time": artifacts.now_str(),
+                "step": self.step_count,
+                "strategy": choice.name,
+                "verdict": rules["verdict"],
+                "loaded": rules.get("loaded"),
+                "moved": rules.get("moved"),
+                "status": rules.get("status"),
+            },
+        )
+        if rules["verdict"] == "MISMATCH":
+            return await self._maybe_deep_commit_audit(
+                choice=choice,
+                diagnosis=diagnosis,
+                measurement=measurement,
+                validation=validation,
+                rules=rules,
+            )
+        return self._commit_audit_note(rules)
+
+    def _parse_continuation_answer(self, text: str) -> dict:
+        cause = selection.parse_field(text, "CAUSE") or ""
+        decision = (selection.parse_field(text, "DECISION") or "").strip().lower()
+        fix = selection.parse_field(text, "FIX") or ""
+        cont = "yes" in decision or decision.startswith("continue")
+        return {"cause": cause, "continue": cont, "fix": fix}
+
+    async def _maybe_schedule_continuation(
+        self,
+        *,
+        choice,
+        diagnosis,
+        measurement,
+        validation,
+        record,
+        speedup: float,
+        base_code: str,
+    ) -> None:
+        if speedup > self.commit_gate:
+            self.continuation = {}
+            return
+        total = 1 + max(0, int(getattr(config, "MAX_CONTINUATION_STEPS", 2)))
+        previous = dict(self.continuation or {})
+        same = previous.get("strategy") == choice.name
+        used = (int(previous.get("used", 0)) if same else 0) + 1
+        consecutive = int(self.technique_uncommitted.get(choice.name, 0))
+        if used >= total:
+            self.continuation = {}
+            artifacts.log_continuation(
+                self.folder,
+                {
+                    "step": self.step_count,
+                    "strategy": choice.name,
+                    "decision": "budget_exhausted",
+                    "used": used,
+                    "budget": total,
+                },
+            )
+            return
+        if consecutive >= 3:
+            self.continuation = {}
+            artifacts.log_continuation(
+                self.folder,
+                {
+                    "step": self.step_count,
+                    "strategy": choice.name,
+                    "decision": "abandoned_after_3_uncommitted",
+                    "used": used,
+                    "budget": total,
+                },
+            )
+            return
+        from . import prompts
+
+        diff_text = ""
+        if record and isinstance(record.get("diff"), dict):
+            path = record["diff"].get("path")
+            if path and (self.folder / path).exists():
+                diff_text = (self.folder / path).read_text(encoding="utf-8")
+        reference_line = reference.reference_text(
+            self.reference_ms, self.current_e2e or 0.0
+        )
+        prompt = prompts.build_continuation_prompt(
+            self.knowledge,
+            bottleneck=diagnosis.bottleneck,
+            technique_name=choice.name,
+            diagnosis_reason=diagnosis.reason,
+            generation_excerpt=choice.generation_excerpt,
+            code=validation.code,
+            base_code=base_code,
+            diff=diff_text,
+            evidence=measurement.evidence,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            ncu_summary=measurement.ncu_summary,
+            commit_rule=selection.commit_rule_text(),
+            reference_text=reference_line,
+            attempt_number=used,
+            budget=total,
+        )
+        try:
+            text = await self.chat.complete(
+                prompt.text, step=self.step_count, purpose="continuation"
+            )
+            answer = self._parse_continuation_answer(text)
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: continuation analysis failed: {exc}"
+            )
+            self.continuation = {}
+            return
+        artifacts.log_continuation(
+            self.folder,
+            {
+                "step": self.step_count,
+                "strategy": choice.name,
+                "cause": answer["cause"],
+                "continue": answer["continue"],
+                "fix": answer["fix"],
+                "used": used,
+                "budget": total,
+                "consecutive_uncommitted": consecutive,
+            },
+        )
+        if answer["continue"]:
+            self.continuation = {
+                "strategy": choice.name,
+                "kind": choice.kind,
+                "choice_reason": choice.reason,
+                "excerpt": choice.generation_excerpt,
+                "bottleneck": diagnosis.bottleneck,
+                "route": diagnosis.route.value,
+                "operator_type": diagnosis.operator_type,
+                "diagnosis_reason": diagnosis.reason,
+                "target_kernel": diagnosis.target_kernel,
+                "fix": answer["fix"],
+                "cause": answer["cause"],
+                "used": used,
+                "budget": total,
+            }
+            self.agent_logger.info(
+                f"Step {self.step_count}: continuation scheduled for "
+                f"{choice.name} (used {used}/{total})"
+            )
+        else:
+            self.continuation = {}
+
+    async def _direction_phase(
+        self, measurement, current_code: str, reference_line: str, measure
+    ):
+        """Diagnose and choose, or reuse an active continuation strategy."""
+        self._continuation_fix_now = ""
+        cont = dict(self.continuation or {})
+        if cont.get("strategy"):
+            diagnosis = selection.Diagnosis(
+                bottleneck=cont.get("bottleneck", ""),
+                route=selection.Route(cont.get("route", "kernel")),
+                reason=cont.get("diagnosis_reason", ""),
+                operator_type=cont.get("operator_type"),
+                evidence=measurement.evidence,
+                ncu_summary=measurement.ncu_summary,
+                target_kernel=cont.get("target_kernel"),
+            )
+            choice = selection.TechniqueChoice(
+                name=cont["strategy"],
+                kind=cont.get("kind", "single"),
+                reason=cont.get("choice_reason", ""),
+                generation_excerpt=cont.get("excerpt", ""),
+            )
+            self.continuation["used"] = int(cont.get("used", 1)) + 1
+            self._continuation_fix_now = cont.get("fix", "")
+            self.agent_logger.info(
+                f"Step {self.step_count}: continuation attempt "
+                f"{self.continuation['used']}/{cont.get('budget')} "
+                f"for {choice.name}"
+            )
+            return diagnosis, choice, ""
+        shortlist_enabled = getattr(
+            config, "DIAGNOSIS_SHORTLIST", False
+        )
+        shortlist_note = ""
+        shortlist_enabled = getattr(
+            config, "DIAGNOSIS_SHORTLIST", False
+        )
+        shortlist_note = ""
+        diagnosis = await selection.diagnose(
+            kb=self.knowledge,
+            chat=self.chat,
+            measurement=measurement,
+            code=current_code,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            folder=self.folder,
+            step=self.step_count,
+            logger=self.agent_logger,
+            model=self.model,
+            history=self._diagnosis_history(),
+            verification_warning=self._verification_warning(),
+            reference_text=reference_line,
+            shortlist=shortlist_enabled,
+        )
+        if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
+            self.agent_logger.info(
+                "No launcher bottleneck; collecting kernel NCU detail."
+            )
+            measurement = await measure(force_kernel=True)
+            diagnosis = await selection.diagnose(
+                kb=self.knowledge,
+                chat=self.chat,
+                measurement=measurement,
+                code=current_code,
+                driver_code=self.test_code,
+                gpu_info=self.gpu_info,
+                folder=self.folder,
+                step=self.step_count,
+                logger=self.agent_logger,
+                model=self.model,
+                history=self._diagnosis_history(),
+                verification_warning=self._verification_warning(),
+                reference_text=reference_line,
+                shortlist=shortlist_enabled,
+            )
+        choice = await selection.choose_technique(
+            kb=self.knowledge,
+            chat=self.chat,
+            diagnosis=diagnosis,
+            measurement=measurement,
+            code=current_code,
+            driver_code=self.test_code,
+            gpu_info=self.gpu_info,
+            folder=self.folder,
+            step=self.step_count,
+            logger=self.agent_logger,
+            model=self.model,
+            previous_technique=self.last_technique or "",
+            gpu_sm=self.gpu_sm,
+            history=self._technique_history(),
+            tried_on_version=frozenset(self.tried_on_version),
+            verification_warning=self._verification_warning(),
+            failure_notes=self._failure_notes(),
+            reference_text=reference_line,
+            exhausted=self._exhausted_entries(),
+            diagnosis_reason=(
+                diagnosis.reason if shortlist_enabled else ""
+            ),
+            confidence=(
+                diagnosis.confidence if shortlist_enabled else ""
+            ),
+            alternatives=(
+                diagnosis.alternatives if shortlist_enabled else ()
+            ),
+            exhausted_fallback=bool(diagnosis.alternatives),
+        )
+        if choice is None and shortlist_enabled:
+            # The primary bottleneck's menu is empty. Try the ranked
+            # alternatives before spending a whole step re-diagnosing.
+            for alternative in diagnosis.alternatives:
+                alternative_diagnosis = replace(
+                    diagnosis,
+                    bottleneck=alternative.bottleneck,
+                    confidence=alternative.confidence,
+                    reason=alternative.reason,
+                    alternatives=(),
+                )
+                choice = await selection.choose_technique(
+                    kb=self.knowledge,
+                    chat=self.chat,
+                    diagnosis=alternative_diagnosis,
+                    measurement=measurement,
+                    code=current_code,
+                    driver_code=self.test_code,
+                    gpu_info=self.gpu_info,
+                    folder=self.folder,
+                    step=self.step_count,
+                    logger=self.agent_logger,
+                    model=self.model,
+                    previous_technique=self.last_technique or "",
+                    gpu_sm=self.gpu_sm,
+                    history=self._technique_history(),
+                    tried_on_version=frozenset(self.tried_on_version),
+                    verification_warning=self._verification_warning(),
+                            failure_notes=self._failure_notes(),
+                    reference_text=reference_line,
+                    exhausted=self._exhausted_entries(),
+                    diagnosis_reason=alternative.reason,
+                    confidence=alternative.confidence,
+                    alternatives=(),
+                )
+                if choice is not None:
+                    shortlist_note = (
+                        f"; primary bottleneck {diagnosis.bottleneck} "
+                        "has no selectable strategy; used alternative "
+                        f"{alternative.bottleneck}"
+                    )
+                    self.agent_logger.info(
+                        f"Step {self.step_count}: "
+                        f"{shortlist_note.lstrip('; ')}."
+                    )
+                    diagnosis = alternative_diagnosis
+                    break
+        return diagnosis, choice, shortlist_note
+
     async def run(self) -> None:
         """Run the iterative loop; committed versions are written under V*/."""
         if self.initial_e2e is None:
@@ -789,6 +1599,9 @@ class KernelAgent:
             self.step_count += 1
             self._refresh_commit_gate()
             self._warn_if_harness_changed()
+            reference_line = reference.reference_text(
+                self.reference_ms, current_e2e
+            )
             self.agent_logger.info(
                 f"=== Step {self.step_count}/{self.num_iterations} "
                 f"(current e2e: {current_e2e} ms) ==="
@@ -830,57 +1643,36 @@ class KernelAgent:
                         "diagnosing the kernel instead."
                     )
                     measurement = await measure(force_kernel=True)
-                diagnosis = await selection.diagnose(
-                    kb=self.knowledge,
-                    chat=self.chat,
-                    measurement=measurement,
-                    code=current_code,
-                    driver_code=self.test_code,
-                    gpu_info=self.gpu_info,
-                    folder=self.folder,
-                    step=self.step_count,
-                    logger=self.agent_logger,
-                    model=self.model,
-                    history=self._diagnosis_history(),
-                    verification_warning=self._verification_warning(),
-                )
-                if diagnosis.bottleneck == selection.NO_LAUNCHER_BOTTLENECK:
-                    self.agent_logger.info(
-                        "No launcher bottleneck; collecting kernel NCU detail."
+                if getattr(config, "STOP_AT_REFERENCE_PARITY", False):
+                    kernel_share = max(0.0, 1.0 - measurement.share)
+                    reason = selection.attribution.stop_reason(
+                        ncu_summary=measurement.ncu_summary,
+                        kernel_share=kernel_share,
+                        current_e2e=current_e2e,
+                        reference_ms=self.reference_ms,
+                        stale_rounds=self.stale_rounds,
                     )
-                    measurement = await measure(force_kernel=True)
-                    diagnosis = await selection.diagnose(
-                        kb=self.knowledge,
-                        chat=self.chat,
-                        measurement=measurement,
-                        code=current_code,
-                        driver_code=self.test_code,
-                        gpu_info=self.gpu_info,
-                        folder=self.folder,
-                        step=self.step_count,
-                        logger=self.agent_logger,
-                        model=self.model,
-                        history=self._diagnosis_history(),
-                        verification_warning=self._verification_warning(),
-                    )
-                choice = await selection.choose_technique(
-                    kb=self.knowledge,
-                    chat=self.chat,
-                    diagnosis=diagnosis,
-                    measurement=measurement,
-                    code=current_code,
-                    driver_code=self.test_code,
-                    gpu_info=self.gpu_info,
-                    folder=self.folder,
-                    step=self.step_count,
-                    logger=self.agent_logger,
-                    model=self.model,
-                    previous_technique=self.last_technique or "",
-                    gpu_sm=self.gpu_sm,
-                    history=self._technique_history(),
-                    tried_on_version=frozenset(self.tried_on_version),
-                    verification_warning=self._verification_warning(),
-                    failure_notes=self._failure_notes(),
+                    if reason:
+                        self.agent_logger.info(
+                            f"Step {self.step_count}: stopping this operator: "
+                            f"{reason}."
+                        )
+                        artifacts.log_step(
+                            self.folder,
+                            step=self.step_count,
+                            bottleneck=None,
+                            technique=None,
+                            success=True,
+                            outcome="stopped",
+                            message=(
+                                f"step {self.step_count}: stopped before any "
+                                f"request: {reason}"
+                            ),
+                        )
+                        self._save_state(self.step_count + 1)
+                        break
+                diagnosis, choice, shortlist_note = await self._direction_phase(
+                    measurement, current_code, reference_line, measure
                 )
             except Exception as exc:
                 report = extract_error_report(exc)
@@ -1044,6 +1836,7 @@ class KernelAgent:
                     f"Step {self.step_count}: {fallback_reason}; "
                     "continued with the deterministic choice."
                 )
+            fallback_note += shortlist_note
             # Keep the warning on the commit row itself: a separate row would
             # duplicate the measurement in the per-step statistics.
             vacuity_note = (
@@ -1084,6 +1877,12 @@ class KernelAgent:
                 f"Selected bottleneck: {diagnosis.bottleneck}, "
                 f"technique: {choice.name}"
             )
+            step_base = self._step_base(choice, current_code, current_e2e)
+            base_code = step_base["code"]
+            base_e2e = step_base["e2e_ms"]
+            base_id = step_base["id"]
+            base_path = step_base["path"]
+            base_profile = step_base["profile_summary"]
 
             step_phase = "generate"
             identical_note = ""
@@ -1094,7 +1893,7 @@ class KernelAgent:
                     diagnosis=diagnosis,
                     measurement=measurement,
                     choice=choice,
-                    code=current_code,
+                    code=base_code,
                     driver_code=self.test_code,
                     gpu_info=self.gpu_info,
                     folder=self.folder,
@@ -1102,8 +1901,19 @@ class KernelAgent:
                     logger=self.agent_logger,
                     commit_rule=selection.commit_rule_text(),
                     verification_warning=self._verification_warning(),
-                    attempt_context=self._attempt_context(choice.name),
+                    attempt_context=(
+                        self._attempt_context(choice.name)
+                        + (
+                            "\n\nCONTINUATION FIX:\n"
+                            + self._continuation_fix_now
+                            if self._continuation_fix_now
+                            else ""
+                        )
+                    ),
                     attempt_diff=self._attempt_diff(choice.name),
+                    attempt_close=self._attempt_was_close(choice.name),
+                    reference_text=reference_line,
+                    failure_notes=self._generation_failure_notes(),
                 )
                 identical_note = self._identical_generation_note(
                     choice.name, candidate_code
@@ -1179,14 +1989,14 @@ class KernelAgent:
                     self._retry_current_step()
                     self._save_state(self.step_count + 1)
                     continue
-                self._record_attempt(
-                    choice.name,
-                    kind=(
-                        "llm"
-                        if selection.stopped_on_llm_fault(exc)
-                        else classify_failure(exc).value
-                    ),
+                # A failed or empty reply is a fault of the request, not of
+                # the candidate: it must not be counted as a compile failure.
+                failure_kind = (
+                    "llm"
+                    if selection.stopped_on_llm_fault(exc)
+                    else classify_failure(exc).value
                 )
+                self._record_attempt(choice.name, kind=failure_kind)
                 if step_phase == "generate":
                     artifacts.log_error(
                         self.folder,
@@ -1197,7 +2007,7 @@ class KernelAgent:
                             if getattr(exc, "kb_stop", "") == "empty-response"
                             else "generate"
                         ),
-                        error_kind=classify_failure(exc).value,
+                        error_kind=failure_kind,
                         error_type=classify_error(exc),
                         raw_error=str(exc),
                         report=report,
@@ -1231,7 +2041,7 @@ class KernelAgent:
                     technique=choice.name,
                     success=False,
                     outcome="failed",
-                    failure_kind=classify_failure(exc).value,
+                    failure_kind=failure_kind,
                     message=(
                         f"step {self.step_count}: {stop_text}: {report}"
                         f"{fallback_note}{identical_note}"
@@ -1248,6 +2058,176 @@ class KernelAgent:
                 self._save_state(self.step_count + 1)
                 continue
 
+            # Observation is written before the candidate binary is removed:
+            # the mechanism check needs the compiled SASS.
+            perf_note = ""
+            record = None
+            if getattr(config, "CANDIDATE_PROFILE", False) or getattr(
+                config, "PERF_EDIT", False
+            ):
+
+                async def observe(code, e2e_ms, binary_path, edit=None):
+                    return await selection.observe_candidate(
+                        folder=self.folder,
+                        step=self.step_count,
+                        strategy=choice.name,
+                        kind=choice.kind,
+                        code=code,
+                        base_code=base_code,
+                        base_id=base_id,
+                        base_path=self._relative_attempt_path(base_path),
+                        base_e2e=base_e2e,
+                        incumbent_e2e=current_e2e,
+                        e2e_ms=e2e_ms,
+                        binary_path=binary_path,
+                        driver_path=self.test_code_path,
+                        ncu_driver_path=self.ncu_driver_path,
+                        gpu_sm=self.gpu_sm,
+                        profiler=self.profiler,
+                        logger=self.agent_logger,
+                        edit=edit,
+                        bottleneck=diagnosis.bottleneck,
+                        base_summary=(
+                            base_profile or measurement.ncu_summary
+                        ),
+                        gate=self.commit_gate,
+                    )
+
+                try:
+                    record = await observe(
+                        validation.code,
+                        validation.e2e_ms,
+                        validation.binary_path,
+                    )
+                    self.agent_logger.info(
+                        f"Step {self.step_count}: candidate observed "
+                        f"(status={record.get('status')}, "
+                        f"profile_ok={record.get('profile_ok')}, "
+                        f"mechanism={record.get('mechanism', {}).get('loaded')})"
+                    )
+                    first_speedup = current_e2e / validation.e2e_ms
+                    saturation = selection.attribution.binding_saturation(
+                        measurement.ncu_summary
+                    )
+                    if (
+                        getattr(config, "PERF_EDIT", False)
+                        and first_speedup <= self.commit_gate
+                        and saturation is not None
+                        and saturation >= selection.attribution.SATURATION_LIMIT
+                    ):
+                        self.agent_logger.info(
+                            f"Step {self.step_count}: no performance edit; the "
+                            f"version to beat's speed-of-light metric is already "
+                            f"at {saturation:.1f}%."
+                        )
+                    if getattr(config, "PERF_EDIT", False) and selection.should_refine(
+                        selection.attribution_of(record),
+                        first_speedup,
+                        self.commit_gate,
+                        config.PERF_EDIT_MIN_SPEEDUP,
+                        saturation,
+                    ):
+                        refinement = await selection.refine_candidate(
+                            chat=self.chat,
+                            kb=self.knowledge,
+                            evaluator=self.evaluator,
+                            observe=observe,
+                            code=validation.code,
+                            e2e_ms=validation.e2e_ms,
+                            binary_path=validation.binary_path,
+                            record=record,
+                            incumbent_e2e=current_e2e,
+                            gate=self.commit_gate,
+                            diagnosis=diagnosis,
+                            choice=choice,
+                            driver_path=self.test_code_path,
+                            gpu_sm=self.gpu_sm,
+                            gpu_info=self.gpu_info,
+                            driver_code=self.test_code,
+                            folder=self.folder,
+                            step=self.step_count,
+                            logger=self.agent_logger,
+                            max_edits=config.MAX_PERF_EDITS,
+                            correctness_attempts=config.PERF_CORRECTNESS_ATTEMPTS,
+                            reference_text=reference_line,
+                        )
+                        record = refinement.record
+                        perf_note = (
+                            f"; {len(refinement.edits)} performance edit(s), "
+                            f"stopped because {refinement.stop_reason}"
+                        )
+                        if refinement.e2e_ms < validation.e2e_ms:
+                            validation = selection.Validation(
+                                code=refinement.code,
+                                binary_path=refinement.binary_path,
+                                e2e_ms=refinement.e2e_ms,
+                                attempt=validation.attempt,
+                                first_error=validation.first_error,
+                            )
+                except Exception as exc:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: candidate observation or "
+                        f"performance edit failed ({type(exc).__name__}: "
+                        f"{exc}); continuing with the validated candidate."
+                    )
+            # A single timing near the gate can flip the decision: measure
+            # both versions a few times and judge on the medians. The
+            # candidate binary is removed below, so this must run first.
+            decision_baseline = current_e2e
+            near_gate_note = ""
+            if getattr(config, "NEAR_GATE_REMEASURE", False):
+                single_speedup = current_e2e / validation.e2e_ms
+                if (
+                    config.NEAR_GATE_LOW
+                    <= single_speedup
+                    <= config.NEAR_GATE_HIGH
+                ):
+                    try:
+                        candidate_median = await self.evaluator.measure_binary(
+                            validation.binary_path, config.NEAR_GATE_RUNS
+                        )
+                        incumbent_median = await self.evaluator.measure_source(
+                            self._incumbent_path(), config.NEAR_GATE_RUNS
+                        )
+                    except Exception as exc:
+                        self.agent_logger.warning(
+                            f"Step {self.step_count}: near-gate re-measurement "
+                            f"failed ({type(exc).__name__}: {exc}); using the "
+                            "single validation timing."
+                        )
+                    else:
+                        decision_baseline = incumbent_median
+                        validation = replace(
+                            validation, e2e_ms=candidate_median
+                        )
+                        near_gate_note = (
+                            f"; near-gate medians over "
+                            f"{config.NEAR_GATE_RUNS} runs: candidate "
+                            f"{candidate_median:.6f} ms, incumbent "
+                            f"{incumbent_median:.6f} ms (single run: "
+                            f"{single_speedup:.3f}x)"
+                        )
+                        self.agent_logger.info(
+                            f"Step {self.step_count}{near_gate_note}"
+                        )
+            will_commit = decision_baseline / validation.e2e_ms > self.commit_gate
+            audit_report = None
+            if (
+                will_commit
+                and mechanism.expected_features(choice.name) is not None
+                and Path(validation.binary_path).exists()
+            ):
+                try:
+                    audit_report = mechanism.detect(
+                        validation.binary_path,
+                        mechanism.expected_features(choice.name),
+                        source_code=validation.code,
+                    )
+                except Exception as exc:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: commit audit mechanism "
+                        f"check failed: {exc}"
+                    )
             # Nothing re-runs the candidate binary after validation.
             Path(validation.binary_path).unlink(missing_ok=True)
             # A validated candidate counts as an implemented try for this
@@ -1255,34 +2235,106 @@ class KernelAgent:
             # Both records are written only after validation, so a compile or
             # numerics failure leaves the entry selectable on this version.
             self.tried_on_version.add(choice.name)
+            self.version_attempts[choice.name] = (
+                self.version_attempts.get(choice.name, 0) + 1
+            )
             self.technique_attempts[choice.name] = (
                 self.technique_attempts.get(choice.name, 0) + 1
+            )
+            self.technique_uncommitted[choice.name] = (
+                self.technique_uncommitted.get(choice.name, 0) + 1
             )
             # Producing a valid candidate clears this technique's failure
             # streak even if the candidate is too slow to commit.
             self.technique_fails.pop(choice.name, None)
-            speedup = current_e2e / validation.e2e_ms
+            speedup = decision_baseline / validation.e2e_ms
             seed_speedup = self.initial_e2e / validation.e2e_ms
             candidate_e2e = validation.e2e_ms
+            if speedup > self.commit_gate and getattr(
+                config, "RECOMPUTE_PROBE", False
+            ):
+                # The driver verifies with fresh tensors but times repeated
+                # calls with the same arguments, so a commit-worthy
+                # candidate must also be shown to recompute on every call.
+                try:
+                    recomputes = await self.evaluator.recomputes_on_repeat(
+                        validation.code, self.folder
+                    )
+                except Exception as exc:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: recompute probe could not "
+                        f"run ({type(exc).__name__}: {exc}); continuing."
+                    )
+                    recomputes = None
+                if recomputes is False:
+                    lesson = (
+                        f"step {self.step_count} {choice.name}: REJECTED - "
+                        "it passed verification but did not rewrite its "
+                        "output when called again with the same arguments. "
+                        "The work must be recomputed on every call; do not "
+                        "cache or skip results across calls."
+                    )
+                    self.lessons.append(lesson)
+                    self._record_attempt(choice.name, kind="contract")
+                    self.agent_logger.error(
+                        f"Step {self.step_count}: candidate rejected by the "
+                        f"recompute probe: {lesson}"
+                    )
+                    artifacts.log_step(
+                        self.folder,
+                        step=self.step_count,
+                        bottleneck=diagnosis.bottleneck,
+                        technique=choice.name,
+                        success=False,
+                        outcome="failed",
+                        failure_kind="contract",
+                        message=f"step {self.step_count}: {lesson}",
+                    )
+                    self._save_state(self.step_count + 1)
+                    continue
+                if recomputes:
+                    self.agent_logger.info(
+                        f"Step {self.step_count}: recompute probe passed "
+                        f"({validation.e2e_ms:.6f} ms with the output "
+                        "cleared before every call)."
+                    )
+                elif recomputes is None:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: recompute probe returned "
+                        "no verdict; the commit is not confirmed by it."
+                    )
+            audit_note = ""
             if speedup > self.commit_gate:
+                audit_note = await self._commit_audit(
+                    choice=choice,
+                    diagnosis=diagnosis,
+                    measurement=measurement,
+                    validation=validation,
+                    record=record,
+                    report=audit_report,
+                )
+                self.stale_rounds = 0
+                self.stale_round_diagnoses = []
+                self.continuation = {}
                 current_code = validation.code
                 current_e2e = candidate_e2e
                 self.technique_commits[choice.name] = (
                     self.technique_commits.get(choice.name, 0) + 1
                 )
+                self.technique_uncommitted.pop(choice.name, None)
                 self.bottleneck_commits[diagnosis.bottleneck] = (
                     self.bottleneck_commits.get(diagnosis.bottleneck, 0) + 1
                 )
                 # A new version is a new kernel: the experiments run on the
                 # old code, and the lessons drawn from them, no longer apply.
                 self.tried_on_version.clear()
+                self.version_attempts.clear()
                 self.lessons.clear()
                 # technique_fails is deliberately NOT cleared here. It counts
                 # implement failures for an entry that has never produced a
                 # valid candidate; a commit by a different technique does not
                 # make those failures go away. The streak ends only when that
                 # technique itself yields a valid candidate (see above).
-                base_path = self._incumbent_path()
                 artifacts.commit_version(
                     self.folder,
                     step=self.step_count,
@@ -1307,6 +2359,7 @@ class KernelAgent:
                 self._save_attempt_snapshot(
                     choice.name, validation.code, base_path
                 )
+                self._prune_backups(validation.code, candidate_e2e)
                 self.current_e2e = candidate_e2e
                 self.agent_logger.info(
                     f"Step {self.step_count}: new best "
@@ -1326,7 +2379,8 @@ class KernelAgent:
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{vacuity_note}{identical_note}"
+                        f"{vacuity_note}{identical_note}{perf_note}"
+                        f"{near_gate_note}{audit_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
@@ -1336,20 +2390,34 @@ class KernelAgent:
                     # Correct and measured faster, but under the gate. That
                     # is not a failed direction - though a single timing this
                     # close to 1.0x can also be run-to-run noise, so say only
-                    # what was measured and leave the direction open.
-                    lesson = (
-                        f"step {self.step_count} {choice.name}: correct, "
-                        f"measured {speedup:.2f}x faster, below the "
-                        f"{self.commit_gate:g}x commit gate so not "
-                        "committed - a small gain or timing noise; this "
-                        "direction is not ruled out"
+                    # what was measured and leave the direction open. When
+                    # the version to beat's speed-of-light metric is
+                    # saturated, a difference this small is measurement noise.
+                    saturation = selection.attribution.binding_saturation(
+                        measurement.ncu_summary
                     )
+                    if (
+                        saturation is not None
+                        and saturation >= selection.attribution.SATURATION_LIMIT
+                    ):
+                        lesson = (
+                            f"step {self.step_count} {choice.name}: correct, "
+                            f"measured {speedup:.2f}x, not committed - the "
+                            f"version to beat's speed-of-light metric is "
+                            f"already at {saturation:.1f}%, so a difference "
+                            "this small is measurement noise; do not treat it "
+                            "as a direction"
+                        )
+                    else:
+                        lesson = (
+                            f"step {self.step_count} {choice.name}: correct, "
+                            f"measured {speedup:.2f}x faster, below the "
+                            f"{self.commit_gate:g}x commit gate so not "
+                            "committed - a small gain or timing noise; this "
+                            "direction is not ruled out"
+                        )
                 else:
-                    lesson = (
-                        f"step {self.step_count} {choice.name}: correct but "
-                        f"slower ({speedup:.2f}x), not committed - do not "
-                        "repeat"
-                    )
+                    lesson = self._slower_lesson(choice.name, speedup, record)
                 if validation.first_error:
                     lesson += (
                         "; its first attempt failed with "
@@ -1360,7 +2428,7 @@ class KernelAgent:
                     choice.name, kind="no_commit", speedup=speedup
                 )
                 self._save_attempt_snapshot(
-                    choice.name, validation.code, self._incumbent_path()
+                    choice.name, validation.code, base_path
                 )
                 self.agent_logger.info(
                     f"Step {self.step_count}: candidate below commit threshold "
@@ -1382,10 +2450,28 @@ class KernelAgent:
                         f"speedup {speedup:.3f}x "
                         f"< {self.commit_gate:g}x gate "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{identical_note}"
+                        f"{identical_note}{perf_note}{near_gate_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
+                )
+            if speedup <= self.commit_gate:
+                self.stale_rounds += 1
+                self.stale_round_diagnoses.append(
+                    f"step {self.step_count}: {diagnosis.bottleneck}/{choice.name}"
+                )
+                self.stale_round_diagnoses = self.stale_round_diagnoses[-10:]
+                await self._maybe_schedule_continuation(
+                    choice=choice,
+                    diagnosis=diagnosis,
+                    measurement=measurement,
+                    validation=validation,
+                    record=record,
+                    speedup=speedup,
+                    base_code=base_code,
+                )
+                self._keep_backup(
+                    choice, validation, current_code, current_e2e, record
                 )
             self._save_state(self.step_count + 1)
 

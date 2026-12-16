@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from collections import Counter
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Optional
+
+from ..config import config
 
 __all__ = [
     "SCHEMA",
@@ -54,6 +57,11 @@ class RunState:
     ncu_failures: int
     ncu_deterministic_failures: int
     attempts: dict
+    backups: list = field(default_factory=list)
+    stale_bottlenecks: list = field(default_factory=list)
+    continuation: dict = field(default_factory=dict)
+    stale_rounds: int = 0
+    stale_round_diagnoses: list = field(default_factory=list)
 
 
 def save_state(folder: Path, state: RunState) -> None:
@@ -91,6 +99,11 @@ def load_state(folder: Path) -> RunState:
         "ncu_failures",
         "ncu_deterministic_failures",
         "attempts",
+        "backups",
+        "stale_bottlenecks",
+        "continuation",
+        "stale_rounds",
+        "stale_round_diagnoses",
     }
     missing = sorted(set(known) - set(payload) - optional)
     if missing:
@@ -101,6 +114,11 @@ def load_state(folder: Path) -> RunState:
     data.setdefault("ncu_failures", 0)
     data.setdefault("ncu_deterministic_failures", 0)
     data.setdefault("attempts", {})
+    data.setdefault("backups", [])
+    data.setdefault("stale_bottlenecks", [])
+    data.setdefault("continuation", {})
+    data.setdefault("stale_rounds", 0)
+    data.setdefault("stale_round_diagnoses", [])
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:
@@ -148,10 +166,16 @@ def replay_history(folder: Path) -> dict:
     stats = {
         "technique_attempts": {},
         "technique_commits": {},
+        "technique_uncommitted": {},
+        "technique_streak_base": {},
         "technique_fails": {},
         "bottleneck_attempts": {},
         "bottleneck_commits": {},
+        "bottleneck_uncommitted": {},
+        "bottleneck_streak_base": {},
         "tried_on_version": set(),
+        "version_attempts": {},
+        "stale_bottlenecks": [],
         "lessons": [],
         "last_technique": None,
         "last_bottleneck": None,
@@ -205,14 +229,29 @@ def replay_history(folder: Path) -> dict:
                 stats["technique_attempts"][technique] = (
                     stats["technique_attempts"].get(technique, 0) + 1
                 )
+                stats["technique_uncommitted"][technique] = (
+                    stats["technique_uncommitted"].get(technique, 0) + 1
+                )
+            if bottleneck:
+                stats["bottleneck_uncommitted"][bottleneck] = (
+                    stats["bottleneck_uncommitted"].get(bottleneck, 0) + 1
+                )
             if committed:
                 if technique:
                     stats["technique_commits"][technique] = (
                         stats["technique_commits"].get(technique, 0) + 1
                     )
+                    stats["technique_uncommitted"][technique] = 0
+                    stats["technique_streak_base"][technique] = sum(
+                        stats["technique_commits"].values()
+                    )
                 if bottleneck:
                     stats["bottleneck_commits"][bottleneck] = (
                         stats["bottleneck_commits"].get(bottleneck, 0) + 1
+                    )
+                    stats["bottleneck_uncommitted"][bottleneck] = 0
+                    stats["bottleneck_streak_base"][bottleneck] = sum(
+                        stats["bottleneck_commits"].values()
                     )
                 last_commit_step = step
                 stats["lessons"] = []
@@ -244,11 +283,20 @@ def replay_history(folder: Path) -> dict:
                 stats["lessons"].append(
                     _replay_lesson(step, technique, message)
                 )
-    stats["tried_on_version"] = {
+    on_version = [
         technique
         for step, technique in successes
         if step > last_commit_step and technique
-    }
+    ]
+    stats["tried_on_version"] = set(on_version)
+    stats["version_attempts"] = dict(Counter(on_version))
+    limit = int(getattr(config, "MAX_ATTEMPTS_PER_BOTTLENECK", 0) or 0)
+    if limit > 0:
+        stats["stale_bottlenecks"] = sorted(
+            name
+            for name, count in stats["bottleneck_uncommitted"].items()
+            if count >= limit
+        )
     return stats
 
 

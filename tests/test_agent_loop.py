@@ -1562,5 +1562,173 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.step_count, 2)
 
 
+    async def test_continuation_regenerates_same_strategy_with_fix(self):
+        from types import SimpleNamespace
+
+        await self._initialize()
+        self.agent.num_iterations = 2
+        self.agent.chat.complete = AsyncMock(
+            return_value=(
+                "CAUSE: the tiling was too small\n"
+                "DECISION: CONTINUE yes\n"
+                "FIX: vectorize the loads"
+            )
+        )
+        choose = AsyncMock(return_value=choice())
+        generate = AsyncMock(return_value="candidate")
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("c1", 0.98), validation("c2", 0.97)],
+            )
+        )
+        patches[3] = patch("src.agents.selection.generate", new=generate)
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            await self.agent.run()
+        # Step 2 reuses the continuation strategy instead of choosing again.
+        self.assertEqual(choose.await_count, 1)
+        context = generate.await_args_list[1].kwargs["attempt_context"]
+        self.assertIn("CONTINUATION FIX", context)
+        self.assertIn("vectorize the loads", context)
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "continuations.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertTrue(rows and rows[0]["continue"] is True)
+        self.assertEqual(rows[0]["strategy"], "algorithmic_changes")
+
+    async def test_continuation_abandons_after_three_uncommitted(self):
+        await self._initialize()
+        self.agent.num_iterations = 4
+        self.agent.chat.complete = AsyncMock(
+            return_value=(
+                "CAUSE: x\nDECISION: CONTINUE yes\nFIX: y"
+            )
+        )
+        choose = AsyncMock(return_value=choice())
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation(f"c{i}", 0.98) for i in range(1, 5)],
+            )
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.agent.config.MAX_CONTINUATION_STEPS", 4
+        ):
+            await self.agent.run()
+        rows = [
+            json.loads(line)
+            for line in (self.folder / "continuations.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        decisions = [row.get("decision") for row in rows]
+        self.assertIn("abandoned_after_3_uncommitted", decisions)
+        # After abandonment the next step chooses normally again.
+        self.assertEqual(choose.await_count, 2)
+        self.assertEqual(self.agent.continuation, {})
+
+    async def test_commit_audit_relabels_on_mismatch(self):
+        from types import SimpleNamespace
+
+        await self._initialize()
+        self.agent.num_iterations = 1
+        binary = self.folder / "candidate.bin"
+        binary.write_bytes(b"\x7fELF")
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "vectorized_memory_access", "single", "", "g"
+            )
+        )
+        record = {
+            "status": "implementation_weak",
+            "mechanism": {"loaded": False, "features": {"vec4": False}},
+            "attribution": {"status": "implementation_weak", "moved": {}},
+            "metric_deltas": {},
+            "diff": {},
+        }
+        self.agent.chat.complete = AsyncMock(
+            return_value=(
+                "STRATEGY: mma_sync_instructions\n"
+                "EVIDENCE: no vec4 loads, HMMA instructions present"
+            )
+        )
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("candidate", 0.5, binary=binary)],
+            )
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.agent.config.CANDIDATE_PROFILE", True
+        ), patch(
+            "src.agents.selection.observe_candidate",
+            new=AsyncMock(return_value=record),
+        ), patch(
+            "src.agents.mechanism.detect",
+            return_value=SimpleNamespace(
+                sass_ok=True,
+                loaded=False,
+                features={"vec4": False, "mma": True},
+                witness={"any": ["vec4"]},
+                counts={},
+                total=0,
+            ),
+        ):
+            await self.agent.run()
+        self.assertEqual(self.agent.version_count, 2)
+        relabels = [
+            json.loads(line)
+            for line in (self.folder / "relabels.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(relabels[-1]["from"], "vectorized_memory_access")
+        self.assertEqual(relabels[-1]["to"], "mma_sync_instructions")
+        versions = [
+            json.loads(line)
+            for line in (self.folder / "versions.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(versions[-1]["technique"], "mma_sync_instructions")
+
+    async def test_stop_requires_three_stale_rounds(self):
+        await self._initialize()
+        self.agent.num_iterations = 4
+        self.agent.reference_ms = 2.0
+        saturated = replace(
+            measurement(),
+            ncu_summary="Memory throughput (SOL): 92.0 %",
+            share=0.1,
+        )
+        choose = AsyncMock(return_value=choice())
+        patches = list(
+            self._loop_patches(
+                choose,
+                [validation("c1", 0.98), validation("c2", 0.97), validation("c3", 0.96)],
+                measure=AsyncMock(return_value=saturated),
+            )
+        )
+        diagnose = AsyncMock(return_value=diagnosis())
+        patches[1] = patch("src.agents.selection.diagnose", new=diagnose)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patch(
+            "src.agents.agent.config.STOP_AT_REFERENCE_PARITY", True
+        ):
+            await self.agent.run()
+        # Steps 1-3 run; step 4 stops before any request.
+        self.assertEqual(diagnose.await_count, 3)
+        self.assertEqual(self.agent.step_count, 4)
+        row = json.loads(
+            (self.folder / "optimization_log.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()[-1]
+        )
+        self.assertEqual(row["outcome"], "stopped")
+        self.assertIn("3 consecutive stale rounds", row["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
