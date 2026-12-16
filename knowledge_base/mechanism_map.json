@@ -1,0 +1,597 @@
+{
+  "version": 3,
+  "features": [
+    "cp_async",
+    "mma",
+    "vec4",
+    "shared_memory",
+    "setmaxnreg",
+    "barrier",
+    "mbarrier",
+    "cluster_barrier",
+    "l2_persist",
+    "warp_shuffle",
+    "warp_match",
+    "warp_vote",
+    "bit_count",
+    "warp_reduce",
+    "global_atomic",
+    "half2_math",
+    "dp_int8",
+    "simd_video",
+    "fast_mufu",
+    "fp16_pack",
+    "membar",
+    "texture",
+    "select",
+    "tma_tensor",
+    "local_spill",
+    "pdl"
+  ],
+  "techniques": {
+    "SIMD_operations": {
+      "any": [
+        "bit_count",
+        "simd_video",
+        "dp_int8"
+      ]
+    },
+    "access_pattern_swizzling": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "algorithmic_register_reduction": {
+      "any": [
+        "warp_reduce",
+        "warp_shuffle",
+        "shared_memory"
+      ]
+    },
+    "async_pipeline_sync_reduction": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "atomic_optimization": {
+      "any": [
+        "global_atomic"
+      ]
+    },
+    "bank_conflict_padding": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "block_reduction_pattern": {
+      "any": [
+        "shared_memory",
+        "warp_reduce"
+      ]
+    },
+    "branch_reduction_techniques": {
+      "any": [
+        "warp_vote",
+        "select"
+      ]
+    },
+    "broadcast_optimization": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "cache_blocking_algorithms": {
+      "any": [
+        "l2_persist"
+      ]
+    },
+    "cluster_geometry_tuning": {
+      "any": [
+        "cluster_barrier"
+      ]
+    },
+    "compression_techniques": {
+      "any": [
+        "vec4",
+        "bit_count"
+      ]
+    },
+    "cooperative_groups": {
+      "any": [
+        "barrier",
+        "warp_shuffle"
+      ]
+    },
+    "cp_async_pipelining": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "data_compression": {
+      "any": [
+        "bit_count"
+      ]
+    },
+    "data_layout_transformation": {
+      "any": [
+        "shared_memory",
+        "vec4"
+      ]
+    },
+    "double_buffering": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "dynamic_shared_memory": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "dynamic_smem_opt_in": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "fast_math_optimization": {
+      "any": [
+        "fast_mufu"
+      ]
+    },
+    "fma_conversion": {
+      "any": [
+        "mma"
+      ]
+    },
+    "fused_operations": {
+      "any": [
+        "shared_memory",
+        "warp_shuffle"
+      ]
+    },
+    "hierarchical_tiling": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "integer_arithmetic_optimization": {
+      "any": [
+        "bit_count",
+        "simd_video",
+        "dp_int8"
+      ]
+    },
+    "l2_cache_persistence": {
+      "any": [
+        "l2_persist"
+      ]
+    },
+    "memory_coalescing_optimization": {
+      "any": [
+        "vec4"
+      ]
+    },
+    "memory_compute_overlap": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "memory_layout_permutation": {
+      "any": [
+        "shared_memory",
+        "vec4"
+      ]
+    },
+    "mma_sync_instructions": {
+      "any": [
+        "mma"
+      ]
+    },
+    "multi_stage_software_pipeline": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "multiple_accumulators": {
+      "any": [
+        "mma"
+      ]
+    },
+    "pipeline_parallelism": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "predicated_execution": {
+      "any": [
+        "select"
+      ]
+    },
+    "prefetching_strategies": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "programmatic_dependent_launch": {
+      "any": [
+        "pdl"
+      ]
+    },
+    "read_only_cache_optimization": {
+      "any": [
+        "l2_persist"
+      ]
+    },
+    "reduce_synchronization_frequency": {
+      "any": [
+        "warp_reduce",
+        "warp_shuffle",
+        "shared_memory"
+      ]
+    },
+    "register_blocking": {
+      "any": [
+        "mma"
+      ]
+    },
+    "register_pressure_reduction": {
+      "count": [
+        {
+          "opcode": "STL",
+          "direction": "down",
+          "ratio": 0.0
+        }
+      ]
+    },
+    "setmaxnreg_register_reallocation": {
+      "any": [
+        "setmaxnreg"
+      ]
+    },
+    "shared_memory_blocking": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "shared_memory_optimization": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "shared_memory_reuse": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "shared_memory_tiling": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "specialized_instruction_usage": {
+      "any": [
+        "fast_mufu",
+        "texture",
+        "simd_video",
+        "bit_count"
+      ]
+    },
+    "spill_elimination": {
+      "count": [
+        {
+          "opcode": "LDL",
+          "direction": "down",
+          "ratio": 0.0
+        }
+      ]
+    },
+    "stream_compaction": {
+      "any": [
+        "vec4"
+      ]
+    },
+    "tcgen05_blackwell": {
+      "any": [
+        "mma"
+      ]
+    },
+    "tensor_core_precision_tuning": {
+      "any": [
+        "mma",
+        "half2_math"
+      ]
+    },
+    "tensor_core_utilization": {
+      "any": [
+        "mma"
+      ]
+    },
+    "texture_memory_usage": {
+      "any": [
+        "texture"
+      ]
+    },
+    "thread_block_cluster": {
+      "any": [
+        "cluster_barrier"
+      ]
+    },
+    "thread_coarsening": {
+      "any": [
+        "vec4"
+      ]
+    },
+    "tma_async_copy": {
+      "any": [
+        "tma_tensor"
+      ]
+    },
+    "tma_swizzle_bank_conflicts": {
+      "any": [
+        "tma_tensor",
+        "shared_memory"
+      ]
+    },
+    "tmem_allocation_tuning": {
+      "any": [
+        "mma"
+      ]
+    },
+    "vectorized_memory_access": {
+      "any": [
+        "vec4"
+      ]
+    },
+    "warp_level_primitives": {
+      "any": [
+        "warp_shuffle",
+        "warp_vote",
+        "warp_reduce"
+      ]
+    },
+    "warp_level_synchronization": {
+      "any": [
+        "barrier",
+        "warp_vote"
+      ]
+    },
+    "warp_reduction_pattern": {
+      "any": [
+        "warp_reduce",
+        "warp_shuffle"
+      ]
+    },
+    "warp_specialization": {
+      "any": [
+        "setmaxnreg",
+        "mbarrier"
+      ]
+    },
+    "warp_tiling": {
+      "any": [
+        "shared_memory",
+        "mma"
+      ]
+    },
+    "wgmma_async": {
+      "any": [
+        "mma"
+      ]
+    },
+    "ampere_3xtf32_gemm": {
+      "any": [
+        "mma"
+      ]
+    },
+    "async_sync_elimination": {
+      "any": [
+        "mbarrier",
+        "setmaxnreg"
+      ]
+    },
+    "cache_blocking_prefetch": {
+      "any": [
+        "l2_persist",
+        "cp_async"
+      ]
+    },
+    "cluster_coordination": {
+      "any": [
+        "cluster_barrier",
+        "mbarrier"
+      ]
+    },
+    "contiguous_tensor_reduction": {
+      "any": [
+        "vec4",
+        "warp_reduce",
+        "shared_memory"
+      ]
+    },
+    "divergence_instruction_balance": {
+      "any": [
+        "select",
+        "warp_vote"
+      ]
+    },
+    "fence_light_sync": {
+      "any": [
+        "global_atomic"
+      ]
+    },
+    "gemm_softmax_fusion": {
+      "any": [
+        "mma",
+        "warp_reduce"
+      ]
+    },
+    "latency_chain_break": {
+      "any": [
+        "mma",
+        "warp_shuffle"
+      ]
+    },
+    "latency_hiding_upgrade_path": {
+      "any": [
+        "cp_async",
+        "warp_shuffle"
+      ]
+    },
+    "memory_compute_overlap_pipeline": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "occupancy_codesign": {
+      "any": [
+        "setmaxnreg",
+        "shared_memory"
+      ]
+    },
+    "setmaxnreg_ws_reallocation": {
+      "any": [
+        "setmaxnreg",
+        "mbarrier"
+      ]
+    },
+    "shared_memory_tiled_swizzle": {
+      "any": [
+        "shared_memory"
+      ]
+    },
+    "sm100_gemm_blockscaled_fp8": {
+      "all": [
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm100_gemm_mixed_tma_cpasync": {
+      "all": [
+        {
+          "feature": "cp_async"
+        },
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm100_gemm_tcgen05_mainline": {
+      "all": [
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm80_gemm_cpasync_multistage": {
+      "all": [
+        {
+          "feature": "cp_async"
+        },
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_gemm_cpasync_warpspecialized": {
+      "all": [
+        {
+          "feature": "cp_async"
+        },
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_gemm_mixed_input": {
+      "all": [
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_gemm_sparse": {
+      "all": [
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_gemm_tma_no_ws": {
+      "all": [
+        {
+          "feature": "tma_tensor"
+        },
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_gemm_tma_warpspecialized": {
+      "all": [
+        {
+          "feature": "tma_tensor"
+        },
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "sm90_persistent_ws_rasterized": {
+      "all": [
+        {
+          "feature": "mma"
+        }
+      ]
+    },
+    "spill_free_kernel": {
+      "count": [
+        {
+          "opcode": "LDL",
+          "direction": "down",
+          "ratio": 0.0
+        },
+        {
+          "opcode": "STL",
+          "direction": "down",
+          "ratio": 0.0
+        }
+      ]
+    },
+    "splitk_reduction": {
+      "any": [
+        "warp_reduce",
+        "global_atomic"
+      ]
+    },
+    "streamk_load_balanced": {
+      "any": [
+        "mma",
+        "global_atomic"
+      ]
+    },
+    "tiled_double_buffered_cpasync": {
+      "any": [
+        "cp_async"
+      ]
+    },
+    "tma_multicast_swizzle": {
+      "any": [
+        "tma_tensor",
+        "cluster_barrier"
+      ]
+    },
+    "two_stage_reduction": {
+      "any": [
+        "shared_memory",
+        "warp_reduce"
+      ]
+    },
+    "wave_quantization_fix": {
+      "any": [
+        "mma",
+        "shared_memory"
+      ]
+    }
+  }
+}
