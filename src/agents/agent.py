@@ -1188,6 +1188,7 @@ class KernelAgent:
         measurement,
         validation,
         rules: dict,
+        report=None,
     ) -> str:
         from . import prompts
 
@@ -1198,7 +1199,7 @@ class KernelAgent:
             witness_text=json.dumps(rules.get("witness"), ensure_ascii=False)
             if rules.get("witness")
             else "",
-            sass_features="",
+            sass_features=selection._sass_features(report),
             metric_table=selection.attribution.render_metric_table(
                 rules.get("deltas") or {}, rules.get("moved") or {}
             ),
@@ -1297,6 +1298,7 @@ class KernelAgent:
                 measurement=measurement,
                 validation=validation,
                 rules=rules,
+                report=report,
             )
         return self._commit_audit_note(rules)
 
@@ -1323,8 +1325,11 @@ class KernelAgent:
             return
         total = 1 + max(0, int(getattr(config, "MAX_CONTINUATION_STEPS", 2)))
         previous = dict(self.continuation or {})
-        same = previous.get("strategy") == choice.name
-        used = (int(previous.get("used", 0)) if same else 0) + 1
+        same = previous.get("strategy") == choice.name and previous.get("used")
+        if same:
+            used = int(previous["used"])
+        else:
+            used = 1
         consecutive = int(self.technique_uncommitted.get(choice.name, 0))
         if used >= total:
             self.continuation = {}
