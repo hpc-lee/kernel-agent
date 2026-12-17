@@ -29,7 +29,6 @@ __all__ = [
     "KERNEL_SHARE_FLOOR",
     "render_metric_table",
     "render_mechanism_check",
-    "should_refine",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -316,22 +315,6 @@ def stop_reason(
     return (
         f"{reason}; {stale_rounds} consecutive stale rounds without a commit"
     )
-
-
-def should_refine(
-    attribution: Attribution,
-    speedup_vs_incumbent: float,
-    gate: float,
-    min_speedup: float,
-    saturation: Optional[float] = None,
-) -> bool:
-    if speedup_vs_incumbent > gate:
-        return False
-    if saturation is not None and saturation >= SATURATION_LIMIT:
-        return False
-    if attribution.status == "implementation_weak":
-        return True
-    return speedup_vs_incumbent >= min_speedup
 
 
 def render_metric_table(

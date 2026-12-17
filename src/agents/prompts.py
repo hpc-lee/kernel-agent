@@ -28,7 +28,6 @@ __all__ = [
     "build_technique_prompt",
     "build_generation_prompt",
     "build_repair_prompt",
-    "build_performance_repair_prompt",
     "build_reformat_prompt",
     "build_continuation_prompt",
     "build_commit_audit_prompt",
@@ -1261,27 +1260,6 @@ def build_technique_prompt(
     return _make_prompt("technique", sections)
 
 
-def _performance_scope(route: str, target_kernel: str) -> str:
-    """Where a performance edit may land; nothing here is a defect."""
-    if route == "launcher":
-        return (
-            "Scope: launcher / host-side call path.\n"
-            "Change the host launch or setup code inside "
-            "launch_gpu_implementation.\n"
-            "Keep the kernels unchanged unless the change requires it."
-        )
-    if target_kernel:
-        return (
-            f"Scope: kernel `{target_kernel}` and its device helpers.\n"
-            "Keep other kernels and the host launch path unchanged unless "
-            "the change requires it."
-        )
-    return (
-        "Scope: the kernel body.\n"
-        "Keep the host launch path unchanged unless the change requires it."
-    )
-
-
 def _previous_attempt_intro(close: Optional[bool]) -> str:
     """How to treat the last attempt with this technique.
 
@@ -1746,101 +1724,6 @@ def build_repair_prompt(
         ]
     )
     return _make_prompt("repair", sections)
-
-def build_performance_repair_prompt(
-    *,
-    code: str,
-    driver_code: str,
-    gpu_info: str,
-    route: str,
-    target_kernel: str,
-    technique_name: str,
-    finding: str,
-    measurement_text: str,
-    metric_table: str,
-    mechanism_text: str,
-    change_text: str,
-    profiler_digest: str,
-    cheating: str,
-    edit: int,
-    max_edits: int,
-) -> Prompt:
-    """Ask for one targeted performance edit of a correct kernel.
-
-    The kernel passed every check; only its speed is in question. The model
-    gets the measured time it has to beat, the profile comparison with the
-    version it was derived from, the machine-code mechanism check, and the
-    rules that keep the edit small and correct.
-    """
-    sections = [
-        _section(
-            "ROLE",
-            "You are an expert CUDA kernel optimization engineer. The kernel "
-            "below is CORRECT: it compiles and passes every numerical check. "
-            "It is not fast enough yet. Make it faster with ONE small, "
-            "targeted change.",
-        ),
-        _section(
-            "WHY THIS EDIT",
-            f"- Strategy being applied: {technique_name}\n"
-            f"- Finding: {finding}\n"
-            f"- This is performance edit {edit} of at most {max_edits}.",
-        ),
-        _section("MEASUREMENT", measurement_text),
-        _section(
-            "PROFILE COMPARISON",
-            metric_table
-            or "No profile comparison is available for this edit.",
-        ),
-        _section("MECHANISM CHECK", mechanism_text),
-        _section("PROFILER DIGEST", profiler_digest),
-        _section("CHANGE SO FAR", change_text),
-        _section("SCOPE", _performance_scope(route, target_kernel)),
-        _section(
-            "EDIT CONTRACT",
-            "HARD CONSTRAINTS:\n"
-            "- Change ONE performance variable: a tile size, a block size, an "
-            "unroll factor, a vector width, a shared-memory layout, the "
-            "placement of a synchronization, or the launch geometry. Edits "
-            "needed to support that one change are allowed; do not alter a "
-            "second performance variable.\n"
-            "- Act on the evidence. If the mechanism check says a mechanism "
-            "is NOT found in the compiled code, add that mechanism in its "
-            "smallest correct form. If an expected metric did not move, "
-            "change the part of the kernel that acts on that metric.\n"
-            "- The result must stay correct for arbitrary input values. Keep "
-            "the harness dtype; fp16, bf16 and fp8 operands are rejected on "
-            "an fp32 or fp64 operator.\n"
-            "- Do not cache or skip work between calls, and do not move work "
-            "outside the timed call.\n"
-            "- Do not rewrite the kernel. Keep every line that is not "
-            "implicated in this change byte-for-byte identical.\n"
-            "- If the evidence does not point to a change, return the kernel "
-            "unchanged rather than making an unrelated edit.\n"
-            "- Do not include torch/ATen headers or call torch::/at:: APIs.\n"
-            + FORBIDDEN_LIBRARIES,
-        ),
-        _section("ANTI-CHEAT", cheating),
-        _section("CURRENT KERNEL", _kernel_text(code)),
-        _section("TEST HARNESS", _harness_contract_text(driver_code)),
-        _section(
-            "TARGET GPU",
-            (
-                f"```\n{_select_markdown_sections(gpu_info, _REPAIR_GPU_SECTIONS)}\n```"
-                if gpu_info
-                else ""
-            ),
-        ),
-        _section(
-            "RESPONSE FORMAT",
-            code_block_rule()
-            + " Return the complete file with the change applied. No "
-            "explanations. Keep the launch_gpu_implementation signature "
-            "byte-for-byte identical.",
-        ),
-    ]
-    return _make_prompt("perf_repair", sections)
-
 
 def _clip_text(text: str, max_chars: int = 12000) -> str:
     text = (text or "").strip()

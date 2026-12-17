@@ -2465,7 +2465,6 @@ class KernelAgent:
 
             # Observation is written before the candidate binary is removed:
             # the mechanism check needs the compiled SASS.
-            perf_note = ""
             record = None
             commit_candidate = (
                 ctx.current_e2e / validation.e2e_ms > self.commit_gate
@@ -2481,12 +2480,11 @@ class KernelAgent:
             )
             if (
                 getattr(config, "CANDIDATE_PROFILE", False)
-                or getattr(config, "PERF_EDIT", False)
                 or commit_candidate
                 or near_gate_candidate
             ):
 
-                async def observe(code, e2e_ms, binary_path, edit=None):
+                async def observe(code, e2e_ms, binary_path):
                     base_counts, base_total = self._load_baseline_sass_counts()
                     return await selection.observe_candidate(
                         folder=self.folder,
@@ -2506,7 +2504,6 @@ class KernelAgent:
                         gpu_sm=self.gpu_sm,
                         profiler=self.profiler,
                         logger=self.agent_logger,
-                        edit=edit,
                         bottleneck=diagnosis.bottleneck,
                         base_summary=(
                             base_profile or measurement.ncu_summary
@@ -2526,72 +2523,13 @@ class KernelAgent:
                         f"Step {self.step_count}: candidate observed "
                         f"(status={record.get('status')}, "
                         f"profile_ok={record.get('profile_ok')}, "
-                        f"mechanism={record.get('mechanism', {}).get('loaded')})"
+                        f"mechanism={record.get('mechanism', {}).get('delivered')})"
                     )
-                    first_speedup = ctx.current_e2e / validation.e2e_ms
-                    saturation = selection.attribution.binding_saturation(
-                        measurement.ncu_summary
-                    )
-                    if (
-                        getattr(config, "PERF_EDIT", False)
-                        and first_speedup <= self.commit_gate
-                        and saturation is not None
-                        and saturation >= selection.attribution.SATURATION_LIMIT
-                    ):
-                        self.agent_logger.info(
-                            f"Step {self.step_count}: no performance edit; the "
-                            f"version to beat's speed-of-light metric is already "
-                            f"at {saturation:.1f}%."
-                        )
-                    if getattr(config, "PERF_EDIT", False) and selection.should_refine(
-                        selection.attribution_of(record),
-                        first_speedup,
-                        self.commit_gate,
-                        config.PERF_EDIT_MIN_SPEEDUP,
-                        saturation,
-                    ):
-                        refinement = await selection.refine_candidate(
-                            chat=self.chat,
-                            kb=self.knowledge,
-                            evaluator=self.evaluator,
-                            observe=observe,
-                            code=validation.code,
-                            e2e_ms=validation.e2e_ms,
-                            binary_path=validation.binary_path,
-                            record=record,
-                            incumbent_e2e=ctx.current_e2e,
-                            gate=self.commit_gate,
-                            diagnosis=diagnosis,
-                            choice=choice,
-                            driver_path=self.test_code_path,
-                            gpu_sm=self.gpu_sm,
-                            gpu_info=self.gpu_info,
-                            driver_code=self.test_code,
-                            folder=self.folder,
-                            step=self.step_count,
-                            logger=self.agent_logger,
-                            max_edits=config.MAX_PERF_EDITS,
-                            correctness_attempts=config.PERF_CORRECTNESS_ATTEMPTS,
-                            reference_text=reference_line,
-                        )
-                        record = refinement.record
-                        perf_note = (
-                            f"; {len(refinement.edits)} performance edit(s), "
-                            f"stopped because {refinement.stop_reason}"
-                        )
-                        if refinement.e2e_ms < validation.e2e_ms:
-                            validation = selection.Validation(
-                                code=refinement.code,
-                                binary_path=refinement.binary_path,
-                                e2e_ms=refinement.e2e_ms,
-                                attempt=validation.attempt,
-                                first_error=validation.first_error,
-                            )
                 except Exception as exc:
                     self.agent_logger.warning(
-                        f"Step {self.step_count}: candidate observation or "
-                        f"performance edit failed ({type(exc).__name__}: "
-                        f"{exc}); continuing with the validated candidate."
+                        f"Step {self.step_count}: candidate observation "
+                        f"failed ({type(exc).__name__}: {exc}); continuing "
+                        "with the validated candidate."
                     )
             # A single timing near the gate can flip the decision: measure
             # both versions a few times and judge on the medians. The
@@ -2813,7 +2751,7 @@ class KernelAgent:
                         f"step {self.step_count}: passed, committed "
                         f"V{self.version_count - 1}, speedup {speedup:.2f}x "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{vacuity_note}{identical_note}{perf_note}"
+                        f"{vacuity_note}{identical_note}"
                         f"{near_gate_note}{audit_note}"
                     ),
                     retry=validation.attempt - 1,
@@ -2884,13 +2822,16 @@ class KernelAgent:
                         f"speedup {speedup:.3f}x "
                         f"< {self.commit_gate:g}x gate "
                         f"({seed_speedup:.2f}x vs seed){fallback_note}"
-                        f"{identical_note}{perf_note}{near_gate_note}"
+                        f"{identical_note}{near_gate_note}"
                     ),
                     retry=validation.attempt - 1,
                     retry_max=selection.MAX_REPAIR_CALLS,
                 )
             if speedup <= self.commit_gate:
                 self._note_stale_round(diagnosis, choice)
+                self._keep_backup(
+                    choice, validation, ctx.current_code, ctx.current_e2e, record
+                )
                 await self._maybe_schedule_continuation(
                     choice=choice,
                     diagnosis=diagnosis,
@@ -2899,9 +2840,6 @@ class KernelAgent:
                     record=record,
                     speedup=speedup,
                     base_code=base_code,
-                )
-                self._keep_backup(
-                    choice, validation, ctx.current_code, ctx.current_e2e, record
                 )
             self._save_state(self.step_count + 1)
 

@@ -44,7 +44,6 @@ __all__ = [
     "save_attempt_diff",
     "save_candidate_profile",
     "log_attempt",
-    "log_perf_edit",
     "commit_version",
     "write_current",
     "write_step_input",
@@ -481,12 +480,6 @@ def save_candidate_profile(
 def log_attempt(folder: Path, record: dict) -> None:
     """Append one structured attempt/observation record."""
     append_jsonl(Path(folder) / "attempts.jsonl", record)
-
-
-def log_perf_edit(folder: Path, row: dict) -> None:
-    """Append one performance edit, or the outcome of a step's edits."""
-    entry = {"time": now_str(), **row}
-    append_jsonl(Path(folder) / "perf_edits.jsonl", entry)
 
 
 def log_continuation(folder: Path, record: dict) -> None:

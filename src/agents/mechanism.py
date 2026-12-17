@@ -196,6 +196,7 @@ class MechanismReport:
             "features": dict(self.features),
             "witness": self.witness,
             "loaded": self.loaded,
+            "delivered": self.loaded,
             "counts": dict(self.counts),
             "total": self.total,
         }
