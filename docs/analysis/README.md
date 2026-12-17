@@ -20,3 +20,4 @@
 - 论文：`/data/lihl/papers/kernel-agents/`（24 篇 PDF + 89 条元数据）
 - 代码：`/data/lihl/ref/kernel-agents/`（20 个仓库）
 - 我们自己的运行数据：H100 上 18,018 条 step
+| `07-search-shell-plan.md` | 搜索壳方案：保留现有单步迭代引擎，外层改为多岛/版本树/特征分桶的种群搜索（最小侵入） |
