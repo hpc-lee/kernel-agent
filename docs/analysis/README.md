@@ -9,6 +9,7 @@
 | `03-root-cause-analysis.md` | 根因分析：为什么"策略对了也没变快"，五个问题的机制级回答 |
 | `04-improvement-plan.md` | 改造方案：四件事（计时、机制检测、二次尝试、第二基座） |
 | `05-validation-plan.md` | 验证计划：归因实验、A/B、诊断审计 |
+| `06-generative-variance-and-search.md` | 生成方差（同请求同模型结果差异大）与固定预算下的路径依赖：论文/开源做法梳理与 MCTS/beam/多重抽样方案草案 |
 
 ## 一句话结论
 
