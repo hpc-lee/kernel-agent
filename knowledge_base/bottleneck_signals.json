@@ -2,7 +2,8 @@
   "version": 2,
   "bottlenecks": {
     "high_level_inefficiency": {
-      "Warp instructions executed": "down"
+      "sass:total": "down",
+      "sass:LDG": "down"
     },
     "memory_bandwidth_saturated": {
       "DRAM throughput": "up"
@@ -51,9 +52,11 @@
       "Compute (SM) throughput": "up",
       "Memory throughput (SOL)": "up"
     },
-    "api_overhead_dominant": {},
+    "api_overhead_dominant": {
+      "sass:LDG": "down"
+    },
     "transfer_bandwidth_limited": {
-      "DRAM throughput": "up"
+      "sass:LDG": "down"
     },
     "wave_quantization": {
       "Waves per SM": "up"

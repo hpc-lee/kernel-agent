@@ -40,7 +40,7 @@
   },
   "memory_bandwidth_saturated": {
     "bottleneck_definition": "DRAM bandwidth is the hard limit: the SMs want more bytes per second than the memory system can deliver",
-    "profiler_signals": "Primary signal: Memory Throughput clearly higher than Compute (SM) Throughput in NCU SpeedOfLight, with DRAM throughput near peak (heuristic reference ~85%+ of peak (matches the deterministic binding anchor), architecture- and kernel-dependent).",
+    "profiler_signals": "Primary signal: Memory throughput (SOL) clearly higher than Compute (SM) throughput in NCU SpeedOfLight, with DRAM throughput near peak (heuristic reference >= 82% of peak, 85% for reduction/scan, matching the deterministic binding anchor; architecture- and kernel-dependent).",
     "optimizations": [
       {
         "technique": "vectorized_memory_access",
@@ -107,7 +107,7 @@
   },
   "memory_latency_bound": {
     "bottleneck_definition": "Memory access latency is not hidden: warps spend most cycles waiting on outstanding loads rather than the memory system being full; low occupancy and poor access locality frequently compound each other",
-    "profiler_signals": "Primary signal: long_scoreboard is the dominant warp stall, yet Memory Throughput is well below peak (heuristic reference 40-70% - memory system not saturated; the cost is latency, not bandwidth).",
+    "profiler_signals": "Primary signal: Stall: long scoreboard (memory latency) is the dominant warp stall, yet Memory Throughput is well below peak (heuristic reference 40-70% - memory system not saturated; the cost is latency, not bandwidth).",
     "optimizations": [
       {
         "technique": "shared_memory_blocking",
@@ -192,7 +192,7 @@
   },
   "lsu_wavefront_bound": {
     "bottleneck_definition": "The LSU/L1 data path issues more wavefronts (transactions) than it can retire: strided, uncoalesced, or vector-inefficient global/local accesses saturate the load-store unit even when DRAM is not saturated",
-    "profiler_signals": "Primary signal: lg_throttle dominant, `l1tex__data_pipe_lsu_wavefronts_mem_lg` (or `l1tex__t_output_wavefronts_pipe_lsu`) high relative to requests, global-load sectors/request above 4, and DRAM throughput below peak. Shared-memory variants show high `l1tex__data_pipe_lsu_wavefronts_mem_shared` with MIO throttle.",
+    "profiler_signals": "Primary signal: Stall: LG throttle dominant, LSU global/local wavefronts high relative to requests, Global load coalescing (sectors/request) above 4, and DRAM throughput below peak. Shared-memory variants show high LSU shared wavefronts with Stall: MIO throttle.",
     "optimizations": [
       {
         "technique": "vectorized_memory_access",
@@ -282,7 +282,7 @@
   },
   "compute_throughput_saturated": {
     "bottleneck_definition": "Execution pipes are the limit: arithmetic throughput (FMA/tensor/ALU, or the XU special-function pipe for transcendental-heavy kernels like softmax/exp/sin/rsqrt) is maxed out and adding memory tricks will not help; also covers compute-bound kernels that should switch precision (tf32/fp16 tensor cores, fast-math approximations)",
-    "profiler_signals": "Primary signal: Compute (SM) Throughput clearly higher than Memory Throughput and near peak (heuristic reference ~85%+ (matches the deterministic binding anchor; short kernels rarely peak)).",
+    "profiler_signals": "Primary signal: Compute (SM) Throughput clearly higher than Memory Throughput and near peak (heuristic reference ~85%+; short kernels rarely peak).",
     "optimizations": [
       {
         "technique": "tensor_core_utilization",
@@ -393,7 +393,7 @@
   },
   "instruction_cache_bound": {
     "bottleneck_definition": "Instruction fetch or the constant cache is the limit: a large unrolled hot loop thrashes the I-cache, or constant-memory loads miss, so warps stall waiting for instructions rather than data",
-    "profiler_signals": "Primary signal: `no_instruction` or `imc_miss` stall dominant; the SASS hot loop is large or deeply unrolled, or the hot path reads `__constant__`. If the grid is smaller than one wave, insufficient_parallelism is also plausible.",
+    "profiler_signals": "Primary signal: Stall: no instruction (fetch / instruction cache) or Stall: IMC miss (constant cache) dominant; the SASS hot loop is large or deeply unrolled, or the hot path reads `__constant__`. If Waves per SM is below 1, insufficient_parallelism is also plausible.",
     "optimizations": [
       {
         "technique": "loop_fusion_optimization",
@@ -420,7 +420,7 @@
   },
   "thread_divergence_high": {
     "bottleneck_definition": "Divergent control flow serializes execution: within warps, lanes take different paths and idle while others execute",
-    "profiler_signals": "Primary signal: NCU branch efficiency well below ~100% (diverged branch counters high; heuristic reference below ~80% suggests meaningful divergence) plus low SIMT/lane utilization in hot loops.",
+    "profiler_signals": "Primary signal: Uniform branch targets well below 100% in the Divergence group (a low share of branches taking the uniform path means lanes diverge; below ~80% suggests meaningful divergence) plus low SIMT/lane utilization in hot loops.",
     "optimizations": [
       {
         "technique": "predicated_execution",
@@ -487,7 +487,7 @@
   },
   "local_memory_spill": {
     "bottleneck_definition": "Register pressure spills live values to local memory: the compiler emits local loads/stores, adding LSU traffic and latency; occupancy may also be register-limited",
-    "profiler_signals": "Primary signal: local-memory load/store sectors (`l1tex__t_sectors_pipe_lsu_mem_local_op_ld/st`) nonzero or high, ptxas reports stack frame/spill stores/loads, and lg_throttle/long_scoreboard appear; registers per thread are high and occupancy is register-limited.",
+    "profiler_signals": "Primary signal: Local memory load/store sectors (register spills) nonzero or high, ptxas reports stack frame/spill stores/loads, and Stall: LG throttle / Stall: long scoreboard appear; Registers per thread are high and occupancy is register-limited.",
     "optimizations": [
       {
         "technique": "spill_elimination",
@@ -703,7 +703,7 @@
   },
   "wave_quantization": {
     "bottleneck_definition": "Waves per SM is not an integer: the grid needs one extra partial wave beyond the whole waves, and during that tail wave most SMs sit idle while a few blocks finish",
-    "profiler_signals": "NCU launch metrics: launch__waves_per_multiprocessor has a significant fractional part (e.g. 1.2 or 2.1) with only a few waves in total, so the partial tail wave is a large share of the run time; the grid is not a multiple of SMs x resident blocks per SM. Irrelevant when waves per SM is large (roughly 8 or more).",
+    "profiler_signals": "Primary signal: Waves per SM has a significant fractional part (e.g. 1.2 or 2.1) with only a few waves in total, so the partial tail wave is a large share of the run time; the grid is not a multiple of SMs x resident blocks per SM. Irrelevant when Waves per SM is large (roughly 8 or more).",
     "optimizations": [
       {
         "technique": "grid_wave_alignment",
@@ -750,7 +750,7 @@
   },
   "memory_fence_bound": {
     "bottleneck_definition": "Memory fences or cache invalidation (__threadfence*, membar, grid-wide sync) are on the critical path: warps stall in membar while prior writes become visible, distinct from a CTA barrier",
-    "profiler_signals": "Primary signal: membar stall dominant or high, with __threadfence*/membar.gl or cooperative-groups grid.sync in the hot path; `lts__t_requests_aperture_device_op_membar` is elevated. Distinguish from CTA-barrier waits (synchronization_bound).",
+    "profiler_signals": "Primary signal: Stall: membar (memory fence) dominant or high, with __threadfence*/membar.gl or cooperative-groups grid.sync in the hot path. Distinguish from CTA-barrier waits (synchronization_bound).",
     "optimizations": [
       {
         "technique": "reduce_synchronization_frequency",
@@ -773,7 +773,7 @@
   },
   "dependency_latency_bound": {
     "bottleneck_definition": "Instruction dependency chains limit ILP: even with occupancy available, each warp serializes on its own results",
-    "profiler_signals": "NCU: stalled_wait (fixed-latency dependency) the dominant stall with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences. A dominant short_scoreboard stall is NOT this category - it points to shared_memory_bandwidth_saturated or memory_bank_conflicts.",
+    "profiler_signals": "NCU: Stall: wait (fixed-latency dependency) the dominant stall with normal occupancy and moderate throughput; long serial accumulation or chained arithmetic in the hot loop; adding warps does not help (chains, not latency, are the limit); classic in reductions and recurrences. A dominant Stall: short scoreboard (shared memory) is NOT this category - it points to shared_memory_bandwidth_saturated or memory_bank_conflicts.",
     "optimizations": [
       {
         "technique": "multiple_accumulators",
@@ -796,7 +796,7 @@
   },
   "shared_memory_bandwidth_saturated": {
     "bottleneck_definition": "The L1/shared-memory data path is the hard limit: shared memory bandwidth (not DRAM, not compute) is saturated, typically from heavy tile staging in conv/GEMM kernels without bank conflicts",
-    "profiler_signals": "Primary signal: Memory Throughput (SOL) high while DRAM throughput is LOW (traffic is served from shared memory, not off-chip), with short_scoreboard (shared-memory) stalls dominating the stall profile.",
+    "profiler_signals": "Primary signal: Memory Throughput (SOL) high while DRAM throughput is LOW (traffic is served from shared memory, not off-chip), with Stall: short scoreboard (shared memory) dominating the stall profile.",
     "optimizations": [
       {
         "technique": "data_layout_transformation",
@@ -878,7 +878,7 @@
   },
   "atomic_contention": {
     "bottleneck_definition": "Atomics on the same address or L2 partition serialize: the L2 atomic unit or the shared-memory atomic path is the throughput limit while ordinary DRAM traffic is below peak",
-    "profiler_signals": "Primary signal: `lts__t_sectors_srcunit_tex_op_atom` (or `lts__t_sectors_op_atom`) high with atomic instructions visible in SASS; long_scoreboard, lg_throttle, or drain stalls appear without DRAM saturation. Shared-memory atomics add `l1tex__data_pipe_lsu_wavefronts_mem_shared_op_atom` and MIO throttle.",
+    "profiler_signals": "Primary signal: L2 atomic sectors (global atomics) high with atomic instructions visible in SASS; Stall: long scoreboard, Stall: LG throttle, or Stall: drain appear without DRAM saturation. Shared-memory atomics add elevated LSU shared wavefronts and Stall: MIO throttle.",
     "optimizations": [
       {
         "technique": "atomic_optimization",
