@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ..config import config
 from . import artifacts, attribution, cheating_guard, mechanism
@@ -74,6 +74,7 @@ __all__ = [
     "_sass_features",
     "_edit_distance",
     "_first_fresh",
+    "_combination_members",
     "diagnose",
     "choose_technique",
     "generate",
@@ -758,6 +759,19 @@ async def measure_and_route(
     )
 
 
+def _combination_members(kb) -> Callable[[str], tuple]:
+    """Resolve a combination name to its member technique names."""
+    def members(name: str) -> tuple:
+        if kb is None:
+            return ()
+        doc = kb.combination_doc(name)
+        if doc is None:
+            return ()
+        return tuple(doc.members or ())
+
+    return members
+
+
 async def observe_candidate(
     *,
     folder: Path,
@@ -781,8 +795,9 @@ async def observe_candidate(
     bottleneck: str = "",
     base_summary: str = "",
     gate: float = 0.0,
-    baseline_counts=None,
-    baseline_total: int = 0,
+    kb=None,
+    base_features=None,
+    base_opcode_counts=None,
 ) -> dict:
     """Record one validated candidate's mechanism, diff, profile, and verdict.
 
@@ -793,17 +808,63 @@ async def observe_candidate(
     record say why the candidate did or did not clear the gate.
     """
     try:
-        expected = mechanism.expected_features(strategy)
+        expected = mechanism.expected_features(
+            strategy, members=_combination_members(kb)
+        )
     except Exception as exc:
         logger.warning(f"Step {step}: mechanism map unavailable: {exc}")
-        expected = None
+        expected = ()
+    specs = mechanism.witness_specs(strategy)
+    if base_features is None:
+        base_features = mechanism.source_features(base_code)
     report = mechanism.detect(
         binary_path,
         expected,
-        source_code=code,
-        baseline_counts=baseline_counts,
-        baseline_total=baseline_total,
+        base_features=base_features,
+        expected_specs=specs,
+        base_opcode_counts=base_opcode_counts,
     )
+    source_feats = mechanism.source_features(code)
+    if report.sass_ok:
+        report = dc_replace(
+            report,
+            features=mechanism.confirm_features(
+                report.features, source_feats
+            ),
+        )
+    source_review = {
+        "confirmed": sorted(
+            name
+            for name in mechanism.FEATURES
+            if report.features.get(name) and source_feats.get(name)
+        ),
+        "sass_only": sorted(
+            name
+            for name in mechanism.FEATURES
+            if report.features.get(name) and not source_feats.get(name)
+        ),
+        "source_only": sorted(
+            name
+            for name in mechanism.FEATURES
+            if source_feats.get(name) and not report.features.get(name)
+        ),
+    }
+    cand_counts = (
+        mechanism.opcode_counts_of(binary_path) if report.sass_ok else {}
+    )
+    if specs is not None:
+        mechanism_present = mechanism.presence_from_specs(
+            specs,
+            report.features,
+            counts=cand_counts,
+            base_counts=base_opcode_counts,
+        )
+    elif report.expected:
+        mechanism_present = all(
+            report.features.get(name) for name in report.expected
+        )
+    else:
+        mechanism_present = None
     diff = artifacts.save_attempt_diff(
         folder, step, strategy, base_code, code, edit
     )
@@ -857,7 +918,7 @@ async def observe_candidate(
         verdict = attribution.classify(
             speedup_vs_incumbent=speedup_vs_incumbent,
             gate=gate,
-            loaded=report.loaded,
+            delivered=report.delivered,
             moved=moved or None,
             deltas=deltas,
         )
@@ -869,8 +930,11 @@ async def observe_candidate(
         "base_id": base_id,
         "base_path": base_path,
         "base_e2e": base_e2e,
-        "expected_mechanism": expected,
+        "expected_mechanism": list(report.expected),
         "mechanism": report.to_dict(),
+        "mechanism_present": mechanism_present,
+        "base_features": dict(base_features) if base_features else {},
+        "source_review": source_review,
         "cross_call_state": cross_call_state(code),
         "diff": diff,
         "profile_ok": profile is not None,
@@ -898,7 +962,7 @@ async def observe_candidate(
         f"Step {step}: candidate observed strategy={strategy} "
         f"route={record['candidate_route']} "
         f"profile_ok={record['profile_ok']} "
-        f"mechanism={report.loaded} e2e={e2e_ms:.6f} ms "
+        f"mechanism={report.delivered} e2e={e2e_ms:.6f} ms "
         f"({speedup:.3f}x vs base) status={verdict.status}"
     )
     return record
@@ -970,11 +1034,7 @@ async def review_mechanism(
             verdict = "IMPLEMENTED"
     except Exception as exc:
         logger.warning(f"Step {step}: mechanism review failed: {exc}")
-    loaded = {
-        "IMPLEMENTED": True,
-        "NOT_IMPLEMENTED": False,
-    }.get(verdict)
-    return {"verdict": verdict, "loaded": loaded, "reason": reason}
+    return {"verdict": verdict, "reason": reason}
 
 
 async def diagnose(

@@ -53,40 +53,40 @@ class AttributionTests(unittest.TestCase):
 
     def test_classify_statuses(self):
         committed = attr.classify(
-            speedup_vs_incumbent=1.10, gate=1.05, loaded=None, moved={}
+            speedup_vs_incumbent=1.10, gate=1.05, delivered=None, moved={}
         )
         self.assertEqual(committed.status, "committed")
         weak = attr.classify(
-            speedup_vs_incumbent=0.95, gate=1.05, loaded=False, moved={}
+            speedup_vs_incumbent=0.95, gate=1.05, delivered=False, moved={}
         )
         self.assertEqual(weak.status, "implementation_weak")
         near = attr.classify(
-            speedup_vs_incumbent=1.01, gate=1.05, loaded=True, moved={}
+            speedup_vs_incumbent=1.01, gate=1.05, delivered=True, moved={}
         )
         self.assertEqual(near.status, "near_miss")
         moved_slower = attr.classify(
             speedup_vs_incumbent=0.98,
             gate=1.05,
-            loaded=True,
+            delivered=True,
             moved={"DRAM throughput": True},
         )
         self.assertEqual(moved_slower.status, "metric_moved_but_slower")
         misapplied = attr.classify(
             speedup_vs_incumbent=0.95,
             gate=1.05,
-            loaded=True,
+            delivered=True,
             moved={"DRAM throughput": False},
         )
         self.assertEqual(misapplied.status, "strategy_misapplied")
         unchecked = attr.classify(
             speedup_vs_incumbent=0.95,
             gate=1.05,
-            loaded=None,
+            delivered=None,
             moved={"DRAM throughput": False},
         )
         self.assertEqual(unchecked.status, "mechanism_unchecked")
         unclassified = attr.classify(
-            speedup_vs_incumbent=0.95, gate=1.05, loaded=True, moved={}
+            speedup_vs_incumbent=0.95, gate=1.05, delivered=True, moved={}
         )
         self.assertEqual(unclassified.status, "unclassified")
 
@@ -149,13 +149,13 @@ class AttributionTests(unittest.TestCase):
         )
         self.assertIn("kernel name changed", table)
         report = SimpleNamespace(
-            witness={"any": ["mma"], "count": [{"opcode": "LDL", "direction": "down", "ratio": 0.0}]},
+            expected=("mma",),
             features={"mma": True},
-            loaded=True,
+            delivered=True,
         )
         rendered = attr.render_mechanism_check(report)
         self.assertIn("mma: found", rendered)
-        self.assertIn("mechanism loaded", rendered)
+        self.assertIn("mechanism delivered", rendered)
 
 
 if __name__ == "__main__":

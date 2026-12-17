@@ -648,12 +648,8 @@ class KernelAgent:
         except (OSError, ValueError, TypeError):
             return None, 0
 
-    def _save_sass_counts(self, version: int, report) -> None:
-        if (
-            report is None
-            or not getattr(report, "sass_ok", False)
-            or not getattr(report, "total", 0)
-        ):
+    def _save_sass_counts(self, version: int, counts) -> None:
+        if not counts:
             return
         path = self._sass_counts_path()
         try:
@@ -663,8 +659,8 @@ class KernelAgent:
         except (OSError, ValueError):
             data = {}
         data[str(version)] = {
-            "counts": dict(report.counts),
-            "total": int(report.total),
+            "counts": dict(counts),
+            "total": int(sum(counts.values())),
         }
         try:
             path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -702,9 +698,7 @@ class KernelAgent:
         }
         if not getattr(config, "BACKUP_BASE", False) or not self.backups:
             return base
-        expected = mechanism.witness_feature_names(
-            mechanism.expected_features(choice.name)
-        )
+        expected = mechanism.expected_features(choice.name)
         if not expected:
             return base
         incumbent_features = mechanism.source_features(current_code)
@@ -1110,10 +1104,10 @@ class KernelAgent:
 
         try:
             if Path(validation.binary_path).exists():
-                seed_report = mechanism.detect(
-                    validation.binary_path, None, source_code=validation.code
+                seed_counts = mechanism.opcode_counts_of(
+                    validation.binary_path
                 )
-                self._save_sass_counts(0, seed_report)
+                self._save_sass_counts(0, seed_counts)
         except Exception as exc:
             self.agent_logger.warning(
                 f"could not detect seed SASS counts: {exc}"
@@ -1401,11 +1395,13 @@ class KernelAgent:
     def _commit_audit_rules(self, *, choice, record, report) -> dict:
         """Rule channels for the commit audit: SASS, metrics, attribution."""
         witness = mechanism.expected_features(choice.name)
-        loaded = getattr(report, "loaded", None) if report is not None else None
+        delivered = (
+            getattr(report, "delivered", None) if report is not None else None
+        )
         if record and isinstance(record.get("mechanism"), dict):
-            value = record["mechanism"].get("loaded")
+            value = record["mechanism"].get("delivered")
             if value is not None:
-                loaded = value
+                delivered = value
         moved = {}
         deltas = {}
         if record:
@@ -1414,15 +1410,15 @@ class KernelAgent:
         moved_any = any(moved.values()) if moved else None
         status = record.get("status") if record else None
         verdict = "UNKNOWN"
-        if loaded is True or moved_any is True:
+        if delivered is True or moved_any is True:
             verdict = "MATCH"
-        elif loaded is False or (moved and not moved_any):
+        elif delivered is False or (moved and not moved_any):
             verdict = "MISMATCH"
         elif status in ("implementation_weak", "strategy_misapplied"):
             verdict = "MISMATCH"
         return {
             "witness": witness,
-            "loaded": loaded,
+            "delivered": delivered,
             "moved": moved,
             "deltas": deltas,
             "status": status,
@@ -1431,9 +1427,9 @@ class KernelAgent:
 
     def _commit_audit_note(self, rules: dict) -> str:
         parts = []
-        if rules.get("loaded") is True:
-            parts.append("SASS witness loaded")
-        elif rules.get("loaded") is False:
+        if rules.get("delivered") is True:
+            parts.append("SASS witness delivered")
+        elif rules.get("delivered") is False:
             parts.append("SASS witness absent")
         if rules.get("moved"):
             parts.append(
@@ -1589,9 +1585,9 @@ class KernelAgent:
         mechanism_review = None
         if (
             rules["verdict"] == "UNKNOWN"
-            and rules.get("witness") is not None
+            and rules.get("witness")
             and report is not None
-            and rules.get("loaded") is None
+            and rules.get("delivered") is None
         ):
             mechanism_review = await selection.review_mechanism(
                 kb=self.knowledge,
@@ -1606,10 +1602,11 @@ class KernelAgent:
                 step=self.step_count,
                 logger=self.agent_logger,
             )
-            if mechanism_review.get("loaded") is not None:
-                rules["loaded"] = mechanism_review["loaded"]
+            verdict = (mechanism_review or {}).get("verdict")
+            if verdict in ("IMPLEMENTED", "NOT_IMPLEMENTED"):
+                rules["delivered"] = verdict == "IMPLEMENTED"
                 rules["verdict"] = (
-                    "MATCH" if mechanism_review["loaded"] else "MISMATCH"
+                    "MATCH" if rules["delivered"] else "MISMATCH"
                 )
         artifacts.append_jsonl(
             self.folder / "commit_audits.jsonl",
@@ -1618,7 +1615,7 @@ class KernelAgent:
                 "step": self.step_count,
                 "strategy": choice.name,
                 "verdict": rules["verdict"],
-                "loaded": rules.get("loaded"),
+                "delivered": rules.get("delivered"),
                 "moved": rules.get("moved"),
                 "status": rules.get("status"),
                 "mechanism_review": mechanism_review,
@@ -1789,12 +1786,17 @@ class KernelAgent:
             return []
         for bottleneck in self.knowledge.bottlenecks.values():
             for technique in bottleneck.techniques:
-                witness = mechanism.expected_features(technique.name)
-                if wanted & set(mechanism.witness_feature_names(witness)):
+                expected = mechanism.expected_features(technique.name)
+                if wanted & set(expected):
                     names.add(technique.name)
+        combinations = {
+            doc.name: tuple(doc.members or ())
+            for doc in self.knowledge.all_combinations()
+        }
+        members = lambda name: combinations.get(name, ())
         for doc in self.knowledge.all_combinations():
-            witness = mechanism.expected_features(doc.name)
-            if wanted & set(mechanism.witness_feature_names(witness)):
+            expected = mechanism.expected_features(doc.name, members=members)
+            if wanted & set(expected):
                 names.add(doc.name)
         return sorted(names)
 
@@ -2509,8 +2511,9 @@ class KernelAgent:
                             base_profile or measurement.ncu_summary
                         ),
                         gate=self.commit_gate,
-                        baseline_counts=base_counts,
-                        baseline_total=base_total,
+                        kb=self.knowledge,
+                        base_features=mechanism.source_features(base_code),
+                        base_opcode_counts=base_counts,
                     )
 
                 try:
@@ -2573,19 +2576,20 @@ class KernelAgent:
                         )
             will_commit = decision_baseline / validation.e2e_ms > self.commit_gate
             audit_report = None
-            if (
-                will_commit
-                and mechanism.expected_features(choice.name) is not None
-                and Path(validation.binary_path).exists()
-            ):
+            audit_counts = {}
+            if will_commit and Path(validation.binary_path).exists():
                 try:
                     base_counts, base_total = self._load_baseline_sass_counts()
+                    expected = mechanism.expected_features(choice.name)
                     audit_report = mechanism.detect(
                         validation.binary_path,
-                        mechanism.expected_features(choice.name),
-                        source_code=validation.code,
-                        baseline_counts=base_counts,
-                        baseline_total=base_total,
+                        expected,
+                        base_features=mechanism.source_features(base_code),
+                        expected_specs=mechanism.witness_specs(choice.name),
+                        base_opcode_counts=base_counts,
+                    )
+                    audit_counts = mechanism.opcode_counts_of(
+                        validation.binary_path
                     )
                 except Exception as exc:
                     self.agent_logger.warning(
@@ -2720,7 +2724,7 @@ class KernelAgent:
                     ),
                 )
                 self.version_count += 1
-                self._save_sass_counts(self.version_count - 1, audit_report)
+                self._save_sass_counts(self.version_count - 1, audit_counts)
                 self._record_attempt(
                     choice.name,
                     kind="committed",

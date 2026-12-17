@@ -26,7 +26,7 @@ class SyncScriptTests(unittest.TestCase):
                 "mma", payload["techniques"]["mma_sync_instructions"]["any"]
             )
             self.assertEqual(
-                payload["techniques"]["spill_elimination"]["count"][0][
+                payload["techniques"]["spill_elimination"]["all"][0][
                     "opcode"
                 ],
                 "LDL",

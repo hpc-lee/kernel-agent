@@ -24,10 +24,13 @@ def derive_one(sass_text: str, strategy: str) -> dict:
     present = [name for name, found in report.features.items() if found][:4]
     witness = {"any": present}
     if "spill" in (strategy or "").lower():
-        witness["count"] = [
-            {"opcode": opcode, "direction": "down", "ratio": 0.0}
-            for opcode in SPILL_OPCODES
-        ]
+        witness = {
+            "all": [
+                {"opcode": opcode, "direction": "decrease", "ratio": 0.5}
+                for opcode in SPILL_OPCODES
+            ],
+            "any": present,
+        }
     return witness
 
 

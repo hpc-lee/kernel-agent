@@ -13,24 +13,41 @@ SASS = """Kernel: k
 /*0018*/                   LDS R2, [R4] ;
 /*0020*/                   HFMA2 R0, -RZ, RZ, 0 ;
 /*0028*/                   HFMA2 R2, R3, R4, R5 ;
+/*0030*/                   LDL R1, [R2.64] ;
 """
 
 
 class MechanismTests(unittest.TestCase):
-    def test_map_v3_loads_and_validates(self):
+    def test_map_loads_with_ka_fix_shape(self):
         payload = mechanism.load_map()
         self.assertEqual(payload["version"], 3)
-        self.assertGreaterEqual(len(payload["techniques"]), 90)
-        witness = mechanism.expected_features("sm80_gemm_cpasync_multistage")
-        self.assertIn("all", witness)
+        self.assertEqual(len(payload["features"]), 25)
+        self.assertEqual(len(payload["techniques"]), 77)
         self.assertEqual(
-            mechanism.expected_features("spill_elimination")["count"][0][
-                "opcode"
-            ],
-            "LDL",
+            mechanism.witness_specs("ampere_3xtf32_gemm"), {"all": ["mma"]}
         )
-        self.assertIsNone(
-            mechanism.expected_features("algorithmic_changes")
+        self.assertEqual(
+            mechanism.expected_features("ampere_3xtf32_gemm"), ("mma",)
+        )
+        self.assertIsNone(mechanism.witness_specs("algorithmic_changes"))
+        self.assertEqual(
+            mechanism.expected_features("algorithmic_changes"), ()
+        )
+        report = mechanism.MechanismReport(False, {}, (), None)
+        self.assertEqual(
+            set(report.to_dict()),
+            {"sass_ok", "features", "expected", "delivered"},
+        )
+
+    def test_expected_features_unions_combination_members(self):
+        members = {
+            "not_in_map": ("cp_async_pipelining", "mma_sync_instructions")
+        }
+        self.assertEqual(
+            mechanism.expected_features(
+                "not_in_map", members=lambda name: members.get(name, ())
+            ),
+            ("cp_async", "mma"),
         )
 
     def test_invalid_map_is_rejected(self):
@@ -46,154 +63,248 @@ class MechanismTests(unittest.TestCase):
                     {
                         "version": 3,
                         "features": ["mma"],
-                        "techniques": {"x": {"any": ["unknown"]}},
+                        "techniques": {"x": {"all": ["unknown"]}},
                     }
                 )
             )
             with self.assertRaises(ValueError):
                 mechanism.load_map(path)
+            for bad in (
+                {"all": [{"opcode": "LDL", "direction": "down", "ratio": 0.5}]},
+                {"all": [{"opcode": "LDL", "direction": "decrease", "ratio": 0}]},
+                {"all": [{"opcode": "LDL", "direction": "decrease", "ratio": 10}]},
+            ):
+                path.write_text(
+                    json.dumps(
+                        {
+                            "version": 3,
+                            "features": ["mma"],
+                            "techniques": {"x": bad},
+                        }
+                    )
+                )
+                with self.assertRaises(ValueError):
+                    mechanism.load_map(path)
 
-    def test_detect_from_sass_features_and_witnesses(self):
+    def test_detect_from_sass_features_and_v3_witnesses(self):
         report = mechanism.detect_from_sass(SASS)
-        self.assertTrue(report.features["cp_async"])
-        self.assertTrue(report.features["mma"])
-        self.assertTrue(report.features["vec4"])
-        self.assertTrue(report.features["shared_memory"])
-        self.assertTrue(report.features["half2_math"])
-        all_witness = {"all": [{"feature": "cp_async"}, {"feature": "mma"}]}
+        for name in ("cp_async", "mma", "vec4", "shared_memory", "half2_math"):
+            self.assertTrue(report.features[name], name)
+        specs = {"all": ["mma"]}
+        # str witness requires the base feature dict: not present in base -> True
         self.assertTrue(
-            mechanism.detect_from_sass(SASS, all_witness).loaded
+            mechanism.detect_from_sass(
+                SASS, ("mma",), base_features={}, expected_specs=specs
+            ).delivered
         )
-        any_witness = {"any": ["texture", "vec4"]}
-        self.assertTrue(mechanism.detect_from_sass(SASS, any_witness).loaded)
-        missing = {"any": ["texture"]}
-        self.assertFalse(mechanism.detect_from_sass(SASS, missing).loaded)
-        self.assertIsNone(mechanism.detect_from_sass(SASS).loaded)
+        self.assertFalse(
+            mechanism.detect_from_sass(
+                SASS,
+                ("mma",),
+                base_features={"mma": True},
+                expected_specs=specs,
+            ).delivered
+        )
+        self.assertIsNone(
+            mechanism.detect_from_sass(
+                SASS, ("mma",), base_features=None, expected_specs=specs
+            ).delivered
+        )
+        # all must hold; any needs at least one true
+        both = {"all": ["mma"], "any": ["texture", "cp_async"]}
+        self.assertTrue(
+            mechanism.detect_from_sass(
+                SASS, ("mma",), base_features={}, expected_specs=both
+            ).delivered
+        )
+        missing_any = {"all": ["mma"], "any": ["texture"]}
+        self.assertFalse(
+            mechanism.detect_from_sass(
+                SASS, ("mma",), base_features={}, expected_specs=missing_any
+            ).delivered
+        )
+
+    def test_v2_fallback_semantics(self):
+        self.assertIsNone(
+            mechanism.detect_from_sass(SASS, ()).delivered
+        )
+        self.assertIsNone(
+            mechanism.detect_from_sass(SASS, ("mma",), base_features=None).delivered
+        )
+        self.assertTrue(
+            mechanism.detect_from_sass(
+                SASS,
+                ("mma", "texture"),
+                base_features={"mma": False, "texture": False},
+            ).delivered
+        )
+        self.assertFalse(
+            mechanism.detect_from_sass(
+                SASS, ("mma",), base_features={"mma": True}
+            ).delivered
+        )
+        self.assertIsNone(
+            mechanism.detect_from_sass(
+                SASS, ("not_a_feature",), base_features={}
+            ).delivered
+        )
+
+    def test_count_witness_holds_and_presence(self):
+        features = {"mma": True}
+        counts = {"LDG": 4, "LDL": 4}
+        base_counts = {"LDG": 10, "LDL": 10}
+        hold = mechanism._witness_holds
+        self.assertTrue(
+            hold(
+                {"opcode": "LDL", "direction": "decrease", "ratio": 0.5},
+                features,
+                counts,
+                {},
+                base_counts,
+            )
+        )
+        self.assertFalse(
+            hold(
+                {"opcode": "LDL", "direction": "decrease", "ratio": 0.3},
+                features,
+                counts,
+                {},
+                base_counts,
+            )
+        )
+        self.assertIsNone(
+            hold(
+                {"opcode": "LDL", "direction": "decrease", "ratio": 0.5},
+                features,
+                counts,
+                {},
+                {"LDL": 0},
+            )
+        )
+        self.assertTrue(
+            hold(
+                {"opcode": "FFMA", "direction": "increase", "ratio": 0.5},
+                features,
+                {"FFMA": 20},
+                {},
+                {"FFMA": 10},
+            )
+        )
+        self.assertFalse(
+            hold(
+                {"opcode": "FFMA", "direction": "increase", "ratio": 0.5},
+                features,
+                {"FFMA": 15},
+                {},
+                {"FFMA": 10},
+            )
+        )
+        # presence: increase means present; decrease needs base_counts > 0
+        self.assertTrue(
+            mechanism.presence_from_specs(
+                {"all": [{"opcode": "FFMA", "direction": "increase", "ratio": 0.5}]},
+                features,
+                counts={"FFMA": 1},
+            )
+        )
+        self.assertTrue(
+            mechanism.presence_from_specs(
+                {"all": [{"opcode": "LDL", "direction": "decrease", "ratio": 0.5}]},
+                features,
+                counts=counts,
+                base_counts=base_counts,
+            )
+        )
+        self.assertIsNone(
+            mechanism.presence_from_specs(
+                {"all": [{"opcode": "LDL", "direction": "decrease", "ratio": 0.5}]},
+                features,
+                counts=counts,
+                base_counts=None,
+            )
+        )
+        self.assertFalse(
+            mechanism.presence_from_specs({"any": ["texture"]}, features)
+        )
+        self.assertTrue(
+            mechanism.presence_from_specs({"any": ["mma"]}, features)
+        )
 
     def test_half2_zero_initialization_is_ignored(self):
         only_zero = "/*0000*/ HFMA2 R0, -RZ, RZ, 0 ;\n"
         report = mechanism.detect_from_sass(only_zero)
         self.assertFalse(report.features["half2_math"])
-        count = mechanism.total_and_feature_counts(only_zero)[1]["half2_math"]
-        self.assertEqual(count, 0)
-
-    def test_count_witness(self):
-        no_spill = "/*0000*/ LDG.E R4, [R2.64] ;\n/*0008*/ FADD R4, R4, R5 ;\n"
-        witness = {
-            "count": [
-                {"opcode": "LDL", "direction": "down", "ratio": 0.0}
-            ]
-        }
-        self.assertTrue(
-            mechanism.detect_from_sass(no_spill, witness).loaded
-        )
-        with_spill = "/*0000*/ LDL R4, [R2.64] ;\n/*0008*/ FADD R4, R4, R5 ;\n"
         self.assertFalse(
-            mechanism.detect_from_sass(with_spill, witness).loaded
+            mechanism.detect_from_sass(
+                "/*0000*/ HFMA2 R0, RZ, -RZ, RZ ;\n"
+            ).features["half2_math"]
         )
-        counts, total = mechanism.opcode_counts_of(no_spill)
-        self.assertEqual(total, 2)
-        self.assertEqual(counts["LDG"], 1)
-
-    def test_source_confirmation(self):
-        # SASS says mma but source has none -> the SASS feature is not confirmed.
-        report = mechanism.detect_from_sass(
-            SASS, {"any": ["mma"]}, source_code="__global__ void k(){}"
-        )
-        self.assertFalse(report.features["mma"])
-        self.assertFalse(report.loaded)
-        confirmed = mechanism.detect_from_sass(
-            SASS,
-            {"any": ["mma"]},
-            source_code='asm("mma.sync.aligned.m16n8k8");',
-        )
-        self.assertTrue(confirmed.features["mma"])
-        self.assertTrue(confirmed.loaded)
         self.assertTrue(
-            mechanism.source_features('asm("cp.async.cg.shared.global");')[
-                "cp_async"
+            mechanism.detect_from_sass(
+                "/*0000*/ HFMA2 R2, R3, R4, R5 ;\n"
+            ).features["half2_math"]
+        )
+
+    def test_source_confirmation_and_patterns(self):
+        features = {"half2_math": True, "mma": True}
+        confirmed = mechanism.confirm_features(
+            features, {"half2_math": False, "mma": False}
+        )
+        self.assertFalse(confirmed["half2_math"])
+        self.assertTrue(confirmed["mma"])
+        self.assertTrue(
+            mechanism.confirm_features(
+                features, {"half2_math": True}
+            )["half2_math"]
+        )
+        # comments are stripped before source matching
+        self.assertFalse(
+            mechanism.source_features("// __shared__ float4 x;")[
+                "shared_memory"
             ]
         )
+        self.assertTrue(
+            mechanism.source_features(
+                "__half2 h; asm(\"cp.async.cg.shared.global\");"
+            )["half2_math"]
+        )
+
+    def test_opcode_counts_and_totals(self):
+        counts = mechanism._opcode_counts(SASS)
+        self.assertGreaterEqual(counts["LDG"], 1)
+        self.assertEqual(counts["LDL"], 1)
+        self.assertEqual(counts["HMMA"], 1)
+        totals = mechanism.total_and_feature_counts(counts)
+        self.assertEqual(totals["sass:total"], sum(counts.values()))
+        for key in ("sass:LDG", "sass:LDL", "sass:LDS"):
+            self.assertIn(key, totals)
+        for key in ("sass:STG", "sass:STL", "sass:STS", "sass:BRA"):
+            self.assertNotIn(key, totals)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fake.bin"
+            path.write_bytes(b"x")
+            self.assertEqual(
+                mechanism.opcode_counts_of(path, dump=lambda _: SASS)["LDL"],
+                1,
+            )
+            self.assertEqual(mechanism.opcode_counts_of(path, dump=lambda _: None), {})
 
     def test_detect_without_sass_is_unknown(self):
         report = mechanism.detect(
-            "/tmp/never.bin", {"any": ["mma"]}, dump=lambda _: None
+            "/tmp/never.bin", ("mma",), dump=lambda _: None
         )
         self.assertFalse(report.sass_ok)
-        self.assertIsNone(report.loaded)
+        self.assertIsNone(report.delivered)
+        self.assertEqual(report.expected, ("mma",))
+        self.assertEqual(set(report.features), set(mechanism.FEATURES))
         report = mechanism.detect(
-            "/tmp/fake.bin", {"any": ["mma"]}, dump=lambda _: SASS
+            "/tmp/fake.bin",
+            ("mma",),
+            dump=lambda _: SASS,
+            base_features={},
+            expected_specs={"all": ["mma"]},
         )
-        self.assertTrue(report.loaded)
-
-
-    def test_count_witness_compares_with_the_baseline_counts(self):
-        witness = {
-            "count": [
-                {"opcode": "LDGSTS", "direction": "up", "ratio": 0.5}
-            ]
-        }
-        base_counts, base_total = {"LDGSTS": 1}, 100
-        up = (
-            "/*0000*/ LDGSTS.E.128 R0, [R1] ;\n"
-            "/*0008*/ LDGSTS.E.128 R2, [R3] ;\n"
-            "/*0010*/ FADD R4, R5, R6 ;\n"
-            + "/*0018*/ FADD R4, R5, R6 ;\n" * 97
-        )
-        report = mechanism.detect_from_sass(
-            up,
-            witness,
-            baseline_counts=base_counts,
-            baseline_total=base_total,
-        )
-        self.assertTrue(report.loaded)  # 2% >= 1% * 1.5
-        flat = (
-            "/*0000*/ LDGSTS.E.128 R0, [R1] ;\n"
-            + "/*0008*/ FADD R4, R5, R6 ;\n" * 99
-        )
-        self.assertFalse(
-            mechanism.detect_from_sass(
-                flat,
-                witness,
-                baseline_counts=base_counts,
-                baseline_total=base_total,
-            ).loaded
-        )
-        down = {
-            "count": [
-                {"opcode": "LDL", "direction": "down", "ratio": 0.5}
-            ]
-        }
-        base = {"LDL": 10}
-        cleaned = "/*0000*/ FADD R4, R5, R6 ;\n" * 100
-        self.assertTrue(
-            mechanism.detect_from_sass(
-                cleaned,
-                down,
-                baseline_counts=base,
-                baseline_total=100,
-            ).loaded
-        )
-
-    def test_half2_requires_source_confirmation(self):
-        sass = "/*0000*/ HFMA2 R2, R3, R4, R5 ;\n"
-        unconfirmed = mechanism.detect_from_sass(
-            sass, {"any": ["half2_math"]}, source_code="__global__ void k(){}"
-        )
-        self.assertFalse(unconfirmed.features["half2_math"])
-        confirmed = mechanism.detect_from_sass(
-            sass,
-            {"any": ["half2_math"]},
-            source_code="__half2 h; __hfma2(h, h, h);",
-        )
-        self.assertTrue(confirmed.features["half2_math"])
-        self.assertTrue(confirmed.loaded)
-        zero = mechanism.detect_from_sass(
-            "/*0000*/ HFMA2 R0, RZ, -RZ, RZ ;\n",
-            {"any": ["half2_math"]},
-            source_code="__half2 h;",
-        )
-        self.assertFalse(zero.features["half2_math"])
+        self.assertTrue(report.delivered)
 
 
 if __name__ == "__main__":

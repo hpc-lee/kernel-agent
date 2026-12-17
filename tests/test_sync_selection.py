@@ -107,7 +107,7 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         report = SimpleNamespace(
             sass_ok=True,
             features={"cp_async": True, "mma": False},
-            loaded=True,
+            delivered=True,
         )
         text = selection._sass_features(report)
         self.assertIn("cp_async: found", text)
@@ -119,7 +119,7 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_mechanism_parses_verdicts(self):
         report = SimpleNamespace(
-            sass_ok=True, features={"cp_async": True}, loaded=True
+            sass_ok=True, features={"cp_async": True}, delivered=True
         )
         chat = FakeChat(
             ["VERDICT: IMPLEMENTED\nREASON: cp.async is in the kernel\n"]
@@ -138,7 +138,10 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             logger=None,
         )
         self.assertEqual(result["verdict"], "IMPLEMENTED")
-        self.assertTrue(result["loaded"])
+        self.assertEqual(
+            result["reason"], "cp.async is in the kernel"
+        )
+        self.assertNotIn("loaded", result)
         chat = FakeChat(
             ["VERDICT: NOT_IMPLEMENTED\nREASON: no async copy\n"]
         )
@@ -155,7 +158,14 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=None,
         )
-        self.assertFalse(result["loaded"])
+        self.assertEqual(result["verdict"], "NOT_IMPLEMENTED")
+
+    def test_combination_members_resolves_kb_and_none(self):
+        doc = self.kb.all_combinations()[0]
+        members = selection._combination_members(self.kb)
+        self.assertEqual(members(doc.name), tuple(doc.members or ()))
+        self.assertEqual(members("unknown_combination"), ())
+        self.assertEqual(selection._combination_members(None)(doc.name), ())
 
     async def test_observe_candidate_writes_attempt_without_profile(self):
         code = "typedef float T; __global__ void k(){}"
@@ -167,11 +177,14 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             return_value=SimpleNamespace(
                 sass_ok=False,
                 features={"cp_async": False},
-                witness={"any": ["cp_async"]},
-                loaded=None,
-                counts={},
-                total=0,
-                to_dict=lambda: {"sass_ok": False, "loaded": None},
+                expected=("vec4",),
+                delivered=None,
+                to_dict=lambda: {
+                    "sass_ok": False,
+                    "features": {"cp_async": False},
+                    "expected": ["vec4"],
+                    "delivered": None,
+                },
             ),
         ):
             record = await selection.observe_candidate(
@@ -197,6 +210,10 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(record["profile_ok"])
         self.assertEqual(record["status"], "near_miss")
+        self.assertIn("mechanism_present", record)
+        self.assertFalse(record["mechanism_present"])
+        self.assertIsInstance(record["base_features"], dict)
+        self.assertIn("source_review", record)
         rows = (self.folder / "attempts.jsonl").read_text().splitlines()
         self.assertEqual(len(rows), 1)
 

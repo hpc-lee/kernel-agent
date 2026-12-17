@@ -147,19 +147,19 @@ def classify(
     *,
     speedup_vs_incumbent: float,
     gate: float,
-    loaded: Optional[bool],
+    delivered: Optional[bool],
     moved: Optional[dict],
     deltas: Optional[dict] = None,
 ) -> Attribution:
     """Name why a correct candidate did or did not clear the gate.
 
-    ``loaded`` is the tri-state SASS witness result (True/False/None).
+    ``delivered`` is the tri-state SASS witness result (True/False/None).
     """
     deltas = deltas or {}
     moved = moved or {}
     if speedup_vs_incumbent > gate:
         return Attribution("committed", "faster than the commit gate", moved, deltas)
-    if loaded is False:
+    if delivered is False:
         return Attribution(
             "implementation_weak",
             "the strategy's expected mechanism is absent from the compiled code",
@@ -180,21 +180,21 @@ def classify(
             moved,
             deltas,
         )
-    if loaded is True and moved:
+    if delivered is True and moved:
         return Attribution(
             "strategy_misapplied",
             "the strategy's mechanism is present, but no expected metric moved",
             moved,
             deltas,
         )
-    if loaded is None and moved:
+    if delivered is None and moved:
         return Attribution(
             "mechanism_unchecked",
             "the mechanism could not be checked and no expected metric moved",
             moved,
             deltas,
         )
-    if loaded is None:
+    if delivered is None:
         return Attribution(
             "mechanism_unchecked",
             "the mechanism could not be checked and no expected metric is available",
@@ -345,27 +345,15 @@ def render_metric_table(
 
 
 def render_mechanism_check(report) -> str:
-    witness = getattr(report, "witness", None)
+    expected = list(getattr(report, "expected", ()) or ())
     features = getattr(report, "features", {}) or {}
-    names = []
-    if isinstance(witness, dict):
-        for key in ("all", "any"):
-            for item in witness.get(key, []) or []:
-                name = item.get("feature") if isinstance(item, dict) else item
-                if name and name not in names:
-                    names.append(name)
-    elif isinstance(witness, (list, tuple)):
-        for item in witness:
-            name = item.get("feature") if isinstance(item, dict) else item
-            if name and name not in names:
-                names.append(name)
-    if not names and not (isinstance(witness, dict) and witness.get("count")):
+    if not expected:
         return (
             "No specific machine-code mechanism is recorded for this "
             "strategy; nothing to confirm."
         )
     parts = []
-    for feature in names:
+    for feature in expected:
         found = features.get(feature)
         if found is None:
             parts.append(f"{feature}: unknown")
@@ -373,19 +361,13 @@ def render_mechanism_check(report) -> str:
             parts.append(f"{feature}: found in the compiled code")
         else:
             parts.append(f"{feature}: NOT found in the compiled code")
-    if isinstance(witness, dict):
-        for spec in witness.get("count", []) or []:
-            parts.append(
-                f"count {spec.get('opcode')} {spec.get('direction')} "
-                f"{spec.get('ratio')}: {'met' if getattr(report, 'loaded', None) else 'not confirmed'}"
-            )
-    loaded = getattr(report, "loaded", None)
-    if loaded is None:
-        verdict = "load unknown"
-    elif loaded:
-        verdict = "mechanism loaded"
+    delivered = getattr(report, "delivered", None)
+    if delivered is None:
+        verdict = "delivery unknown"
+    elif delivered:
+        verdict = "mechanism delivered"
     else:
-        verdict = "mechanism NOT loaded"
+        verdict = "mechanism NOT delivered"
     return "; ".join(parts) + f" ({verdict})."
 
 

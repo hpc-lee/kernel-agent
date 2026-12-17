@@ -1649,7 +1649,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         record = {
             "status": "implementation_weak",
-            "mechanism": {"loaded": False, "features": {"vec4": False}},
+            "mechanism": {"delivered": False, "features": {"vec4": False}},
             "attribution": {"status": "implementation_weak", "moved": {}},
             "metric_deltas": {},
             "diff": {},
@@ -1673,11 +1673,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.mechanism.detect",
             return_value=SimpleNamespace(
                 sass_ok=True,
-                loaded=False,
+                delivered=False,
                 features={"vec4": False, "mma": True},
-                witness={"any": ["vec4"]},
-                counts={},
-                total=0,
+                expected=("vec4",),
             ),
         ):
             await self.agent.run()
@@ -1834,19 +1832,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
     def test_sass_counts_round_trip(self):
         from types import SimpleNamespace
 
-        report = SimpleNamespace(
-            sass_ok=True,
-            counts={"LDGSTS": 4, "FADD": 6},
-            total=10,
-        )
-        self.agent._save_sass_counts(0, report)
+        self.agent._save_sass_counts(0, {"LDGSTS": 4, "FADD": 6})
         counts, total = self.agent._load_baseline_sass_counts()
         self.assertEqual(counts, {"LDGSTS": 4, "FADD": 6})
         self.assertEqual(total, 10)
-        report2 = SimpleNamespace(
-            sass_ok=True, counts={"LDGSTS": 8, "FADD": 2}, total=10
-        )
-        self.agent._save_sass_counts(1, report2)
+        self.agent._save_sass_counts(1, {"LDGSTS": 8, "FADD": 2})
         counts, total = self.agent._load_baseline_sass_counts()
         self.assertEqual(counts["LDGSTS"], 8)
 
@@ -1865,7 +1855,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         record = {
             "status": "mechanism_unchecked",
-            "mechanism": {"loaded": None, "features": {"vec4": None}},
+            "mechanism": {"delivered": None, "features": {"vec4": None}},
             "attribution": {"status": "mechanism_unchecked", "moved": {}},
             "metric_deltas": {},
             "diff": {},
@@ -1873,7 +1863,6 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         review = AsyncMock(
             return_value={
                 "verdict": "IMPLEMENTED",
-                "loaded": True,
                 "reason": "float4 loads are present",
             }
         )
@@ -1890,11 +1879,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.mechanism.detect",
             return_value=SimpleNamespace(
                 sass_ok=True,
-                loaded=None,
+                delivered=None,
                 features={"vec4": None},
-                witness={"any": ["vec4"]},
-                counts={},
-                total=0,
+                expected=("vec4",),
             ),
         ), patch(
             "src.agents.selection.review_mechanism", new=review
