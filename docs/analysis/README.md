@@ -12,6 +12,7 @@
 | `06-generative-variance-and-search.md` | 生成方差（同请求同模型结果差异大）与固定预算下的路径依赖：论文/开源做法梳理与 MCTS/beam/多重抽样方案草案 |
 | `07-search-shell-plan.md` | 搜索壳方案：保留现有单步迭代引擎，外层改为多岛/版本树/特征分桶的种群搜索（最小侵入） |
 | `08-local-optima-search-survey.md` | 2026-11~12 新论文中"跳出局部最优"的方法、论文提交时间与开源代码链接盘点 |
+| `09-six-repos-deep-dive.md` | 六个开源仓库（ForgeKernel/SKS/ModelBlaster/TileCas/KernelOPT/AutoComp）的源码级搜索机制与可借鉴落地建议 |
 
 ## 一句话结论
 
