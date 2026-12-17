@@ -287,8 +287,8 @@ def stop_reason(
     current_e2e: Optional[float],
     reference_ms: Optional[float],
     *,
-    stale_rounds: int,
-    kernel_share: Optional[float],
+    stale_rounds: int = 0,
+    kernel_share: Optional[float] = None,
     ) -> str:
     """Why this operator is done, or "" to keep going.
     Three facts have to agree, because any pair of them can be wrong:
@@ -369,13 +369,7 @@ def reference_parity_reason(
     ncu_summary: str, current_e2e: Optional[float], reference_ms: Optional[float]
     ) -> str:
     """Backwards-compatible wrapper around ``stop_reason``."""
-    return stop_reason(
-        ncu_summary,
-        current_e2e,
-        reference_ms,
-        stale_rounds=0,
-        kernel_share=None,
-    )
+    return stop_reason(ncu_summary, current_e2e, reference_ms)
 def render_metric_table(
     deltas: dict,
     moved: dict,

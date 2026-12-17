@@ -959,8 +959,8 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
             tried_on_version={"algorithmic_changes", "stream_compaction"},
         )
         self.assertEqual(choice.name, "algorithmic_changes")
-        self.assertIn("  - algorithmic_changes:", chat.prompts[0])
-        self.assertIn("  - stream_compaction:", chat.prompts[0])
+        self.assertIn(" - algorithmic_changes:", chat.prompts[0])
+        self.assertIn("stream_compaction: no measurement yet; tried on this code version", chat.prompts[0])
         self.assertIn("tried on this code version", chat.prompts[0])
 
     async def test_architecture_filter_hides_unusable_entries(self):
@@ -988,9 +988,9 @@ class ChooseTechniqueTests(unittest.IsolatedAsyncioTestCase):
         )
         # wgmma needs sm_90a: neither listed nor accepted on an A40
         self.assertNotEqual(choice.name, "wgmma_async")
-        self.assertNotIn("  - wgmma_async:", prompts[0])
+        self.assertNotIn(" - wgmma_async:", prompts[0])
         self.assertNotIn("sm90_gemm_tma_warpspecialized", prompts[0])
-        self.assertIn("  - tensor_core_utilization:", prompts[0])
+        self.assertIn(" - tensor_core_utilization:", prompts[0])
 
     async def test_tried_entry_remains_selectable(self):
         chat = FakeChat(

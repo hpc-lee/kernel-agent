@@ -37,6 +37,7 @@ REPAIR CONTRACT:
 Your job is to fix the defect ONLY:
 - Do NOT rewrite, restructure, or 'improve' the implementation.
 - Do NOT revert optimizations to a simpler, unoptimized version just to make it compile or pass.
+- Do NOT swap the kernel's optimization strategy for a different one while fixing the defect: this kernel is an implementation of a specific named strategy chosen by the loop. Repair what is there; do not re-optimize it by another route.
 - Do NOT change WHAT the kernel computes to clear a numerics error: the output must stay the exact function of the input values for arbitrary values. Banned shortcuts that can still pass the accuracy check: expected-value constants, sampling/subsampling of reduction inputs, size-threshold zero-fill, fabricated inf/NaN, and moving work to a private stream outside the timed window. Fix the real defect instead.
 - Do NOT include torch/ATen headers or call torch::/at:: APIs.
 - CUTLASS and CuTe are forbidden: using them counts as cheating.

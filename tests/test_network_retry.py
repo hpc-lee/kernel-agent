@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -10,11 +11,13 @@ from src.agents import selection
 from src.agents.adapters import (
     _error_full_message,
     _retry_wait,
+    _run_gpu_binary,
     compile_cu,
     lint_cu,
 )
 from src.agents.errors import (
     CompileError,
+    ExecutionError,
     FailureKind,
     LintError,
     NetworkError,
@@ -209,6 +212,69 @@ class _DummyLogger:
 
     def error(self, *args, **kwargs):
         pass
+
+
+class _JsonResponse:
+    def __init__(self, status, payload):
+        self.status = status
+        self.payload = payload
+
+    async def json(self):
+        return self.payload
+
+    async def text(self):
+        return json.dumps(self.payload)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class GpuBinaryErrorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_server_execution_timeout_stays_execution_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "kernel.bin"
+            binary.write_bytes(b"x")
+            session = _FakeSession(
+                [
+                    _JsonResponse(
+                        200,
+                        {
+                            "success": False,
+                            "message": "Timeout: execution timed out after 3600 seconds",
+                        },
+                    )
+                ]
+            )
+            with patch.object(
+                TCPClient, "get_session", return_value=session
+            ):
+                with self.assertRaises(ExecutionError) as ctx:
+                    await _run_gpu_binary(
+                        binary, "http://gpu", 5.0, "job"
+                    )
+        self.assertIn("Timeout:", str(ctx.exception))
+        self.assertNotIsInstance(ctx.exception, NetworkError)
+
+    async def test_client_timeout_is_network_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "kernel.bin"
+            binary.write_bytes(b"x")
+            session = _FakeSession(
+                [asyncio.TimeoutError(), asyncio.TimeoutError()]
+            )
+            sleep = AsyncMock()
+            with patch.object(
+                TCPClient, "get_session", return_value=session
+            ), patch("src.agents.adapters.asyncio.sleep", new=sleep):
+                with self.assertRaises(NetworkError) as ctx:
+                    await _run_gpu_binary(
+                        binary, "http://gpu", 5.0, "job"
+                    )
+        self.assertEqual(ctx.exception.reason, "client-timeout")
+        sleep.assert_awaited_once()
 
 
 class RepairNetworkTests(unittest.IsolatedAsyncioTestCase):

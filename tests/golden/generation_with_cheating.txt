@@ -18,8 +18,11 @@ OPTIMIZATION STRATEGY: algorithmic_changes
 
 Apply the algorithmic change.
 
-STRATEGY FAITHFULNESS CONTRACT:
-Implement EXACTLY the named strategy above. Do not substitute a different strategy or silently drop its central mechanism. If the strategy cannot be applied to this kernel, return the closest faithful implementation and explain the limitation in one comment; do not switch to another idea.
+STRATEGY FIDELITY — this is a contract, not a suggestion:
+- Implement THIS strategy and only this strategy. Do not pick a different or additional optimization you think is better; the selection was made by the loop, not by you.
+- If you believe another strategy would be faster, ignore that belief: a candidate that gains speed through a different mechanism than the named strategy is a FAILED attempt even when it is faster and correct.
+- Do not silently substitute a related technique (e.g. another data-movement or compute path) for the named one, and do not bundle extra optimizations into the same change.
+- If the strategy cannot be applied to this kernel, still produce the closest faithful implementation; the loop's analysis will judge the result — do NOT fall back to an unrelated strategy on your own.
 
 PARAMETERIZE FOR THIS OPERATOR:
 Choose block size, tile depth, unroll factor and launch geometry for THIS operator's dimensions and precision, not for a generic example.
@@ -50,7 +53,6 @@ TARGET GPU:
 A40 / sm_86
 ```
 
-CODE CONTRACT:
 HARD CONSTRAINTS:
 - Keep the exact launch_gpu_implementation signature and parameter types.
 - Return the COMPLETE kernel file; no extra text.
@@ -65,7 +67,6 @@ HARD CONSTRAINTS:
 - Put kernel, __device__ and template definitions at file scope, outside launch_gpu_implementation.
 
 LIBRARY BAN:
-HARD CONSTRAINTS:
 - Implement the operator in CUDA. Do NOT include torch/ATen headers or call torch::/at:: APIs.
 - CUTLASS and CuTe are forbidden: using them counts as cheating.
 - Do NOT call cuBLAS, cuDNN, cuSPARSE, cuFFT, CUTLASS/CuTe, CUB, Thrust, NCCL.

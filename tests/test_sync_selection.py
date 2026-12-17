@@ -140,7 +140,7 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reason"], "cp.async is in the diff")
         self.assertEqual(result["added_apis"], ["cp.async"])
         self.assertEqual(chat.calls, ["mechanism_review"])
-        self.assertIn("DIFF AGAINST BASE", chat.prompts[0])
+        self.assertIn("DIFF (base -> candidate)", chat.prompts[0])
 
         only_comments = await selection.review_mechanism(
             chat=FakeChat([]),

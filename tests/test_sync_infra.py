@@ -165,14 +165,14 @@ class CheatingGuardTests(unittest.TestCase):
             cheating_guard.check("/* ok */ cutlass::gemm g;")
         )
 
-    def test_fp32_precision_contract(self):
-        driver = "auto a = torch::TensorOptions().dtype(torch::kFloat32);\n"
-        reason = cheating_guard.check("__half2 h;", driver)
-        self.assertIsNotNone(reason)
-        self.assertIn("FP32 precision contract", reason)
-        self.assertIsNone(
-            cheating_guard.check("wmma::precision::tf32 x;", driver)
+    def test_check_is_c14_only_and_fp32_contract_lives_in_selection(self):
+        import inspect
+
+        self.assertEqual(
+            list(inspect.signature(cheating_guard.check).parameters), ["code"]
         )
+        self.assertIsNone(cheating_guard.check("__half2 h;"))
+        self.assertIsNone(cheating_guard.check("wmma::precision::tf32 x;"))
 
 
 class LlmEffortTests(unittest.TestCase):

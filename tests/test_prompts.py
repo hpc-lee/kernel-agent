@@ -208,12 +208,7 @@ class PromptBoundaryTests(unittest.TestCase):
             "always provided",
             with_detail,
         )
-        self.assertIn(
-            "no detailed profile is attached; diagnose from the duration "
-            "split and the code",
-            without_detail,
-        )
-        self.assertNotIn("always provided", without_detail)
+        self.assertEqual(with_detail, without_detail)
 
     def test_bottleneck_sections(self):
         prompt = build_bottleneck_prompt(
@@ -521,7 +516,7 @@ class PromptBoundaryTests(unittest.TestCase):
             "re-selecting `algorithmic_changes` is allowed", prompt.text
         )
         self.assertNotIn("Do NOT select it again", prompt.text)
-        self.assertIn("  - algorithmic_changes:", prompt.text)
+        self.assertIn(" - algorithmic_changes:", prompt.text)
 
     def test_prompt_lists_usage_stats_and_allows_reselection(self):
         prompt = build_technique_prompt(
@@ -962,28 +957,14 @@ class PromptBoundaryTests(unittest.TestCase):
         self.assertIn("Do NOT include torch/ATen headers", prompt.text)
         self.assertEqual(prompt.char_count, len(prompt.text))
 
-    def test_diagnose_stage_asks_for_no_code(self):
-        prompt = build_repair_prompt(
-            error_type="COMPILATION ERROR",
-            error_report='no instance of overloaded function "mma_sync"',
-            code=CODE,
-            driver_code=DRIVER,
-            gpu_info=GPU,
-            attempt=1,
-            defect_guidance="Fix the error.",
-            error_kind="compile",
-            stage="diagnose",
-        )
-        self.assertEqual(prompt.name, "diagnose")
-        self.assertIn("STEP:", prompt.text)
-        self.assertIn("CAUSE:", prompt.text)
-        self.assertIn("LINE:", prompt.text)
-        self.assertIn("Do not return code", prompt.text)
-        self.assertNotIn("Return the corrected init.cu code", prompt.text)
-        self.assertNotIn("REPAIR CONTRACT", self.names(prompt))
-        self.assertNotIn("CANDIDATE CODE PITFALLS", self.names(prompt))
+    def test_repair_prompt_has_no_diagnose_stage(self):
+        import inspect
 
-    def test_repair_and_diagnose_omit_every_technique_name(self):
+        self.assertNotIn(
+            "stage", inspect.signature(build_repair_prompt).parameters
+        )
+
+    def test_repair_omits_every_technique_name(self):
         names = set(self.kb._strategy_docs)
         names.update(c.name for c in self.kb.all_combinations())
         error = "cuda_model.cu:10:5: error: bad thing"
@@ -997,10 +978,9 @@ class PromptBoundaryTests(unittest.TestCase):
             defect_guidance="Fix the error.",
             error_kind="compile",
         )
-        for stage in ("diagnose", "repair"):
-            prompt = build_repair_prompt(**common, stage=stage)
-            for name in names:
-                self.assertNotIn(name, prompt.text, f"{stage}: {name}")
+        prompt = build_repair_prompt(**common)
+        for name in names:
+            self.assertNotIn(name, prompt.text, f"repair: {name}")
 
     def test_repair_numerics_explains_driver_format(self):
         prompt = build_repair_prompt(

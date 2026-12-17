@@ -30,8 +30,8 @@ class SyncPromptTests(unittest.TestCase):
             gpu_info="A40",
             ncu_summary=NCU_WITH_ADVICE,
         )
-        self.assertIn("STRATEGY FAITHFULNESS CONTRACT", prompt.text)
-        self.assertIn("PRECISION CONTRACT", prompt.text)
+        self.assertIn("STRATEGY FIDELITY", prompt.text)
+        self.assertIn("HARD CONSTRAINTS", prompt.text)
         self.assertIn("fp16", prompt.text)
         self.assertIn("TF32", prompt.text)
         self.assertNotIn("NCU ADVICE", prompt.text)
@@ -48,63 +48,67 @@ class SyncPromptTests(unittest.TestCase):
         clipped = prompts._clip_code(long_code, 1000)
         self.assertLessEqual(len(clipped), 1000)
         self.assertTrue(clipped.startswith("AAAA"))
-        self.assertIn("code clipped", clipped)
+        self.assertIn("(truncated)", clipped)
         self.assertTrue(clipped.endswith("//END"))
         self.assertEqual(prompts._clip_code("short"), "short")
 
     def test_continuation_prompt_shape(self):
         prompt = prompts.build_continuation_prompt(
-            self.kb,
-            bottleneck="memory_latency_bound",
             technique_name="cp_async_pipelining",
-            diagnosis_reason="why",
-            generation_excerpt="excerpt",
-            code=CODE,
-            base_code=CODE,
-            diff="+x",
-            evidence="- e",
-            driver_code=FP32_DRIVER,
-            gpu_info="A40",
-            ncu_summary=NCU_WITH_ADVICE,
-            attempt_number=1,
-            budget=3,
+            bottleneck="memory_latency_bound",
+            attribution_text="near_miss: the kernel is faster, but not by the margin",
+            mechanism_text="cp_async: found in the compiled code",
+            metric_table="metric | version | this | change",
+            attempt_summary="last attempt: step 1, 1.01x vs version to beat",
+            attempt_diff="@@ -1 +1 @@\n-x\n+y",
+            strategy_text="cp.async pipelines global loads",
+            candidate_evidence="- Route: kernel",
+            candidate_code=CODE,
+            failure_notes="- none",
         )
         for needle in (
             "CAUSE:",
-            "DECISION: CONTINUE: yes|no",
+            "DECISION: CONTINUE: yes or CONTINUE: no",
             "FIX:",
-            "Continuation attempt 1 of 3",
+            "ANALYSIS METHOD",
+            "MECHANISM CHECK",
+            "SOURCE DIFF (base -> candidate)",
         ):
             self.assertIn(needle, prompt.text)
+        self.assertEqual(prompt.name, "continue")
         self.assertNotIn("NCU ADVICE", prompt.text)
 
     def test_commit_audit_and_mechanism_review_prompts(self):
         audit = prompts.build_commit_audit_prompt(
-            self.kb,
-            strategy_name="cp_async_pipelining",
-            reported_strategy="cp_async_pipelining",
-            witness_text="any cp_async",
-            sass_features="cp_async: false",
-            metric_table="DRAM throughput | 50 | 50 | 0",
-            evidence="- e",
-            code=CODE,
-            driver_code=FP32_DRIVER,
-            gpu_info="A40",
-            rule_verdict="MISMATCH",
+            technique_name="cp_async_pipelining",
+            bottleneck="memory_bandwidth_saturated",
+            speedup=1.25,
+            rule_audit="witness absent: MISMATCH",
+            candidate_features={"cp_async": False, "tma_tensor": True},
+            base_features={"cp_async": True},
+            newcomers=["tma_tensor"],
+            relabel_candidates=["tma_async_copy", "cp_async_pipelining"],
+            strategy_text="pipeline the loads",
+            attempt_diff="+ cp.async;",
+            candidate_evidence="- Route: kernel",
+            metric_table="DRAM throughput | 50 | 60 | +10",
         )
         self.assertIn("STRATEGY:", audit.text)
         self.assertIn("EVIDENCE:", audit.text)
+        self.assertIn("KEEP:", audit.text)
         self.assertIn("MISMATCH", audit.text)
+        self.assertEqual(audit.name, "commit_audit")
         review = prompts.build_mechanism_review_prompt(
-            self.kb,
-            strategy_name="cp_async_pipelining",
-            witness_text="any cp_async",
-            sass_features="cp_async: false",
-            source_code=CODE,
-            evidence="- e",
+            technique_name="cp_async_pipelining",
+            strategy_text="pipeline the loads",
+            diff_text="@@ -1 +1 @@\n-x\n+cp.async",
+            diff_stat="+1/-1 lines",
         )
-        self.assertIn("VERDICT: IMPLEMENTED|NOT_IMPLEMENTED|UNCLEAR", review.text)
-        self.assertIn("REASON:", review.text)
+        self.assertIn("IMPLEMENTED", review.text)
+        self.assertIn("NOT_IMPLEMENTED", review.text)
+        self.assertIn("UNCLEAR", review.text)
+        self.assertIn("DIFF (base -> candidate)", review.text)
+        self.assertEqual(review.name, "mechanism_review")
 
 
 if __name__ == "__main__":

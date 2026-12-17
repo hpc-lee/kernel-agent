@@ -5,7 +5,6 @@ from pathlib import Path
 from src.agents.errors import ProtocolError
 from src.agents.protocol import (
     find_kernel_launch_header,
-    find_kernel_names,
     has_passed,
     parse_bench_e2e_ms,
 )
@@ -43,33 +42,6 @@ class PassedAndBenchTests(unittest.TestCase):
 
 
 class KernelNameAndHeaderTests(unittest.TestCase):
-    def test_find_kernel_names(self):
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".cu", delete=False
-        ) as handle:
-            handle.write(
-                "__global__ void k1(float* x) {}\n"
-                "int main() { k2<<<1, 1>>>(); return 0; }\n"
-            )
-            path = Path(handle.name)
-        try:
-            names = set(find_kernel_names(path))
-        finally:
-            path.unlink(missing_ok=True)
-        self.assertEqual(names, {"k1", "k2"})
-
-    def test_find_missing_kernel_names(self):
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".cu", delete=False
-        ) as handle:
-            handle.write("int main() { return 0; }\n")
-            path = Path(handle.name)
-        try:
-            with self.assertRaises(ProtocolError):
-                find_kernel_names(path)
-        finally:
-            path.unlink(missing_ok=True)
-
     def test_find_launch_header(self):
         header = "void launch_gpu_implementation(float* a, int n);"
         self.assertEqual(find_kernel_launch_header(header), header)
