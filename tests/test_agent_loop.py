@@ -812,9 +812,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fallback:", row["message"])
         self.assertIn("no LLM answer", row["message"])
 
-    async def test_empty_generation_continues_without_a_technique_failure(self):
+    async def test_empty_generation_retries_same_step_without_failure(self):
         await self._initialize()
-        self.agent.num_iterations = 2
+        self.agent.num_iterations = 1
         empty = NoResponseError("empty answer")
         empty.kb_stop = "empty-response"
         patches = self._loop_patches(
@@ -826,16 +826,21 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.selection.generate", new=generate
         ), patches[4]:
             await self.agent.run()
+        self.assertEqual(generate.await_count, 2)
         self.assertEqual(self.agent.techniques.fails, {})
-        event = json.loads(
-            (self.folder / "error_events.jsonl").read_text(encoding="utf-8")
-        )
-        self.assertEqual(event["stage"], "generate_llm")
+        events = [
+            json.loads(line)
+            for line in (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(events[-1]["stage"], "generate_llm")
+        self.assertEqual(events[-1]["error_kind"], "llm-service")
         self.assertEqual(self.agent.version_count, 2)
 
-    async def test_request_timeout_fault_ends_the_step_but_continues(self):
+    async def test_request_timeout_fault_retries_same_step(self):
         await self._initialize()
-        self.agent.num_iterations = 2
+        self.agent.num_iterations = 1
         timeout = NoResponseError("request timeout")
         timeout.kb_stop = "request-timeout"
         patches = self._loop_patches(
@@ -847,20 +852,23 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.selection.generate", new=generate
         ), patches[4]:
             await self.agent.run()
+        self.assertEqual(generate.await_count, 2)
         self.assertEqual(self.agent.techniques.fails, {})
-        first_step = [
+        step1_rows = [
             json.loads(line)
             for line in (self.folder / "optimization_log.jsonl")
             .read_text(encoding="utf-8")
             .splitlines()
             if json.loads(line)["step"] == 1
-        ][-1]
-        self.assertIn("LLM request timed out", first_step["message"])
+        ]
+        self.assertTrue(
+            any("LLM request timed out" in row["message"] for row in step1_rows)
+        )
         self.assertEqual(self.agent.version_count, 2)
 
     async def test_direction_request_timeout_does_not_trip_the_limit(self):
         await self._initialize()
-        self.agent.num_iterations = 2
+        self.agent.num_iterations = 1
         timeout = NoResponseError("request timeout")
         timeout.kb_stop = "request-timeout"
         patches = self._loop_patches(
@@ -872,7 +880,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             "src.agents.selection.diagnose", new=diagnose
         ), patches[2], patches[3], patches[4]:
             await self.agent.run()
+        self.assertEqual(diagnose.await_count, 2)
         self.assertEqual(self.agent.faults.direction, 0)
+        self.assertEqual(self.agent.faults.outage.count, 1)
         self.assertEqual(self.agent.version_count, 2)
 
     async def test_direction_llm_fault_is_not_a_compile_error(self):
@@ -880,18 +890,23 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.agent.num_iterations = 1
         empty = NoResponseError("empty answer")
         empty.kb_stop = "empty-response"
-        patches = self._loop_patches(AsyncMock(return_value=choice()), [])
-        diagnose = AsyncMock(side_effect=[empty])
+        patches = self._loop_patches(
+            AsyncMock(return_value=choice()),
+            [validation("candidate", 0.5)],
+        )
+        diagnose = AsyncMock(side_effect=[empty, diagnosis()])
         with patches[0], patch(
             "src.agents.selection.diagnose", new=diagnose
         ), patches[2], patches[3], patches[4]:
             await self.agent.run()
+        self.assertEqual(diagnose.await_count, 2)
         event = json.loads(
             (self.folder / "error_events.jsonl")
             .read_text(encoding="utf-8")
             .splitlines()[-1]
         )
         self.assertEqual(event["stage"], "direction_llm")
+        self.assertEqual(event["error_kind"], "llm-service")
         self.assertNotIn("COMPILATION", event["error_type"])
         self.assertIn("DIRECTION", event["error_type"])
         rows = [
@@ -901,8 +916,10 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             .splitlines()
             if json.loads(line)["step"] == 1
         ]
-        self.assertIn("no direction chosen", rows[-1]["message"])
-        self.assertNotIn("repair", rows[-1]["message"])
+        self.assertTrue(
+            any("no direction chosen" in row["message"] for row in rows)
+        )
+        self.assertNotIn("repair", rows[0]["message"])
 
     async def test_failed_step_logs_the_real_stop_reason_and_repair_count(self):
         """Through the real repair loop: three identical errors, two repairs."""
@@ -1161,12 +1178,18 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fails, {})
 
     async def test_failed_repair_request_is_not_a_technique_failure(self):
+        from src.agents.errors import ServiceUnavailableAbort
         from tests.test_selection import FakeEvaluator
 
         chat = AsyncMock()
         chat.complete.side_effect = RuntimeError("Exceeded max retries")
-        fails = await self._one_real_repair_step(FakeEvaluator(fail_times=99), chat)
-        self.assertEqual(fails, {})
+        with self.assertRaises(ServiceUnavailableAbort):
+            await self._one_real_repair_step(
+                FakeEvaluator(fail_times=99), chat
+            )
+        self.assertNotIn(
+            "algorithmic_changes", self.agent.techniques.fails
+        )
 
     async def test_genuine_repair_failures_still_count(self):
         """Budget used up and a repeated error are real technique failures."""

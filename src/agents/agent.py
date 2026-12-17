@@ -2295,9 +2295,11 @@ class KernelAgent:
             return measurement, diagnosis, choice, shortlist_note
         except Exception as exc:
             report = extract_error_report(exc)
-            if selection.stopped_on_llm_fault(exc):
+            if selection.stopped_on_llm_fault(exc) and getattr(
+                exc, "kb_stop", ""
+            ) != "parse-error":
                 # A budget/empty-reply fault says nothing about whether
-                # the direction itself is workable; end this step only.
+                # the direction itself is workable; retry this step.
                 self.faults.direction = 0
                 stop_text = selection.repair_stop_text(exc, "direction")
                 artifacts.log_error(
@@ -2305,7 +2307,7 @@ class KernelAgent:
                     step=self.step_count,
                     attempt=None,
                     stage="direction_llm",
-                    error_kind="llm",
+                    error_kind="llm-service",
                     error_type=selection.direction_error_type(exc),
                     raw_error=str(exc),
                     report=report,
@@ -2323,8 +2325,9 @@ class KernelAgent:
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {stop_text}",
                     )
-                self._save_state(self.step_count + 1)
-                return None
+                self._note_service_outage(self.step_count)
+                self._save_state(self.step_count)
+                return "retry"
             if isinstance(exc, NetworkError):
                 # A service outage is not a direction failure: retry the
                 # same step without spending its budget.
@@ -2583,7 +2586,10 @@ class KernelAgent:
                 )
         except Exception as exc:
             report = extract_error_report(exc)
-            if isinstance(exc, NetworkError):
+            if isinstance(exc, NetworkError) or (
+                selection.stopped_on_llm_fault(exc)
+                and getattr(exc, "kb_stop", "") != "parse-error"
+            ):
                 # The candidate was generated but never judged; retry the
                 # same step without spending its budget.
                 self.tried_on_version.discard(choice.name)
@@ -2591,8 +2597,16 @@ class KernelAgent:
                     self.folder,
                     step=self.step_count,
                     attempt=None,
-                    stage=f"{step_phase}_network",
-                    error_kind="network",
+                    stage=(
+                        f"{step_phase}_network"
+                        if isinstance(exc, NetworkError)
+                        else f"{step_phase}_llm"
+                    ),
+                    error_kind=(
+                        "network"
+                        if isinstance(exc, NetworkError)
+                        else "llm-service"
+                    ),
                     error_type=classify_error(exc),
                     raw_error=str(exc),
                     report=report,
