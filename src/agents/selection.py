@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, replace as dc_replace
+from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -226,6 +226,9 @@ class Measurement:
     probe_ok: bool
     evidence: str
     ncu_kernels: tuple[str, ...] = ()
+    features: dict = field(default_factory=dict)
+    features_ok: bool = False
+    opcode_counts: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -630,6 +633,9 @@ async def measure_and_route(
             f"ncu_driver.cpp not found next to {driver_path}; profiling driver.cpp"
         )
 
+    features = {}
+    features_ok = False
+    opcode_counts = {}
     try:
         durations = await profiler.profile_kernel_durations(binary_path, step_input)
         if not durations:
@@ -741,6 +747,20 @@ async def measure_and_route(
             )
         if route == Route.KERNEL and not profiles:
             evidence += "- NCU detail: unavailable\n"
+        try:
+            sass_text = mechanism.dump_sass(binary_path)
+        except Exception:
+            sass_text = None
+        if sass_text:
+            report = mechanism.detect_from_sass(sass_text)
+            features = mechanism.confirm_features(
+                report.features,
+                mechanism.source_features(current_code),
+            )
+            opcode_counts = mechanism.opcode_counts_of(
+                binary_path, dump=lambda _: sass_text
+            )
+            features_ok = True
     finally:
         Path(binary_path).unlink(missing_ok=True)
 
@@ -756,6 +776,9 @@ async def measure_and_route(
         probe_ok=True,
         evidence=evidence,
         ncu_kernels=tuple(ncu_kernels),
+        features=features,
+        features_ok=features_ok,
+        opcode_counts=opcode_counts,
     )
 
 
@@ -798,6 +821,9 @@ async def observe_candidate(
     kb=None,
     base_features=None,
     base_opcode_counts=None,
+    chat=None,
+    base_kernels=(),
+    kb_members=None,
 ) -> dict:
     """Record one validated candidate's mechanism, diff, profile, and verdict.
 
@@ -807,6 +833,8 @@ async def observe_candidate(
     first candidate; ``bottleneck``, ``base_summary`` and ``gate`` let the
     record say why the candidate did or did not clear the gate.
     """
+    if kb is None:
+        kb = kb_members
     try:
         expected = mechanism.expected_features(
             strategy, members=_combination_members(kb)
@@ -913,6 +941,32 @@ async def observe_candidate(
             attribution.parse_metrics(profile["ncu_summary"]),
         )
     moved = attribution.moved_metrics(deltas, expected_metrics)
+    if chat is not None and not report.expected:
+        try:
+            review = await review_mechanism(
+                kb=kb,
+                chat=chat,
+                strategy=strategy,
+                witness=specs if specs is not None else (),
+                report=report,
+                source_code=code,
+                evidence=base_summary or (profile or {}).get("evidence", ""),
+                gpu_info="",
+                folder=folder,
+                step=step,
+                logger=logger,
+            )
+            source_review.update(
+                {
+                    "verdict": (review or {}).get("verdict", "UNCLEAR"),
+                    "reason": (review or {}).get("reason", ""),
+                }
+            )
+        except Exception as exc:
+            logger.warning(
+                f"Step {step}: source review failed "
+                f"({type(exc).__name__}: {exc})"
+            )
     verdict = attribution.Attribution("measured", "not classified", {}, deltas)
     if gate > 0:
         verdict = attribution.classify(
@@ -1477,6 +1531,7 @@ async def generate(
     attempt_diff: str = "",
     attempt_close: Optional[bool] = None,
     reference_text: str = "",
+    continuation_analysis: str = "",
     failure_notes: str = "",
 ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
@@ -1501,6 +1556,7 @@ async def generate(
         attempt_context=attempt_context,
         attempt_diff=attempt_diff,
         attempt_close=attempt_close,
+        continuation_analysis=continuation_analysis,
         failure_notes=failure_notes,
     )
     text = await chat.complete(

@@ -113,10 +113,10 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             state.initial_e2e, self.agent.initial_e2e
         )
-        self.assertEqual(state.ncu_failures, self.agent.ncu_failures)
+        self.assertEqual(state.ncu_failures, self.agent.faults.ncu)
         self.assertEqual(
             state.ncu_deterministic_failures,
-            self.agent.ncu_deterministic_failures,
+            self.agent.faults.ncu_deterministic,
         )
         self.assertEqual(state.attempts, self.agent.attempts)
         self.assertTrue(
@@ -255,10 +255,10 @@ class ResumeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.version_count, 1)
         # The soft statistics are replayed from optimization_log.jsonl.
         self.assertEqual(
-            resumed.technique_attempts,
+            resumed.techniques.attempts,
             {"algorithmic_changes": 1, "stream_compaction": 1},
         )
-        self.assertEqual(resumed.technique_fails, {})
+        self.assertEqual(resumed.techniques.fails, {})
         self.assertEqual(
             resumed.tried_on_version,
             {"algorithmic_changes", "stream_compaction"},

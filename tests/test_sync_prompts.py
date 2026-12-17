@@ -71,7 +71,7 @@ class SyncPromptTests(unittest.TestCase):
         )
         for needle in (
             "CAUSE:",
-            "DECISION: CONTINUE yes|no",
+            "DECISION: CONTINUE: yes|no",
             "FIX:",
             "Continuation attempt 1 of 3",
         ):

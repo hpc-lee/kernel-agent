@@ -1352,6 +1352,7 @@ def build_generation_prompt(
     attempt_context: str = "",
     attempt_diff: str = "",
     attempt_close: Optional[bool] = None,
+    continuation_analysis: str = "",
     failure_notes: str = "",
 ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
@@ -1409,6 +1410,17 @@ def build_generation_prompt(
         _section(
             "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",
             attempt_context,
+        ),
+        _section(
+            "CONTINUATION FIX",
+            (
+                "The previous candidate with this strategy did not clear the "
+                "commit gate. The deep analysis named the defect and the "
+                "concrete fix below; apply it in this attempt:\n"
+                + continuation_analysis
+            )
+            if continuation_analysis
+            else "",
         ),
         _section(
             "RECENT FAILURES ON THIS OPERATOR",
@@ -1787,18 +1799,27 @@ def _format_problem(issue: str) -> str:
 
 
 def build_continuation_prompt(
-    kb: KnowledgeBase,
+    kb: KnowledgeBase | None = None,
     *,
-    bottleneck: str,
     technique_name: str,
-    diagnosis_reason: str,
-    generation_excerpt: str,
-    code: str,
-    base_code: str,
-    diff: str,
-    evidence: str,
-    driver_code: str,
-    gpu_info: str,
+    bottleneck: str,
+    attribution_text: str = "",
+    mechanism_text: str = "",
+    metric_table: str = "",
+    attempt_summary: str = "",
+    attempt_diff: str = "",
+    strategy_text: str = "",
+    candidate_evidence: str = "",
+    candidate_code: str = "",
+    failure_notes: str = "",
+    diagnosis_reason: str = "",
+    generation_excerpt: str = "",
+    code: str = "",
+    base_code: str = "",
+    diff: str = "",
+    evidence: str = "",
+    driver_code: str = "",
+    gpu_info: str = "",
     ncu_summary: str = "",
     commit_rule: str = "",
     reference_text: str = "",
@@ -1810,6 +1831,9 @@ def build_continuation_prompt(
     The answer decides whether the same strategy gets another generation
     round (CONTINUE yes) and carries the concrete FIX into that round.
     """
+    strategy_body = strategy_text or generation_excerpt
+    shown_diff = attempt_diff or diff
+    shown_candidate = candidate_code or code
     sections = [
         _section(
             "ROLE",
@@ -1823,31 +1847,48 @@ def build_continuation_prompt(
             f"- Bottleneck: {bottleneck}\n"
             f"- Why this bottleneck: {diagnosis_reason or 'unknown'}\n"
             f"- Strategy: {technique_name}\n"
-            f"- Strategy document:\n{generation_excerpt}\n"
+            f"- Strategy document:\n{strategy_body}\n"
             f"- Continuation attempt {attempt_number} of {budget}.",
         ),
+        _section("ATTRIBUTION", attribution_text),
+        _section("MECHANISM CHECK", mechanism_text),
+        _section("METRIC TABLE", metric_table),
+        _section("ATTEMPT SUMMARY", attempt_summary),
         _section("COMMIT RULE", commit_rule),
         _section(
             "MEASURED EVIDENCE",
-            (evidence or "- (not provided)")
-            + (f"\n{reference_text}" if reference_text else ""),
+            "\n".join(
+                part
+                for part in (evidence, candidate_evidence, reference_text)
+                if part
+            )
+            or "- (not provided)",
         ),
+        _section("FAILURE NOTES", failure_notes),
         _section(
             "NCU PROFILE",
             f"```\n{_profile_without_advice(ncu_summary)}\n```"
             if ncu_summary
             else "",
         ),
-        _section("DIFF OF THIS ATTEMPT", diff or "(no diff available)"),
-        _section("BASE KERNEL", _clip_code(base_code)),
-        _section("CANDIDATE KERNEL", _clip_code(code)),
-        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
+        _section(
+            "DIFF OF THIS ATTEMPT", shown_diff or "(no diff available)"
+        ),
+        _section("BASE KERNEL", _clip_code(base_code) if base_code else ""),
+        _section(
+            "CANDIDATE KERNEL",
+            _clip_code(shown_candidate) if shown_candidate else "",
+        ),
+        _section(
+            "TEST HARNESS CONTRACT",
+            _harness_contract_text(driver_code) if driver_code else "",
+        ),
         _section("TARGET GPU", f"```\n{gpu_info}\n```" if gpu_info else ""),
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
             "CAUSE: <2-4 sentences on why the candidate did not beat the gate>\n"
-            "DECISION: CONTINUE yes|no\n"
+            "DECISION: CONTINUE: yes|no\n"
             "FIX: <concrete edit instructions for the next attempt; empty when DECISION is no>\n"
             "Use exactly these keys, one per line; no markdown fences.",
         ),
@@ -1856,46 +1897,94 @@ def build_continuation_prompt(
 
 
 def build_commit_audit_prompt(
-    kb: KnowledgeBase,
+    kb: KnowledgeBase | None = None,
     *,
-    strategy_name: str,
-    reported_strategy: str,
-    witness_text: str,
-    sass_features: str,
-    metric_table: str,
-    evidence: str,
-    code: str,
-    driver_code: str,
-    gpu_info: str,
+    technique_name: str = "",
+    bottleneck: str = "",
+    speedup: float | None = None,
+    rule_audit: str = "",
+    candidate_features=None,
+    base_features=None,
+    newcomers=(),
+    relabel_candidates=(),
+    strategy_text: str = "",
+    attempt_diff: str = "",
+    candidate_evidence: str = "",
+    metric_table: str = "",
+    strategy_name: str = "",
+    reported_strategy: str = "",
+    witness_text: str = "",
+    sass_features: str = "",
+    evidence: str = "",
+    code: str = "",
+    driver_code: str = "",
+    gpu_info: str = "",
     rule_verdict: str = "",
 ) -> Prompt:
     """Deep audit when the deterministic commit-audit channels disagree."""
+    claimed = technique_name or reported_strategy or strategy_name
+    candidates = list(relabel_candidates or ())
+    newcomer_text = ", ".join(str(name) for name in (newcomers or ())) or "(none)"
+
+    def _feature_text(mapping) -> str:
+        if not isinstance(mapping, dict) or not mapping:
+            return "(none)"
+        return "\n".join(
+            f"- {name}: {'yes' if value else 'no'}"
+            for name, value in sorted(mapping.items())
+        )
+
+    claim_lines = [
+        f"- Reported strategy: {claimed or '(unknown)'}",
+        f"- Bottleneck: {bottleneck or '(unknown)'}",
+        f"- Rule verdict: {rule_verdict or 'MISMATCH'}",
+    ]
+    if speedup is not None:
+        claim_lines.append(f"- Measured speedup: {speedup:.3f}x")
     sections = [
         _section(
             "ROLE",
             "You are auditing an optimization claim. The deterministic "
-            "commit-audit rules (SASS witness, NCU metrics, cross-attribution) "
-            "did not agree with the reported strategy. Decide which strategy "
-            "the code actually implements, or not_applied.",
+            "commit-audit rules did not confirm the reported strategy. "
+            "Decide whether the claimed strategy stands or which known "
+            "strategy the code actually implements.",
+        ),
+        _section("CLAIM", "\n".join(claim_lines)),
+        _section("RULE AUDIT", rule_audit),
+        _section("STRATEGY REFERENCE", strategy_text),
+        _section(
+            "RELABEL CANDIDATES",
+            ", ".join(str(name) for name in candidates)
+            if candidates
+            else "(none)",
         ),
         _section(
-            "CLAIM",
-            f"- Reported strategy: {reported_strategy or strategy_name}\n"
-            f"- Rule verdict: {rule_verdict or 'MISMATCH'}",
+            "FEATURE DIFF",
+            f"Candidate features:\n{_feature_text(candidate_features)}\n\n"
+            f"Base features:\n{_feature_text(base_features)}\n\n"
+            f"Newcomers not in the claimed witness: {newcomer_text}",
         ),
-        _section("MECHANISM WITNESS", witness_text or "(no witness recorded)"),
-        _section("SASS FEATURES", sass_features or "(no SASS dump available)"),
+        _section("MECHANISM WITNESS", witness_text),
+        _section("SASS FEATURES", sass_features),
+        _section("ATTEMPT DIFF", attempt_diff),
+        _section("CANDIDATE EVIDENCE", candidate_evidence),
         _section("PROFILE DELTAS", metric_table or "(no comparable metrics)"),
         _section("MEASURED EVIDENCE", evidence or "- (not provided)"),
-        _section("KERNEL CODE", _clip_code(code)),
-        _section("TEST HARNESS CONTRACT", _harness_contract_text(driver_code)),
+        _section("KERNEL CODE", _clip_code(code) if code else ""),
+        _section(
+            "TEST HARNESS CONTRACT",
+            _harness_contract_text(driver_code) if driver_code else "",
+        ),
         _section("TARGET GPU", f"```\n{gpu_info}\n```" if gpu_info else ""),
         _section(
             "RESPONSE FORMAT",
             "Respond STRICTLY in this format (no other text):\n"
-            "STRATEGY: <strategy name from the knowledge base that the code actually implements, or not_applied>\n"
-            "EVIDENCE: <2-4 sentences citing the SASS features and metrics>\n"
-            "Use exactly these keys, one per line; no markdown fences.",
+            "KEEP: <claimed strategy name>   (when the claim stands)\n"
+            "or\n"
+            "STRATEGY: <one candidate strategy name from RELABEL CANDIDATES>\n"
+            "EVIDENCE: <2-4 sentences citing the features, diff and metrics>\n"
+            "Put the chosen header on the first line and EVIDENCE on the next "
+            "line; no markdown fences.",
         ),
     ]
     return _make_prompt("commit_audit", sections)

@@ -86,28 +86,28 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_ncu_error_does_not_consume_direction_failures(self):
         await self._initialize()
         self.agent.num_iterations = 1
-        self.agent.direction_failures = 2
-        self.agent.ncu_failures = 0
-        self.agent.technique_fails = {"algorithmic_changes": 1}
+        self.agent.faults.direction = 2
+        self.agent.faults.ncu = 0
+        self.agent.techniques.fails = {"algorithmic_changes": 1}
         with patch(
             "src.agents.selection.measure_and_route",
             new=AsyncMock(side_effect=NcuError("NCU exploded")),
         ):
             await self.agent.run()
-        self.assertEqual(self.agent.direction_failures, 0)
-        self.assertEqual(self.agent.ncu_failures, 1)
-        self.assertEqual(self.agent.ncu_deterministic_failures, 0)
+        self.assertEqual(self.agent.faults.direction, 0)
+        self.assertEqual(self.agent.faults.ncu, 1)
+        self.assertEqual(self.agent.faults.ncu_deterministic, 0)
         self.assertEqual(self.agent.step_count, 1)
         self.assertEqual(
-            self.agent.technique_fails, {"algorithmic_changes": 1}
+            self.agent.techniques.fails, {"algorithmic_changes": 1}
         )
         self.assertEqual(load_state(self.folder).ncu_failures, 1)
 
     async def test_deterministic_ncu_failure_is_counted_separately(self):
         await self._initialize()
         self.agent.num_iterations = 2
-        self.agent.ncu_failures = 0
-        self.agent.ncu_deterministic_failures = 0
+        self.agent.faults.ncu = 0
+        self.agent.faults.ncu_deterministic = 0
         with patch(
             "src.agents.selection.measure_and_route",
             new=AsyncMock(
@@ -117,8 +117,8 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             await self.agent.run()
-        self.assertEqual(self.agent.ncu_failures, 2)
-        self.assertEqual(self.agent.ncu_deterministic_failures, 2)
+        self.assertEqual(self.agent.faults.ncu, 2)
+        self.assertEqual(self.agent.faults.ncu_deterministic, 2)
         state = load_state(self.folder)
         self.assertEqual(state.ncu_failures, 2)
         self.assertEqual(state.ncu_deterministic_failures, 2)
@@ -136,9 +136,9 @@ class NcuFailureTests(unittest.IsolatedAsyncioTestCase):
             "instrumentation unavailable, not a direction fault",
             str(caught.exception),
         )
-        self.assertEqual(self.agent.ncu_failures, 20)
+        self.assertEqual(self.agent.faults.ncu, 20)
         self.assertEqual(self.agent.step_count, 20)
-        self.assertEqual(self.agent.direction_failures, 0)
+        self.assertEqual(self.agent.faults.direction, 0)
 
 
 if __name__ == "__main__":

@@ -218,6 +218,63 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
 
 
+    async def test_observe_candidate_source_review_without_witness(self):
+        code = "typedef float T; __global__ void k(){}"
+        review = AsyncMock(
+            return_value={
+                "verdict": "IMPLEMENTED",
+                "reason": "vectorized loads are present",
+            }
+        )
+        with patch(
+            "src.agents.selection.measure_and_route",
+            new=AsyncMock(side_effect=RuntimeError("profile down")),
+        ), patch(
+            "src.agents.selection.mechanism.detect",
+            return_value=SimpleNamespace(
+                sass_ok=False,
+                features={"vec4": False},
+                expected=(),
+                delivered=None,
+                to_dict=lambda: {
+                    "sass_ok": False,
+                    "features": {"vec4": False},
+                    "expected": [],
+                    "delivered": None,
+                },
+            ),
+        ), patch(
+            "src.agents.selection.review_mechanism", new=review
+        ):
+            record = await selection.observe_candidate(
+                folder=self.folder,
+                step=1,
+                strategy="algorithmic_changes",
+                kind="single",
+                code=code,
+                base_code="base",
+                base_id="V0",
+                base_path="V0/init.cu",
+                base_e2e=1.0,
+                incumbent_e2e=1.0,
+                e2e_ms=0.98,
+                binary_path=Path("/tmp/fake.bin"),
+                driver_path=Path("/tmp/driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=None,
+                logger=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None),
+                bottleneck="memory_bandwidth_saturated",
+                gate=1.05,
+                chat=object(),
+            )
+        self.assertEqual(review.await_count, 1)
+        self.assertEqual(record["source_review"].get("verdict"), "IMPLEMENTED")
+        self.assertEqual(
+            record["source_review"].get("reason"),
+            "vectorized loads are present",
+        )
+
     def test_first_fresh_prefers_untried_entries(self):
         entries = ["used", "fresh", "other"]
         history = {"used": {"attempts": 2}}

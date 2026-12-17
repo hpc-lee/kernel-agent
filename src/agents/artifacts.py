@@ -72,7 +72,7 @@ def log_step(
     step: int,
     bottleneck,
     technique,
-    success: bool,
+    success: bool | None = None,
     message: str,
     retry=None,
     retry_max=None,
@@ -91,6 +91,8 @@ def log_step(
     """
     if outcome not in STEP_OUTCOMES:
         raise ValueError(f"invalid step outcome: {outcome!r}")
+    if success is None:
+        success = outcome in (STEP_COMMITTED, STEP_NO_COMMIT)
     if attempts is None and retry is not None:
         attempts = int(retry) + 1
     append_jsonl(

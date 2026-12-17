@@ -297,12 +297,12 @@ def reference_parity_reason(
 
 
 def stop_reason(
-    *,
     ncu_summary: str,
-    kernel_share: Optional[float],
     current_e2e: Optional[float],
     reference_ms: Optional[float],
-    stale_rounds: int,
+    *,
+    kernel_share: Optional[float] = None,
+    stale_rounds: int = 0,
 ) -> str:
     """Three-way consensus stop: saturation + reference + stale rounds."""
     if kernel_share is None or kernel_share < KERNEL_SHARE_FLOOR:
