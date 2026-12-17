@@ -42,24 +42,34 @@ class ArtifactTests(unittest.TestCase):
             step=2,
             bottleneck="b",
             technique="t",
-            success=False,
             outcome=artifacts.STEP_NO_CANDIDATE,
+            attempts=4,
             message="failed",
-            retry=3,
-            retry_max=10,
         )
         entry = json.loads(
             (self.folder / "optimization_log.jsonl").read_text(encoding="utf-8")
         )
+        self.assertEqual(
+            set(entry),
+            {
+                "time",
+                "step",
+                "bottleneck",
+                "technique",
+                "outcome",
+                "attempts",
+                "e2e_ms",
+                "speedup",
+                "message",
+            },
+        )
         self.assertEqual(entry["step"], 2)
-        self.assertEqual(entry["retry"], 3)
-        self.assertEqual(entry["retry_max"], 10)
+        self.assertEqual(entry["attempts"], 4)
         self.assertEqual(entry["bottleneck"], "b")
-        self.assertFalse(entry["success"])
-        # A failed step has no measurement and no failure-kind string.
-        self.assertIsNone(entry["failure_kind"])
+        self.assertEqual(entry["outcome"], "no_candidate")
         self.assertIsNone(entry["e2e_ms"])
         self.assertIsNone(entry["speedup"])
+        self.assertEqual(entry["message"], "failed")
         # Kernel/non-kernel timings remain version-only data.
         for key in ("kernel_ms", "non_kernel_ms"):
             self.assertNotIn(key, entry)
@@ -70,8 +80,8 @@ class ArtifactTests(unittest.TestCase):
             step=1,
             bottleneck="b",
             technique="t",
-            success=True,
             outcome=artifacts.STEP_COMMITTED,
+            attempts=1,
             message="committed",
             e2e_ms=0.8,
             speedup=1.2,

@@ -301,8 +301,8 @@ def stop_reason(
     current_e2e: Optional[float],
     reference_ms: Optional[float],
     *,
-    kernel_share: Optional[float] = None,
-    stale_rounds: int = 0,
+    stale_rounds: int,
+    kernel_share: Optional[float],
 ) -> str:
     """Three-way consensus stop: saturation + reference + stale rounds."""
     if kernel_share is None or kernel_share < KERNEL_SHARE_FLOOR:

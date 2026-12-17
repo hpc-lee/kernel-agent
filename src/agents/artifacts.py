@@ -72,44 +72,31 @@ def log_step(
     step: int,
     bottleneck,
     technique,
-    success: bool | None = None,
-    message: str,
-    retry=None,
-    retry_max=None,
-    outcome: str = "",
-    failure_kind: str | None = None,
+    outcome: str,
+    attempts: int = 0,
     e2e_ms: float | None = None,
     speedup: float | None = None,
-    attempts: int | None = None,
+    message: str = "",
 ) -> None:
     """Append one optimization_log row.
 
-    Every step records its candidate's measured ``e2e_ms`` and ``speedup``;
-    failed or aborted paths leave both null.  Kernel and non-kernel times
-    remain version-only data in versions.jsonl (see ``log_version``).
-    ``failure_kind`` is null on rows without a failure.
+    Every step records its outcome and attempt count; measured fields stay
+    null for rows without a candidate. Kernel and non-kernel times remain
+    version-only data in versions.jsonl (see ``log_version``).
     """
     if outcome not in STEP_OUTCOMES:
         raise ValueError(f"invalid step outcome: {outcome!r}")
-    if success is None:
-        success = outcome in (STEP_COMMITTED, STEP_NO_COMMIT)
-    if attempts is None and retry is not None:
-        attempts = int(retry) + 1
     append_jsonl(
         Path(folder) / "optimization_log.jsonl",
         {
             "time": now_str(),
             "step": step,
-            "retry": retry,
-            "retry_max": retry_max,
             "bottleneck": bottleneck,
             "technique": technique,
-            "success": success,
             "outcome": outcome,
-            "failure_kind": failure_kind,
+            "attempts": attempts,
             "e2e_ms": e2e_ms,
             "speedup": speedup,
-            "attempts": attempts,
             "message": message,
         },
     )

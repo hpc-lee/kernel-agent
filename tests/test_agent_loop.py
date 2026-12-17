@@ -364,7 +364,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("UNVERIFIED", measured[0]["message"])
         self.assertEqual(measured[0]["e2e_ms"], 0.5)
         self.assertAlmostEqual(measured[0]["speedup"], 2.0)
-        self.assertIsNone(measured[0]["failure_kind"])
+        self.assertNotIn("failure_kind", measured[0])
         for key in ("kernel_ms", "non_kernel_ms", "verified"):
             self.assertNotIn(key, measured[0])
 
@@ -405,7 +405,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(step0)
         self.assertEqual(step0[-1]["e2e_ms"], 1.0)
         self.assertIsNone(step0[-1]["speedup"])
-        self.assertIsNone(step0[-1]["failure_kind"])
+        self.assertNotIn("failure_kind", step0[-1])
         for key in ("kernel_ms", "non_kernel_ms", "verified"):
             self.assertNotIn(key, step0[-1])
 
@@ -636,13 +636,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         failed = next(row for row in rows if row["outcome"] == "no_candidate")
         self.assertEqual(committed["e2e_ms"], 0.5)
         self.assertAlmostEqual(committed["speedup"], 2.0)
-        self.assertIsNone(committed["failure_kind"])
+        self.assertNotIn("failure_kind", committed)
         self.assertEqual(no_commit["e2e_ms"], 0.99)
         self.assertAlmostEqual(no_commit["speedup"], 0.5 / 0.99)
-        self.assertIsNone(no_commit["failure_kind"])
+        self.assertNotIn("failure_kind", no_commit)
         self.assertIsNone(failed["e2e_ms"])
         self.assertIsNone(failed["speedup"])
-        self.assertIsNone(failed["failure_kind"])
+        self.assertNotIn("failure_kind", failed)
 
     async def test_launcher_no_bottleneck_reprofiles_kernel(self):
         await self._initialize()
@@ -936,8 +936,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("same error", final["message"])
         self.assertNotIn("exhausted", final["message"])
         self.assertEqual(final["attempts"], 3)
-        self.assertIsNone(final["retry"])
-        self.assertIsNone(final["retry_max"])
+        self.assertNotIn("retry", final)
+        self.assertNotIn("retry_max", final)
+        self.assertNotIn("failure_kind", final)
         self.assertEqual(len(rows), 1)
 
     async def test_repair_failure_continues_to_next_step(self):
@@ -1026,8 +1027,9 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertTrue(entries)
         for entry in entries:
-            self.assertIsNone(entry["retry"])
-            self.assertIsNone(entry["retry_max"])
+            self.assertNotIn("retry", entry)
+            self.assertNotIn("retry_max", entry)
+            self.assertNotIn("failure_kind", entry)
             self.assertEqual(entry["attempts"], 1)
             self.assertNotIn("retry", entry["message"].lower())
             self.assertIn("vs seed", entry["message"])

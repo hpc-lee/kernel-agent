@@ -72,6 +72,7 @@ __all__ = [
     "attribution_of",
     "review_mechanism",
     "_sass_features",
+    "_render_sass_features",
     "_edit_distance",
     "_first_fresh",
     "_combination_members",
@@ -603,6 +604,14 @@ def is_deterministic_ncu_failure(message: str) -> bool:
     return any(marker in text for marker in _DETERMINISTIC_NCU_FAILURES)
 
 
+def _sass_features(binary_path) -> tuple[dict, bool]:
+    """SASS mechanism features of one binary, and whether they were read."""
+    report = mechanism.detect(binary_path)
+    if not report.sass_ok:
+        return {}, False
+    return dict(report.features), True
+
+
 async def measure_and_route(
     *,
     current_code: str,
@@ -633,9 +642,6 @@ async def measure_and_route(
             f"ncu_driver.cpp not found next to {driver_path}; profiling driver.cpp"
         )
 
-    features = {}
-    features_ok = False
-    opcode_counts = {}
     try:
         durations = await profiler.profile_kernel_durations(binary_path, step_input)
         if not durations:
@@ -747,21 +753,11 @@ async def measure_and_route(
             )
         if route == Route.KERNEL and not profiles:
             evidence += "- NCU detail: unavailable\n"
-        try:
-            sass_text = mechanism.dump_sass(binary_path)
-        except Exception:
-            sass_text = None
-        if sass_text:
-            report = mechanism.detect_from_sass(sass_text)
-            features = mechanism.confirm_features(
-                report.features,
-                mechanism.source_features(current_code),
-            )
-            opcode_counts = mechanism.opcode_counts_of(
-                binary_path, dump=lambda _: sass_text
-            )
-            features_ok = True
     finally:
+        # The binary goes away here, so read its mechanisms first: a
+        # candidate's delivery is judged against this version's features.
+        features, features_ok = _sass_features(binary_path)
+        opcode_counts = mechanism.opcode_counts_of(binary_path)
         Path(binary_path).unlink(missing_ok=True)
 
     return Measurement(
@@ -1033,7 +1029,7 @@ def attribution_of(record: dict) -> attribution.Attribution:
     )
 
 
-def _sass_features(report) -> str:
+def _render_sass_features(report) -> str:
     """Render a mechanism report's SASS features for prompts/records."""
     if report is None:
         return ""
@@ -1068,7 +1064,7 @@ async def review_mechanism(
         kb,
         strategy_name=strategy,
         witness_text=json.dumps(witness, ensure_ascii=False) if witness else "",
-        sass_features=_sass_features(report),
+        sass_features=_render_sass_features(report),
         source_code=source_code,
         evidence=evidence,
         gpu_info=gpu_info,

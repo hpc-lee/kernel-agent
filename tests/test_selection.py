@@ -3,8 +3,10 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from src.agents import selection
 from src.agents.errors import (
     CompileError,
     FeedbackError,
@@ -450,6 +452,71 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.route, Route.KERNEL)
         self.assertEqual(result.ncu_summary, "NCU k")
         self.assertEqual(profiler.detail_calls, 1)
+
+    async def test_sass_features_read_in_finally_and_raw_features_reported(self):
+        binary = self.folder / "bin"
+        report = SimpleNamespace(
+            sass_ok=True,
+            features={"half2_math": True, "mma": True},
+        )
+        binary.write_bytes(b"x")
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value=str(binary)),
+        ), patch(
+            "src.agents.selection.mechanism.detect", return_value=report
+        ) as detect, patch(
+            "src.agents.selection.mechanism.opcode_counts_of",
+            return_value={"LDG": 3},
+        ), patch(
+            "src.agents.selection.mechanism.confirm_features"
+        ) as confirm:
+            result = await measure_and_route(
+                current_code="__global__ void k() {}\n",
+                current_e2e=1.0,
+                folder=self.folder,
+                driver_path=Path("driver.cpp"),
+                ncu_driver_path=None,
+                gpu_sm="sm_86",
+                profiler=FakeProfiler({"k": 0.9}),
+                logger=DummyLogger(),
+            )
+        self.assertTrue(result.features_ok)
+        self.assertEqual(
+            result.features, {"half2_math": True, "mma": True}
+        )
+        self.assertEqual(result.opcode_counts, {"LDG": 3})
+        self.assertFalse(binary.exists())
+        confirm.assert_not_called()
+        self.assertEqual(detect.call_count, 1)
+
+        # Profiler failure still reads SASS in finally before removing binary.
+        binary.write_bytes(b"x")
+        with patch(
+            "src.agents.selection.compile_cu",
+            new=AsyncMock(return_value=str(binary)),
+        ), patch(
+            "src.agents.selection._sass_features",
+            wraps=selection._sass_features,
+        ) as sass, patch(
+            "src.agents.selection.mechanism.detect", return_value=report
+        ), patch(
+            "src.agents.selection.mechanism.opcode_counts_of",
+            return_value={"LDG": 3},
+        ):
+            with self.assertRaises(NcuError):
+                await measure_and_route(
+                    current_code="__global__ void k() {}\n",
+                    current_e2e=1.0,
+                    folder=self.folder,
+                    driver_path=Path("driver.cpp"),
+                    ncu_driver_path=None,
+                    gpu_sm="sm_86",
+                    profiler=FakeProfiler({}),
+                    logger=DummyLogger(),
+                )
+        self.assertEqual(sass.call_count, 1)
+        self.assertFalse(binary.exists())
 
     async def test_probe_failure_raises(self):
         profiler = FakeProfiler({})

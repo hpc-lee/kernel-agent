@@ -109,11 +109,11 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             features={"cp_async": True, "mma": False},
             delivered=True,
         )
-        text = selection._sass_features(report)
+        text = selection._render_sass_features(report)
         self.assertIn("cp_async: found", text)
         self.assertIn("mma: absent", text)
         self.assertEqual(
-            selection._sass_features(SimpleNamespace(sass_ok=False)),
+            selection._render_sass_features(SimpleNamespace(sass_ok=False)),
             "SASS dump unavailable",
         )
 

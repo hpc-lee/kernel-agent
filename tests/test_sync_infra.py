@@ -232,7 +232,6 @@ class ArtifactsTests(unittest.TestCase):
                 step=2,
                 bottleneck="b",
                 technique="t",
-                success=True,
                 outcome=artifacts.STEP_NO_COMMIT,
                 attempts=2,
                 message="m",
@@ -256,7 +255,6 @@ class ArtifactsTests(unittest.TestCase):
                     step=3,
                     bottleneck="b",
                     technique="t",
-                    success=False,
                     outcome="failed",
                     message="legacy",
                 )
