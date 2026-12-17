@@ -1076,6 +1076,7 @@ def build_technique_prompt(
     diagnosis_reason: str = "",
     confidence: str = "",
     alternatives=(),
+    remaining_room: str = "",
 ) -> Prompt:
     """Strategy selection within one diagnosed bottleneck.
 
@@ -1133,6 +1134,7 @@ def build_technique_prompt(
             if alternatives
             else "",
         ),
+        _section("REMAINING ROOM", remaining_room),
         _section("MEASURED EVIDENCE", evidence),
         _section(
             "NCU PROFILE",
@@ -1991,16 +1993,58 @@ def build_commit_audit_prompt(
 
 
 def build_mechanism_review_prompt(
-    kb: KnowledgeBase,
+    kb: KnowledgeBase | None = None,
     *,
-    strategy_name: str,
-    witness_text: str,
-    sass_features: str,
-    source_code: str,
-    evidence: str,
+    technique_name: str = "",
+    strategy_text: str = "",
+    diff_text: str = "",
+    diff_stat: str = "",
+    strategy_name: str = "",
+    witness_text: str = "",
+    sass_features: str = "",
+    source_code: str = "",
+    evidence: str = "",
     gpu_info: str = "",
 ) -> Prompt:
-    """Manual review of whether a strategy's mechanism is implemented."""
+    """Review whether a strategy's mechanism is implemented.
+
+    Supports the source-diff review shape (technique_name/strategy_text/
+    diff_text) and the earlier witness/SASS shape (strategy_name/...).
+    """
+    if technique_name or diff_text:
+        sections = [
+            _section(
+                "ROLE",
+                "You are reviewing whether a CUDA kernel implements the named "
+                "optimization strategy. Judge only the mechanism the unified "
+                "diff applies, not speed.",
+            ),
+            _section(
+                "STRATEGY",
+                f"- Strategy: {technique_name}\n"
+                f"- Strategy document:\n{strategy_text or '(not available)'}",
+            ),
+            _section("DIFF STAT", diff_stat),
+            _section(
+                "DIFF AGAINST BASE",
+                _clip_text(diff_text) if diff_text else "(no diff available)",
+            ),
+            _section(
+                "RESPONSE FORMAT",
+                "Respond STRICTLY with the verdict word on the first line, "
+                "followed by the reason on the next lines (no other text):\n"
+                "IMPLEMENTED\n"
+                "<one or two sentences citing the diff>\n"
+                "or\n"
+                "NOT_IMPLEMENTED\n"
+                "<one or two sentences citing what is missing>\n"
+                "or\n"
+                "UNCLEAR\n"
+                "<one or two sentences on why it cannot be judged>\n"
+                "Do not put a key or prefix before the verdict word.",
+            ),
+        ]
+        return _make_prompt("mechanism_review", sections)
     sections = [
         _section(
             "ROLE",

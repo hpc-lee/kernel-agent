@@ -57,7 +57,7 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             selection._edit_distance("kitten", "sitting"), 3
         )
-        self.assertGreater(
+        self.assertEqual(
             selection._edit_distance("a" * 10, "b" * 10, cutoff=4), 4
         )
 
@@ -103,62 +103,55 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             "contiguous_tensor_reduction", [c.name for c in combs]
         )
 
-    def test_sass_features_rendering(self):
-        report = SimpleNamespace(
-            sass_ok=True,
-            features={"cp_async": True, "mma": False},
-            delivered=True,
-        )
-        text = selection._render_sass_features(report)
-        self.assertIn("cp_async: found", text)
-        self.assertIn("mma: absent", text)
+    def test_edit_distance_early_out_and_match_name(self):
+        self.assertEqual(selection._edit_distance("kitten", "sitting"), 3)
         self.assertEqual(
-            selection._render_sass_features(SimpleNamespace(sass_ok=False)),
-            "SASS dump unavailable",
+            selection._edit_distance("a" * 10, "b" * 10, cutoff=4), 4
+        )
+        names = ["vectorized_memory_access", "tensor_core_precision_tuning"]
+        self.assertEqual(
+            match_name(names, "tensor_core_precision_tunin"),
+            "tensor_core_precision_tuning",
         )
 
-    async def test_review_mechanism_parses_verdicts(self):
-        report = SimpleNamespace(
-            sass_ok=True, features={"cp_async": True}, delivered=True
-        )
+    async def test_review_mechanism_reads_diff_and_parses_verdict(self):
+        diff_path = self.folder / "d.diff"
+        diff_path.write_text("@@ -1 +1 @@\n-x\n+y\n", encoding="utf-8")
         chat = FakeChat(
-            ["VERDICT: IMPLEMENTED\nREASON: cp.async is in the kernel\n"]
+            ["IMPLEMENTED\ncp.async is in the diff\n"]
         )
         result = await selection.review_mechanism(
-            kb=self.kb,
             chat=chat,
-            strategy="cp_async_pipelining",
-            witness={"any": ["cp_async"]},
-            report=report,
-            source_code="cp.async",
-            evidence="- e",
-            gpu_info="A40",
+            kb=self.kb,
             folder=self.folder,
             step=1,
-            logger=None,
+            technique="cp_async_pipelining",
+            diff_summary={
+                "path": diff_path.name,
+                "added": 1,
+                "removed": 1,
+                "identical": False,
+                "only_comments": False,
+                "added_apis": ["cp.async"],
+            },
+            logger=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None),
         )
         self.assertEqual(result["verdict"], "IMPLEMENTED")
-        self.assertEqual(
-            result["reason"], "cp.async is in the kernel"
-        )
-        self.assertNotIn("loaded", result)
-        chat = FakeChat(
-            ["VERDICT: NOT_IMPLEMENTED\nREASON: no async copy\n"]
-        )
-        result = await selection.review_mechanism(
+        self.assertEqual(result["reason"], "cp.async is in the diff")
+        self.assertEqual(result["added_apis"], ["cp.async"])
+        self.assertEqual(chat.calls, ["mechanism_review"])
+        self.assertIn("DIFF AGAINST BASE", chat.prompts[0])
+
+        only_comments = await selection.review_mechanism(
+            chat=FakeChat([]),
             kb=self.kb,
-            chat=chat,
-            strategy="cp_async_pipelining",
-            witness={"any": ["cp_async"]},
-            report=report,
-            source_code="x",
-            evidence="- e",
-            gpu_info="A40",
             folder=self.folder,
             step=1,
-            logger=None,
+            technique="cp_async_pipelining",
+            diff_summary={"only_comments": True},
+            logger=SimpleNamespace(warning=lambda *a: None, info=lambda *a: None),
         )
-        self.assertEqual(result["verdict"], "NOT_IMPLEMENTED")
+        self.assertEqual(only_comments["verdict"], "NOT_IMPLEMENTED")
 
     def test_combination_members_resolves_kb_and_none(self):
         doc = self.kb.all_combinations()[0]
@@ -277,16 +270,13 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_first_fresh_prefers_untried_entries(self):
         entries = ["used", "fresh", "other"]
-        history = {"used": {"attempts": 2}}
         self.assertEqual(
-            selection._first_fresh(entries, history=history), "fresh"
+            selection._first_fresh(entries, {"used"}), "fresh"
         )
         self.assertEqual(
-            selection._first_fresh(entries, history={"used": {"attempts": 1}},
-                                   tried_on_version={"fresh"}),
-            "other",
+            selection._first_fresh(["used", "other"], {"used"}), "other"
         )
-        self.assertIsNone(selection._first_fresh([]))
+        self.assertEqual(selection._first_fresh(["used"], set()), "used")
 
 
     async def test_stale_bottleneck_is_filtered_from_diagnosis_menu(self):
@@ -323,8 +313,8 @@ class SyncSelectionTests(unittest.IsolatedAsyncioTestCase):
             stale_bottlenecks=["high_level_inefficiency"],
         )
         self.assertNotEqual(result.bottleneck, "high_level_inefficiency")
-        self.assertIn("STALE BOTTLENECKS", chat.prompts[0])
-        self.assertEqual(result.fallback, "unparsed answer")
+        self.assertIn("moved off", result.reason)
+        self.assertEqual(result.fallback, "")
 
 
 if __name__ == "__main__":

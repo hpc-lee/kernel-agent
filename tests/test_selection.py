@@ -380,14 +380,15 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("kernel duration split", result.evidence)
         self.assertNotIn("metrics not detailed", result.evidence)
 
-    async def test_high_coverage_keeps_only_the_primary(self):
-        # The second kernel is below the 1% floor (a reset kernel).
+    async def test_two_kernel_launch_always_profiles_both(self):
+        # Any two-kernel launch profiles both kernels, however small the
+        # second one's share: it is usually a real second pass.
         profiler = FakeProfiler({"k1": 0.9, "k2": 0.005})
         result = await self._measure(profiler)
-        self.assertEqual(result.ncu_kernels, ("k1",))
-        self.assertEqual(result.ncu_summary, "NCU k1")
+        self.assertEqual(result.ncu_kernels, ("k1", "k2"))
+        self.assertIn("NCU PROFILE — KERNEL 2: k2", result.ncu_summary)
         self.assertEqual(profiler.detail_calls, 1)
-        self.assertIn("metrics not detailed: k2", result.evidence)
+        self.assertNotIn("metrics not detailed", result.evidence)
 
     async def test_two_kernel_launch_shows_both_summaries(self):
         names = ["<unnamed>::main", "<unnamed>::depthwise"]
@@ -568,8 +569,8 @@ class MeasureTests(unittest.IsolatedAsyncioTestCase):
             "NCU PROFILE — KERNEL 2: void k2<float>(float*)",
             result.ncu_summary,
         )
-        self.assertIn(f"  - {names[0]}: 0.500000 ms", result.evidence)
-        self.assertIn(f"  - {names[1]}: 0.400000 ms", result.evidence)
+        self.assertIn(f" - {names[0]}: 0.500000 ms", result.evidence)
+        self.assertIn(f" - {names[1]}: 0.400000 ms", result.evidence)
 
 
 class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
@@ -606,7 +607,7 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
         self.assertEqual(result.operator_type, "gemm")
 
-    async def test_missing_detail_is_warned_not_fatal(self):
+    async def test_missing_kernel_detail_refuses_to_diagnose(self):
         chat = FakeChat(
             [
                 "SELECTED_BOTTLENECK: memory_bandwidth_saturated\n"
@@ -615,29 +616,24 @@ class DiagnoseTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
         logger = CapturingLogger()
-        result = await diagnose(
-            kb=self.kb,
-            chat=chat,
-            measurement=replace(
-                measurement(),
-                ncu_summary="",
-                evidence="- Route: kernel\n- e2e: 1.0 ms\n",
-            ),
-            code="code",
-            driver_code="driver",
-            gpu_info="gpu",
-            folder=self.folder,
-            step=1,
-            logger=logger,
-        )
-        self.assertEqual(result.bottleneck, "memory_bandwidth_saturated")
-        self.assertIn("- NCU detail: unavailable", chat.prompts[0])
-        self.assertTrue(
-            any(
-                "NCU detail is unavailable" in line
-                for line in logger.warnings
+        with self.assertRaises(NcuError) as caught:
+            await diagnose(
+                kb=self.kb,
+                chat=chat,
+                measurement=replace(
+                    measurement(),
+                    ncu_summary="",
+                    evidence="- Route: kernel\n- e2e: 1.0 ms\n",
+                ),
+                code="code",
+                driver_code="driver",
+                gpu_info="gpu",
+                folder=self.folder,
+                step=1,
+                logger=logger,
             )
-        )
+        self.assertIn("refusing to diagnose", str(caught.exception))
+        self.assertEqual(chat.calls, [])
 
     async def test_kernel_diagnosis_injects_the_lane_check(self):
         chat = FakeChat(

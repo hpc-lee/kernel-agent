@@ -1798,7 +1798,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(stops), 1)
         self.assertEqual(stops[0]["step"], 4)
-        self.assertIn("3 consecutive stale rounds", stops[0]["reason"])
+        self.assertIn("3 consecutive rounds", stops[0]["reason"])
         rows = [
             json.loads(line)
             for line in (self.folder / "optimization_log.jsonl")

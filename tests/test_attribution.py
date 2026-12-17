@@ -82,7 +82,7 @@ class AttributionTests(unittest.TestCase):
             speedup_vs_incumbent=0.95,
             gate=1.05,
             delivered=None,
-            moved={"DRAM throughput": False},
+            moved={},
         )
         self.assertEqual(unchecked.status, "mechanism_unchecked")
         unclassified = attr.classify(
@@ -130,32 +130,40 @@ class AttributionTests(unittest.TestCase):
             stale_rounds=3,
         )
         self.assertIn("92.5%", reason)
-        self.assertIn("3 consecutive stale rounds", reason)
+        self.assertIn("3 consecutive rounds", reason)
         self.assertIn("PyTorch eager (TF32)", reason)
 
     def test_headroom_and_rendering(self):
         self.assertEqual(attr.binding_saturation(NCU), 75.0)
-        info = attr.headroom(NCU, kernel_share=0.8)
-        self.assertFalse(info["saturated"])
-        self.assertIn("headroom remains", attr.headroom_reason(NCU, 10.0, 9.0, 0.8))
+        self.assertAlmostEqual(attr.headroom(75.0), 100.0 / 75.0)
+        self.assertIsNone(attr.headroom(None))
+        self.assertIn("Remaining room: 1.33x", attr.headroom_reason(75.0))
         self.assertIn(
-            "below the 50% floor",
-            attr.headroom_reason(NCU, 10.0, 9.0, 0.2),
+            "leaves most of its roofline unused",
+            attr.headroom_reason(50.0),
         )
+        self.assertIn(
+            "already close to its roofline",
+            attr.headroom_reason(92.0),
+        )
+        self.assertEqual(attr.HEADROOM_SHARE, 70.0)
+        self.assertEqual(attr.MIN_SASS_RELATIVE_CHANGE, 0.10)
         table = attr.render_metric_table(
             {"DRAM throughput": (50.0, 60.0, 10.0)},
             {"DRAM throughput": True},
-            kernel_changed=True,
+            base_kernels=("k_old",),
+            candidate_kernels=("k_new",),
         )
-        self.assertIn("kernel name changed", table)
+        self.assertIn("DIFFERENT kernels", table)
+        self.assertIn("expected change", table)
         report = SimpleNamespace(
             expected=("mma",),
             features={"mma": True},
             delivered=True,
         )
         rendered = attr.render_mechanism_check(report)
-        self.assertIn("mma: found", rendered)
-        self.assertIn("mechanism delivered", rendered)
+        self.assertIn("mma: found in the compiled code", rendered)
+        self.assertEqual(rendered, "mma: found in the compiled code.")
 
 
 if __name__ == "__main__":
