@@ -999,6 +999,15 @@ async def llm_request_openai(
                     message = getattr(choice, "message", None)
                     if message is not None:
                         content = getattr(message, "content", None)
+                        # A non-delta chunk after delta chunks: some
+                        # gateways send the full message on the final
+                        # chunk. Appending would duplicate content
+                        # that already arrived as deltas; overwriting
+                        # (the old behaviour) discards deltas when
+                        # the message carries the full text. Keep
+                        # whichever is the complete text: the full
+                        # message wins only when it is at least as
+                        # long as what was accumulated.
                         if content and len(content) >= len(outputs[i]):
                             outputs[i] = content
                         reasonings[i] += _reasoning_text(message)

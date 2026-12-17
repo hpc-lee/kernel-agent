@@ -348,9 +348,7 @@ def _operator_type_applies(doc, operator_type: str) -> bool:
     """An entry with no declared types stays applicable to every type."""
     if not operator_type or operator_type == "other":
         return True
-    types = getattr(
-        doc, "operator_types", getattr(doc, "applicable_operator_types", None)
-    )
+    types = getattr(doc, "applicable_operator_types", None)
     return not types or operator_type in types
 def menu_entries(
     kb: KnowledgeBase,

@@ -479,6 +479,12 @@ async def _run_gpu_binary(
                 env_vars,
                 attempt=1,
             )
+        # The aiohttp timeout covers the whole request — queueing on the
+        # shared GPU service included — so a client timeout means the job
+        # was never judged, exactly like a compile-service timeout. The
+        # old ExecutionError carried the word "timeout" and the error
+        # classifier read it as a HANG, sending an unjudged candidate
+        # into the repair loop to fix a hang it does not have.
         raise NetworkError(
             f"GPU server error for {job_name} ({binary_filename}, "
             f"{binary_size} bytes, url: {url}/gpu/binary): {e}",

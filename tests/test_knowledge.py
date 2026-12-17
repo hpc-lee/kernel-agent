@@ -78,38 +78,46 @@ class KnowledgeLoadTests(unittest.TestCase):
     def test_operator_types_metadata_and_filter(self):
         from src.agents.knowledge import parse_operator_types
 
-        self.assertIsNone(parse_operator_types("no metadata"))
+        def parse(overview):
+            return parse_operator_types("doc", {"Overview": overview})
+
+        self.assertIsNone(parse("no metadata"))
         self.assertEqual(
-            parse_operator_types("- Operator types: GEMM, conv"),
+            parse("- Operator types: GEMM, conv"),
             frozenset({"gemm", "conv"}),
         )
-        self.assertEqual(
-            parse_operator_types("operator_types: reduction"),
-            frozenset({"reduction"}),
-        )
+        self.assertIsNone(parse("operator_types: reduction"))
         with self.assertRaises(KnowledgeError):
-            parse_operator_types("Operator types: gemm, unknown")
+            parse("Operator types: gemm, unknown")
         self.assertEqual(
-            self.kb.strategy_doc("tensor_core_precision_tuning").operator_types,
+            self.kb.strategy_doc(
+                "tensor_core_precision_tuning"
+            ).applicable_operator_types,
             frozenset({"gemm", "conv"}),
         )
         self.assertIsNone(
-            self.kb.strategy_doc("algorithmic_changes").operator_types
+            self.kb.strategy_doc("algorithmic_changes").applicable_operator_types
         )
+        from src.agents import selection
+
         gemm_techs = [
             t.name
-            for t in self.kb.techniques_for(
-                "compute_throughput_saturated", "sm_86", operator_type="gemm"
-            )
+            for t in selection.menu_entries(
+                self.kb,
+                "compute_throughput_saturated",
+                "sm_86",
+                operator_type="gemm",
+            )[0]
         ]
         self.assertIn("tensor_core_precision_tuning", gemm_techs)
         elementwise = [
             t.name
-            for t in self.kb.techniques_for(
+            for t in selection.menu_entries(
+                self.kb,
                 "compute_throughput_saturated",
                 "sm_86",
                 operator_type="elementwise",
-            )
+            )[0]
         ]
         self.assertNotIn("tensor_core_precision_tuning", elementwise)
 

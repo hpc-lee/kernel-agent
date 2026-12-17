@@ -1099,11 +1099,6 @@ _FILE_SCOPE_MUTABLE = re.compile(
     r"(?:bool|int|float|double|size_t|u?int\d+_t)\s*\*?\s*"
     r"[A-Za-z_]\w*\s*(?:=[^=].*)?;\s*$"
 )
-_FUNCTION_TAIL = re.compile(
-    r"\s*(?:const|noexcept|override|final|->\s*[\w:<>*&\s]+|\s)*$"
-)
-
-
 _TYPE_WORDS = frozenset(
     {
         "void",

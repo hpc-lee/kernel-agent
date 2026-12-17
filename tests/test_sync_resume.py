@@ -54,6 +54,7 @@ class SyncResumeTests(unittest.TestCase):
                 "current_e2e": 1.0,
                 "initial_e2e": 1.0,
                 "vacuous": False,
+                "stale_bottlenecks": [],
             }
             (folder / "state.json").write_text(json.dumps(payload))
             state = load_state(folder)
@@ -112,23 +113,36 @@ class SyncResumeTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (folder / "optimization_log.jsonl").write_text(
-                json.dumps(
-                    {
-                        "step": 1,
-                        "outcome": "committed",
-                        "bottleneck": "b1",
-                        "technique": "t1",
-                        "success": True,
-                        "message": "m",
-                    }
+                "\n".join(
+                    json.dumps(row)
+                    for row in (
+                        {
+                            "step": 1,
+                            "outcome": "committed",
+                            "bottleneck": "b1",
+                            "technique": "t1",
+                            "success": True,
+                            "message": "m",
+                        },
+                        {
+                            "step": 2,
+                            "outcome": "no_commit",
+                            "bottleneck": "b2",
+                            "technique": "t2",
+                            "success": True,
+                            "message": "m",
+                        },
+                    )
                 )
                 + "\n",
                 encoding="utf-8",
             )
             stats = replay_history(folder)
-            # V0 + V1 are the two committed versions at step 1.
-            self.assertEqual(stats["technique_streak_base"]["t1"], 2)
-            self.assertEqual(stats["bottleneck_streak_base"]["b1"], 2)
+            # V0 + V1 are the two committed versions; attempts measured
+            # after the step-1 commit belong to that version count.
+            self.assertNotIn("t1", stats["technique_streak_base"])
+            self.assertEqual(stats["technique_streak_base"]["t2"], 2)
+            self.assertEqual(stats["bottleneck_streak_base"]["b2"], 2)
 
 
 if __name__ == "__main__":
