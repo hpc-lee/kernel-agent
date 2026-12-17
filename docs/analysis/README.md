@@ -10,6 +10,8 @@
 | `04-improvement-plan.md` | 改造方案：四件事（计时、机制检测、二次尝试、第二基座） |
 | `05-validation-plan.md` | 验证计划：归因实验、A/B、诊断审计 |
 | `06-generative-variance-and-search.md` | 生成方差（同请求同模型结果差异大）与固定预算下的路径依赖：论文/开源做法梳理与 MCTS/beam/多重抽样方案草案 |
+| `07-search-shell-plan.md` | 搜索壳方案：保留现有单步迭代引擎，外层改为多岛/版本树/特征分桶的种群搜索（最小侵入） |
+| `08-local-optima-search-survey.md` | 2026-11~12 新论文中"跳出局部最优"的方法、论文提交时间与开源代码链接盘点 |
 
 ## 一句话结论
 
@@ -19,5 +21,5 @@
 
 - 论文：`/data/lihl/papers/kernel-agents/`（24 篇 PDF + 89 条元数据）
 - 代码：`/data/lihl/ref/kernel-agents/`（20 个仓库）
+- 2026-11~12 新论文：`/data/lihl/document-transfer/papers/`（151 篇中的最新 43 篇）
 - 我们自己的运行数据：H100 上 18,018 条 step
-| `07-search-shell-plan.md` | 搜索壳方案：保留现有单步迭代引擎，外层改为多岛/版本树/特征分桶的种群搜索（最小侵入） |
