@@ -26,7 +26,7 @@ from .execution import (
 from .knowledge import KnowledgeBase
 from .llm import ChatModel, OpenAIChatModel
 from . import prompts
-from .population import Action, ActionStats, Node, NodeStats
+from .population import Action, ActionStats, Node, NodeStats, archive_node_id
 from .profiling import KernelProfiler
 from .resume import (
     ResumeError,
@@ -146,6 +146,7 @@ class _LoopContext:
     current_e2e: float
     measurement_cache: dict = field(default_factory=dict)
     reference_line: str = ""
+    archive_evidence: dict | None = None
 @dataclass
 class NameStats:
     """Counters keyed by a strategy (or bottleneck) name.
@@ -618,6 +619,176 @@ class KernelAgent:
                 for key, value in ActionStats().to_dict().items():
                     entry.setdefault(key, value)
             entry["commits"] = int(entry.get("commits") or 0) + 1
+
+    def _archive_evidence(self, choice, validation) -> dict | None:
+        """Lightweight SASS presence evidence for archive admission.
+
+        Called from ``_candidate_phase`` while the candidate binary still
+        exists.  It performs no NCU profile, no LLM call, and no candidate
+        observation; failures degrade to no evidence (the candidate is not
+        archived) without affecting the step.
+        """
+        try:
+            expected = mechanism.expected_features(choice.name)
+            specs = mechanism.witness_specs(choice.name)
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: archive mechanism map unavailable "
+                f"({type(exc).__name__}: {exc}); skipping."
+                )
+            return None
+        try:
+            report = mechanism.detect(
+                validation.binary_path,
+                expected=expected,
+                expected_specs=specs,
+                )
+            features = dict(report.features)
+            if report.sass_ok:
+                features = mechanism.confirm_features(
+                    features,
+                    mechanism.source_features(validation.code),
+                    )
+            if specs is not None:
+                present = mechanism.presence_from_specs(
+                    specs,
+                    features,
+                    counts=None,
+                    base_counts=None,
+                    )
+            elif report.expected:
+                present = bool(
+                    all(features.get(name) for name in report.expected)
+                    )
+            else:
+                present = None
+            return {
+                "mechanism_present": present,
+                "mechanism_delivered": report.delivered,
+                "expected_mechanism": list(report.expected),
+                "features": features,
+                }
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: archive mechanism detection failed "
+                f"({type(exc).__name__}: {exc}); skipping archive evidence."
+                )
+            return None
+
+    def _maybe_archive_candidate(
+        self,
+        *,
+        choice,
+        diagnosis,
+        validation,
+        record,
+        evidence,
+        base_node_id,
+        decision_baseline,
+        ctx,
+        speedup,
+        ) -> None:
+        """Optionally record a correct, uncommitted candidate in archive.jsonl.
+
+        Strictly side-channel: never mutates backups, the incumbent, best,
+        continuation, stale/tried state, or the decision result.  Any error
+        is logged as a warning and swallowed.
+        """
+        if not getattr(config, "SEARCH_ARCHIVE_ENABLED", False):
+            return
+        try:
+            if evidence is None:
+                return
+            if evidence.get("mechanism_present") is not True:
+                return
+            if bool(getattr(validation, "vacuous", False)):
+                return
+            existing = artifacts.load_archive_nodes(self.folder)
+            code_sha256 = hashlib.sha256(
+                validation.code.encode("utf-8")
+                ).hexdigest()
+            if any(
+                isinstance(row, dict)
+                and row.get("code_sha256") == code_sha256
+                for row in existing
+                ):
+                return
+            max_archives = max(
+                0, int(getattr(config, "SEARCH_ARCHIVE_MAX", 50))
+                )
+            if max_archives > 0 and len(existing) >= max_archives:
+                self.agent_logger.info(
+                    f"Step {self.step_count}: archive limit "
+                    f"{max_archives} reached; skipping archive candidate."
+                    )
+                return
+            used_ids = {
+                row.get("node_id")
+                for row in existing
+                if isinstance(row, dict) and row.get("node_id")
+                }
+            seq = 0
+            while True:
+                node_id = archive_node_id(self.step_count, seq)
+                if node_id not in used_ids:
+                    break
+                seq += 1
+            code_path = artifacts.save_archive_code(
+                self.folder, node_id, validation.code
+                )
+            speedup_vs_base = None
+            if isinstance(record, dict):
+                speedup_vs_base = record.get("speedup_vs_base")
+            if speedup_vs_base is None:
+                speedup_vs_base = speedup
+            incumbent_e2e = getattr(ctx, "current_e2e", None)
+            speedup_vs_incumbent = (
+                incumbent_e2e / validation.e2e_ms
+                if incumbent_e2e is not None and validation.e2e_ms > 0
+                else None
+                )
+            source_review = (
+                record.get("source_review")
+                if isinstance(record, dict)
+                else None
+                )
+            profile_path = (
+                record.get("profile_path")
+                if isinstance(record, dict)
+                else None
+                )
+            payload = {
+                "node_id": node_id,
+                "parent": base_node_id,
+                "action": {
+                    "kind": "small",
+                    "strategy": choice.name,
+                    "bottleneck": diagnosis.bottleneck,
+                    "step": self.step_count,
+                    },
+                "step": self.step_count,
+                "e2e_ms": validation.e2e_ms,
+                "speedup_vs_base": speedup_vs_base,
+                "speedup_vs_incumbent": speedup_vs_incumbent,
+                "code_path": code_path,
+                "code_sha256": code_sha256,
+                "mechanism_present": bool(evidence.get("mechanism_present")),
+                "mechanism_delivered": evidence.get("mechanism_delivered"),
+                "expected_mechanism": evidence.get("expected_mechanism") or [],
+                "features": evidence.get("features") or {},
+                "source_review": source_review,
+                "validation": {
+                    "correct": True,
+                    "vacuous": bool(getattr(validation, "vacuous", False)),
+                    },
+                "profile_path": profile_path,
+                }
+            artifacts.append_archive_node(self.folder, payload)
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: archive capture failed "
+                f"({type(exc).__name__}: {exc}); candidate decision unchanged."
+                )
 
     def _snapshot(self, next_step: int) -> RunState:
         current_e2e = (
@@ -2448,6 +2619,7 @@ class KernelAgent:
             identical_note,
             vacuity_note,
             base_node_id=base_id,
+            archive_evidence=getattr(ctx, "archive_evidence", None),
             )
         return "advance"
     async def _direction_phase(self, ctx, measure):
@@ -2867,6 +3039,7 @@ class KernelAgent:
         near_gate_note, identical_note, fallback_note, vacuity_note)`` —
         the notes the decision phase stamps on the step row.
         """
+        ctx.archive_evidence = None
         # A deterministic fallback (no usable LLM answer) must be visible
         # on this step's row, not only in error_events.jsonl. The note
         # names WHICH stage fell back (bottleneck or technique) and WHAT
@@ -3072,6 +3245,10 @@ class KernelAgent:
             return None
             # Observation is written before the candidate binary is removed:
             # the mechanism check needs the compiled SASS.
+        if getattr(config, "SEARCH_ARCHIVE_ENABLED", False):
+            ctx.archive_evidence = self._archive_evidence(
+                choice, validation
+                )
         record = None
         if getattr(config, "CANDIDATE_PROFILE", False):
             async def observe(code, e2e_ms, binary_path):
@@ -3190,11 +3367,14 @@ class KernelAgent:
         identical_note,
         vacuity_note,
         base_node_id=None,
+        archive_evidence=None,
         ):
         """Record the attempt and either commit or schedule continuation."""
         # Nothing re-runs the candidate binary after validation.
         Path(validation.binary_path).unlink(missing_ok=True)
         base_node_id = base_node_id or self._node_id_now()
+        if archive_evidence is None:
+            archive_evidence = getattr(ctx, "archive_evidence", None)
         # A validated candidate counts as an implemented try for this
         # technique on this code version; the entry stays selectable.
         # Both records are written only after validation, so a compile or
@@ -3499,6 +3679,18 @@ class KernelAgent:
                 node_id=self._node_id_now(),
                 parent=None,
                 )
+            if getattr(config, "SEARCH_ARCHIVE_ENABLED", False):
+                self._maybe_archive_candidate(
+                    choice=choice,
+                    diagnosis=diagnosis,
+                    validation=validation,
+                    record=record,
+                    evidence=archive_evidence,
+                    base_node_id=base_node_id,
+                    decision_baseline=decision_baseline,
+                    ctx=ctx,
+                    speedup=speedup,
+                    )
         if speedup <= self.commit_gate:
             self._keep_backup(
                 choice, validation, ctx.current_code, ctx.current_e2e, record

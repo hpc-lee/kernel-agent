@@ -85,6 +85,24 @@ class SystemConfig:
     CANDIDATE_PROFILE = os.getenv(
         "CANDIDATE_PROFILE", "false"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Stage-1 search-shell archive capture. When enabled, correct but
+    # uncommitted candidates whose mechanism is present in their SASS are
+    # appended to archive.jsonl with a code snapshot for later re-sampling.
+    # Off by default: baseline runs do no extra SASS detection and write no
+    # archive artifacts. Observation only; it never changes the decision.
+    SEARCH_ARCHIVE_ENABLED = os.getenv(
+        "SEARCH_ARCHIVE_ENABLED", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    # Maximum archived candidates; 0 means unlimited (still deduplicated by
+    # code_sha256).
+    SEARCH_ARCHIVE_MAX = max(
+        0, int(os.getenv("SEARCH_ARCHIVE_MAX", "50"))
+        )
+    # Reserved for a source-review fallback in archive admission. Stage 1
+    # only exposes the switch; it never triggers an extra LLM call.
+    SEARCH_ARCHIVE_SOURCE_REVIEW = os.getenv(
+        "SEARCH_ARCHIVE_SOURCE_REVIEW", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
