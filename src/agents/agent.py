@@ -14,6 +14,7 @@ from . import (
     mechanism,
     reference,
     selection,
+    selector,
     )
 from .adapters import load_gpu_info
 from .errors import NetworkError, NcuError, ServiceUnavailableAbort
@@ -259,6 +260,12 @@ class KernelAgent:
         self.best_node_id: str | None = None
         self.best_e2e: float | None = None
         self.current_node_id: str | None = None
+        self.monitor = selector.PlateauState(
+            window=config.SEARCH_PLATEAU_WINDOW,
+            noise_floor=config.SEARCH_PLATEAU_NOISE_FLOOR,
+            min_steps_without_commit=config.SEARCH_PLATEAU_MIN_STEPS,
+            )
+        self.node_scopes: dict = {}
         self.last_technique = None
         self.last_bottleneck = None
         # Grouped loop state (see the dataclasses above for what each
@@ -855,6 +862,16 @@ class KernelAgent:
         self.best_node_id = best_node_id
         self.best_e2e = best_e2e
         self.current_node_id = current_node_id
+        monitor = getattr(self, "monitor", None)
+        monitor_payload = (
+            monitor.to_dict()
+            if hasattr(monitor, "to_dict")
+            else (dict(monitor) if isinstance(monitor, dict) else {})
+            )
+        scopes = getattr(self, "node_scopes", None)
+        node_scopes_payload = (
+            dict(scopes) if isinstance(scopes, dict) else {}
+            )
         return RunState(
             schema=1,
             operator_dir=self.operator_dir,
@@ -901,6 +918,8 @@ class KernelAgent:
             best_node_id=best_node_id,
             best_e2e=best_e2e,
             current_node_id=current_node_id,
+            monitor=monitor_payload,
+            node_scopes=node_scopes_payload,
             )
     def _attempt_record(self, name: str) -> dict:
         return self.attempts.setdefault(
@@ -1424,6 +1443,22 @@ class KernelAgent:
                 else None
                 )
             )
+        # Stage-2 monitor/scope state. Old checkpoints without these
+        # fields fall back to a fresh config-defaulted monitor and scopes.
+        if state.monitor:
+            self.monitor = selector.PlateauState.from_dict(state.monitor)
+        else:
+            self.monitor = selector.PlateauState(
+                window=config.SEARCH_PLATEAU_WINDOW,
+                noise_floor=config.SEARCH_PLATEAU_NOISE_FLOOR,
+                min_steps_without_commit=config.SEARCH_PLATEAU_MIN_STEPS,
+                )
+        scopes = (
+            state.node_scopes
+            if isinstance(state.node_scopes, dict)
+            else {}
+            )
+        self.node_scopes = dict(scopes)
         # Continuation and stale-round state live only in the checkpoint
         # (the log replay cannot see them): without this block a resume
         # dropped the continuation the previous step's LLM call decided

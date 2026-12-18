@@ -103,6 +103,30 @@ class SystemConfig:
     SEARCH_ARCHIVE_SOURCE_REVIEW = os.getenv(
         "SEARCH_ARCHIVE_SOURCE_REVIEW", "false"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Stage-2 rule-based monitor/selector. Off by default so a stage-1 run
+    # keeps the exact single-chain behavior until node selection is wired.
+    SEARCH_MONITOR_ENABLED = os.getenv(
+        "SEARCH_MONITOR_ENABLED", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    # Plateau detector window, relative noise floor, and minimum number of
+    # steps without a commit before a plateau may trigger.
+    SEARCH_PLATEAU_WINDOW = max(
+        1, int(os.getenv("SEARCH_PLATEAU_WINDOW", "3"))
+        )
+    SEARCH_PLATEAU_NOISE_FLOOR = max(
+        0.0, float(os.getenv("SEARCH_PLATEAU_NOISE_FLOOR", "0.015"))
+        )
+    SEARCH_PLATEAU_MIN_STEPS = max(
+        1, int(os.getenv("SEARCH_PLATEAU_MIN_STEPS", "10"))
+        )
+    # Headroom selector: require at least this many extra missing features
+    # and allow a node to be at most this much slower than the best node.
+    SEARCH_HEADROOM_MIN_GAP = max(
+        0, int(os.getenv("SEARCH_HEADROOM_MIN_GAP", "2"))
+        )
+    SEARCH_HEADROOM_MAX_SLOWDOWN = max(
+        1.0, float(os.getenv("SEARCH_HEADROOM_MAX_SLOWDOWN", "1.5"))
+        )
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
