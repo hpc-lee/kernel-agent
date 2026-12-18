@@ -685,6 +685,179 @@ class MonitorWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v0["kind"], "committed")
         self.assertEqual(v0["e2e_ms"], 1.0)
 
+    async def test_fallback_hold_keeps_node_then_commit_releases(self):
+        agent = self._make_agent()
+        await self._initialize(agent)
+        v1_code = self._write_code(
+            "V1/init.cu", "__global__ void v1(){}\n"
+        )
+        a_code = self._write_code(
+            "archive/A001.cu", "__global__ void a(){}\n"
+        )
+        self._write_code("V0/init.cu", "__global__ void k(){}\n")
+        agent.nodes = [
+            _node(
+                "V0",
+                e2e_ms=2.0,
+                action=Action.seed(),
+                status="committed",
+            ),
+            _node(
+                "V1",
+                e2e_ms=1.0,
+                action=Action.small("tiling", "compute", 1),
+                parent="V0",
+                step=1,
+            ),
+            _node(
+                "A001",
+                e2e_ms=1.2,
+                action=Action.small("tcgen05", "memory", 2),
+                kind="archive",
+                status="archived",
+                code_path="archive/A001.cu",
+                parent="V0",
+                step=2,
+            ),
+        ]
+        agent.version_count = 2
+        agent.current_node_id = "V1"
+        agent.current_e2e = 1.0
+        agent.best_node_id = "V1"
+        agent.best_e2e = 1.0
+        agent.step_count = 10
+        monitor = selector.PlateauState(
+            window=3,
+            noise_floor=0.015,
+            min_steps_without_commit=10,
+            last_commit_step=0,
+        )
+        for step in range(1, 10):
+            monitor.observe(step, 1.0, False)
+        agent.monitor = monitor
+        ctx = self._ctx(v1_code, 1.0)
+        with patch(
+            "src.agents.agent.config.SEARCH_MONITOR_ENABLED", True
+        ), patch(
+            "src.agents.agent.config.SEARCH_FALLBACK_HOLD_STEPS", 10
+        ):
+            chosen = agent._monitor_begin_step(ctx)
+        self.assertEqual(chosen, "A001")
+        self.assertEqual(agent.current_node_id, "A001")
+        self.assertEqual(ctx.current_code, a_code)
+        self.assertEqual(agent.monitor.fallback_node_id, "A001")
+        self.assertEqual(agent.monitor.last_fallback_step, 10)
+        self.assertEqual(agent.monitor.mode, selector.MODE_FALLBACK)
+
+        # Next step inside the hold window stays on A001, never snaps to
+        # best V1 and does not call select_node or renew the fallback clock.
+        agent.step_count = 11
+        ctx2 = self._ctx(a_code, 1.2)
+        with patch(
+            "src.agents.agent.config.SEARCH_MONITOR_ENABLED", True
+        ), patch(
+            "src.agents.agent.config.SEARCH_FALLBACK_HOLD_STEPS", 10
+        ), patch(
+            "src.agents.agent.selector.select_node",
+            side_effect=AssertionError("select_node must not run in hold"),
+        ):
+            chosen2 = agent._monitor_begin_step(ctx2)
+        self.assertEqual(chosen2, "A001")
+        self.assertEqual(agent.current_node_id, "A001")
+        self.assertEqual(ctx2.current_code, a_code)
+        self.assertEqual(ctx2.current_e2e, 1.2)
+        self.assertEqual(agent.monitor.last_fallback_step, 10)
+        self.assertEqual(agent.monitor.fallback_node_id, "A001")
+
+        # A commit while holding releases the hold through observe().
+        agent.step_count = 12
+        commit_ctx = self._ctx(a_code, 1.2)
+        choose = AsyncMock(
+            return_value=TechniqueChoice(
+                "algorithmic_changes", "single", "", "g"
+            )
+        )
+        patches = self._loop_patches(
+            choose, [validation("__global__ void v2(){}\n", 1.05)]
+        )
+        with patch(
+            "src.agents.agent.config.SEARCH_MONITOR_ENABLED", True
+        ), patch(
+            "src.agents.agent.config.SEARCH_FALLBACK_HOLD_STEPS", 10
+        ), patches[0], patches[1], patches[2], patches[3], patches[4]:
+            outcome = await agent._run_one_step(commit_ctx)
+        self.assertEqual(outcome, "advance")
+        self.assertEqual(agent.version_count, 3)
+        self.assertEqual(agent.current_node_id, "V2")
+        v2 = agent._find_node("V2")
+        self.assertEqual(v2["parent"], "A001")
+        self.assertEqual(agent.best_node_id, "V1")
+        self.assertIsNone(agent.monitor.fallback_node_id)
+        self.assertEqual(agent.monitor.mode, selector.MODE_CONTINUE)
+        self.assertEqual(agent.monitor.last_fallback_step, 10)
+        self.assertEqual(agent.monitor.last_commit_step, 12)
+
+        # The next CONTINUE step may select the global best again.
+        agent.step_count = 13
+        ctx3 = self._ctx("__global__ void v2(){}\n", 1.05)
+        with patch(
+            "src.agents.agent.config.SEARCH_MONITOR_ENABLED", True
+        ), patch(
+            "src.agents.agent.config.SEARCH_FALLBACK_HOLD_STEPS", 10
+        ):
+            chosen3 = agent._monitor_begin_step(ctx3)
+        self.assertEqual(chosen3, "V1")
+        self.assertEqual(agent.current_node_id, "V1")
+        self.assertEqual(ctx3.current_code, v1_code)
+        self.assertEqual(agent.monitor.mode, selector.MODE_CONTINUE)
+
+    async def test_unavailable_fallback_hold_node_warns_and_falls_back(self):
+        agent = self._make_agent()
+        await self._initialize(agent)
+        v1_code = self._write_code(
+            "V1/init.cu", "__global__ void v1(){}\n"
+        )
+        agent._upsert_node(
+            _node(
+                "V1",
+                e2e_ms=0.8,
+                action=Action.small("tiling", "compute", 1),
+                parent="V0",
+                step=1,
+            )
+        )
+        agent.version_count = 2
+        agent.current_node_id = "V0"
+        agent.current_e2e = 1.0
+        agent.best_node_id = "V1"
+        agent.best_e2e = 0.8
+        agent.step_count = 6
+        monitor = selector.PlateauState(
+            min_steps_without_commit=10
+        )
+        monitor.mark_fallback(5, "A_MISSING")
+        agent.monitor = monitor
+        ctx = self._ctx(
+            (self.folder / "V0" / "init.cu").read_text(encoding="utf-8"),
+            1.0,
+        )
+        with patch(
+            "src.agents.agent.config.SEARCH_MONITOR_ENABLED", True
+        ), patch(
+            "src.agents.agent.config.SEARCH_FALLBACK_HOLD_STEPS", 10
+        ):
+            chosen = agent._monitor_begin_step(ctx)
+        self.assertEqual(chosen, "V1")
+        self.assertEqual(agent.current_node_id, "V1")
+        self.assertEqual(ctx.current_code, v1_code)
+        self.assertTrue(
+            any(
+                level == "warning"
+                and "fallback hold node A_MISSING is unavailable" in message
+                for level, message in agent.agent_logger.messages
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

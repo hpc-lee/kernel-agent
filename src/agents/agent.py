@@ -752,28 +752,54 @@ class KernelAgent:
         if not getattr(config, "SEARCH_MONITOR_ENABLED", False):
             return None
         step = self.step_count
-        plateau = self.monitor.is_plateau(step, self.best_e2e)
-        if plateau:
-            mode = selector.MODE_FALLBACK
-            self.monitor.mark_fallback(step)
-        else:
-            mode = (
-                selector.MODE_INITIAL
-                if self.version_count <= 1
-                else selector.MODE_CONTINUE
+        hold_steps = getattr(config, "SEARCH_FALLBACK_HOLD_STEPS", 0)
+        hold_active = self.monitor.fallback_hold_active(step, hold_steps)
+        chosen = None
+        if hold_active:
+            hold_node_id = self.monitor.fallback_node_id
+            hold_node = self._find_node(hold_node_id)
+            if (
+                isinstance(hold_node, dict)
+                and hold_node.get("status")
+                in ("available", "committed", "archived")
+                and bool(hold_node.get("code_path"))
+                and self._node_code_path(hold_node_id) is not None
+            ):
+                mode = selector.MODE_FALLBACK
+                self.monitor.mode = mode
+                chosen = hold_node_id
+            else:
+                self.agent_logger.warning(
+                    f"Step {step}: fallback hold node {hold_node_id} is "
+                    "unavailable; falling back to normal monitor selection."
+                    )
+                self.monitor.fallback_node_id = None
+                hold_active = False
+        if not hold_active:
+            plateau = self.monitor.is_plateau(step, self.best_e2e)
+            if plateau:
+                mode = selector.MODE_FALLBACK
+            else:
+                mode = (
+                    selector.MODE_INITIAL
+                    if self.version_count <= 1
+                    else selector.MODE_CONTINUE
+                    )
+            features_by_node = self._features_by_node()
+            chosen = selector.select_node(
+                mode=mode,
+                current_node_id=self.current_node_id,
+                best_node_id=self.best_node_id,
+                nodes=self.nodes,
+                features_by_node=features_by_node,
+                feature_names=mechanism.FEATURES,
+                headroom_min_gap=config.SEARCH_HEADROOM_MIN_GAP,
+                max_slowdown=config.SEARCH_HEADROOM_MAX_SLOWDOWN,
                 )
-            self.monitor.mode = mode
-        features_by_node = self._features_by_node()
-        chosen = selector.select_node(
-            mode=mode,
-            current_node_id=self.current_node_id,
-            best_node_id=self.best_node_id,
-            nodes=self.nodes,
-            features_by_node=features_by_node,
-            feature_names=mechanism.FEATURES,
-            headroom_min_gap=config.SEARCH_HEADROOM_MIN_GAP,
-            max_slowdown=config.SEARCH_HEADROOM_MAX_SLOWDOWN,
-            )
+            if mode == selector.MODE_FALLBACK:
+                self.monitor.mark_fallback(step, chosen)
+            else:
+                self.monitor.mode = mode
         if chosen and chosen != self.current_node_id:
             node = self._find_node(chosen)
             code_path = node.get("code_path") if isinstance(node, dict) else None

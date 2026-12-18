@@ -84,6 +84,7 @@ class PlateauState:
     last_fallback_step: int | None = None
     history: list[dict] = field(default_factory=list)
     mode: str = MODE_INITIAL
+    fallback_node_id: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -97,6 +98,7 @@ class PlateauState:
                 for entry in self.history
             ],
             "mode": self.mode,
+            "fallback_node_id": self.fallback_node_id,
         }
 
     @classmethod
@@ -123,6 +125,9 @@ class PlateauState:
         if mode not in MODES:
             mode = MODE_INITIAL
         min_steps = _as_int(data.get("min_steps_without_commit"), 10)
+        fallback_node_id = data.get("fallback_node_id")
+        if not isinstance(fallback_node_id, str) or not fallback_node_id:
+            fallback_node_id = None
         return cls(
             window=window,
             noise_floor=_as_float(data.get("noise_floor"), 0.015),
@@ -131,6 +136,7 @@ class PlateauState:
             last_fallback_step=_optional_int(data.get("last_fallback_step")),
             history=history,
             mode=mode,
+            fallback_node_id=fallback_node_id,
         )
 
     def _sorted_history(
@@ -162,6 +168,7 @@ class PlateauState:
         if committed:
             self.last_commit_step = step
             self.mode = MODE_CONTINUE
+            self.fallback_node_id = None
 
     def is_plateau(self, step: int, best_e2e: float | None = None) -> bool:
         """Whether the recent window has stopped beating the prior best.
@@ -190,9 +197,24 @@ class PlateauState:
         recent_best = min(value for _, value in history[-self.window:])
         return recent_best >= prior_best * (1.0 - self.noise_floor)
 
-    def mark_fallback(self, step: int) -> None:
+    def mark_fallback(
+        self, step: int, node_id: str | None = None
+    ) -> None:
         self.last_fallback_step = int(step)
         self.mode = MODE_FALLBACK
+        self.fallback_node_id = node_id
+
+    def fallback_hold_active(self, step: int, hold_steps: int) -> bool:
+        """Whether a fallback node is still held for this step."""
+        if hold_steps is None or hold_steps <= 0:
+            return False
+        if not self.fallback_node_id or self.last_fallback_step is None:
+            return False
+        return (
+            0
+            <= int(step) - int(self.last_fallback_step)
+            <= int(hold_steps)
+        )
 
     def enter_continue(self) -> None:
         self.mode = MODE_CONTINUE

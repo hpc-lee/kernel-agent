@@ -125,6 +125,30 @@ class PlateauStateTests(unittest.TestCase):
         state.enter_continue()
         self.assertEqual(state.mode, selector.MODE_CONTINUE)
 
+    def test_fallback_hold_window_and_release_on_commit(self):
+        state = selector.PlateauState()
+        state.mark_fallback(5, "A001")
+        self.assertEqual(state.last_fallback_step, 5)
+        self.assertEqual(state.mode, selector.MODE_FALLBACK)
+        self.assertEqual(state.fallback_node_id, "A001")
+        self.assertTrue(state.fallback_hold_active(5, 10))
+        self.assertTrue(state.fallback_hold_active(15, 10))
+        self.assertFalse(state.fallback_hold_active(16, 10))
+        self.assertFalse(state.fallback_hold_active(4, 10))
+        self.assertFalse(state.fallback_hold_active(5, 0))
+        self.assertFalse(state.fallback_hold_active(5, -1))
+
+        state.observe(7, 0.9, committed=True)
+        self.assertIsNone(state.fallback_node_id)
+        self.assertEqual(state.last_fallback_step, 5)
+        self.assertEqual(state.last_commit_step, 7)
+        self.assertEqual(state.mode, selector.MODE_CONTINUE)
+        self.assertFalse(state.fallback_hold_active(8, 10))
+
+        state.mark_fallback(20)
+        self.assertIsNone(state.fallback_node_id)
+        self.assertFalse(state.fallback_hold_active(21, 10))
+
     def test_json_roundtrip_and_missing_fields(self):
         state = selector.PlateauState(
             window=4,
@@ -133,6 +157,7 @@ class PlateauStateTests(unittest.TestCase):
             last_commit_step=3,
             last_fallback_step=5,
             mode=selector.MODE_FALLBACK,
+            fallback_node_id="A001",
         )
         state.observe(1, 1.0, False)
         state.observe(2, 0.9, False)
@@ -149,6 +174,7 @@ class PlateauStateTests(unittest.TestCase):
                 "last_fallback_step",
                 "history",
                 "mode",
+                "fallback_node_id",
             },
         )
 
@@ -163,6 +189,7 @@ class PlateauStateTests(unittest.TestCase):
         self.assertEqual(old.min_steps_without_commit, 10)
         self.assertEqual(old.last_commit_step, 0)
         self.assertIsNone(old.last_fallback_step)
+        self.assertIsNone(old.fallback_node_id)
         self.assertEqual(old.mode, selector.MODE_INITIAL)
         self.assertEqual(
             old.history, [{"step": 2, "best_e2e": 1.2}]

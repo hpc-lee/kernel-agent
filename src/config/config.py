@@ -119,6 +119,11 @@ class SystemConfig:
     SEARCH_PLATEAU_MIN_STEPS = max(
         1, int(os.getenv("SEARCH_PLATEAU_MIN_STEPS", "10"))
         )
+    # After a FALLBACK decision, hold the selected fallback node as the base
+    # for this many subsequent steps (or until its next commit releases it).
+    SEARCH_FALLBACK_HOLD_STEPS = max(
+        0, int(os.getenv("SEARCH_FALLBACK_HOLD_STEPS", "10"))
+        )
     # Headroom selector: require at least this many extra missing features
     # and allow a node to be at most this much slower than the best node.
     SEARCH_HEADROOM_MIN_GAP = max(

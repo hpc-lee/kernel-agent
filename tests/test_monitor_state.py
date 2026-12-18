@@ -19,6 +19,7 @@ CONFIG_KEYS = (
     "SEARCH_PLATEAU_WINDOW",
     "SEARCH_PLATEAU_NOISE_FLOOR",
     "SEARCH_PLATEAU_MIN_STEPS",
+    "SEARCH_FALLBACK_HOLD_STEPS",
     "SEARCH_HEADROOM_MIN_GAP",
     "SEARCH_HEADROOM_MAX_SLOWDOWN",
 )
@@ -52,6 +53,7 @@ class MonitorConfigTests(unittest.TestCase):
         self.assertEqual(values["SEARCH_PLATEAU_WINDOW"], 3)
         self.assertEqual(values["SEARCH_PLATEAU_NOISE_FLOOR"], 0.015)
         self.assertEqual(values["SEARCH_PLATEAU_MIN_STEPS"], 10)
+        self.assertEqual(values["SEARCH_FALLBACK_HOLD_STEPS"], 10)
         self.assertEqual(values["SEARCH_HEADROOM_MIN_GAP"], 2)
         self.assertEqual(values["SEARCH_HEADROOM_MAX_SLOWDOWN"], 1.5)
 
@@ -62,6 +64,7 @@ class MonitorConfigTests(unittest.TestCase):
                 "SEARCH_PLATEAU_WINDOW": "0",
                 "SEARCH_PLATEAU_NOISE_FLOOR": "-1",
                 "SEARCH_PLATEAU_MIN_STEPS": "0",
+                "SEARCH_FALLBACK_HOLD_STEPS": "-3",
                 "SEARCH_HEADROOM_MIN_GAP": "-2",
                 "SEARCH_HEADROOM_MAX_SLOWDOWN": "0.5",
             }
@@ -70,6 +73,7 @@ class MonitorConfigTests(unittest.TestCase):
         self.assertEqual(values["SEARCH_PLATEAU_WINDOW"], 1)
         self.assertEqual(values["SEARCH_PLATEAU_NOISE_FLOOR"], 0.0)
         self.assertEqual(values["SEARCH_PLATEAU_MIN_STEPS"], 1)
+        self.assertEqual(values["SEARCH_FALLBACK_HOLD_STEPS"], 0)
         self.assertEqual(values["SEARCH_HEADROOM_MIN_GAP"], 0)
         self.assertEqual(values["SEARCH_HEADROOM_MAX_SLOWDOWN"], 1.0)
 
