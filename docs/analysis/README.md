@@ -13,6 +13,7 @@
 | `07-search-shell-plan.md` | 搜索壳方案：保留现有单步迭代引擎，外层改为多岛/版本树/特征分桶的种群搜索（最小侵入） |
 | `08-local-optima-search-survey.md` | 2026-11~12 新论文中"跳出局部最优"的方法、论文提交时间与开源代码链接盘点 |
 | `09-six-repos-deep-dive.md` | 六个开源仓库（ForgeKernel/SKS/ModelBlaster/TileCas/KernelOPT/AutoComp）的源码级搜索机制与可借鉴落地建议 |
+| `10-search-shell-refactor-formal.md` | 搜索壳重构正式方案：从单链贪心到节点种群（阶段 0~4、验收标准、风险） |
 
 ## 一句话结论
 
