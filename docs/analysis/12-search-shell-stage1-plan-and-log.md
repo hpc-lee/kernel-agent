@@ -1,7 +1,7 @@
 # 搜索壳重构 · 阶段 1 技术方案与实施记录
 
-> 状态：进行中（待用户确认开放问题后开始 M1）
-> 创建：2026-12-17；基线：`main @ 7255ec8`，现有测试 **524** 个全过
+> 状态：阶段 1 已完成（M1–M6 全部推送，577 测试 OK）；阶段 2 待开始
+> 创建：2026-12-17；更新：2026-12-18；基线：`main @ 7765a77`，测试 **577** 个全过
 > 关联：`10-search-shell-refactor-formal.md`（正式方案）、`11-search-shell-review.md`（只读评审）
 > 维护约定：**每完成一个模块，在本文「§5 实施进度记录」追加一行**（日期、模块、commit、测试数、改动文件、备注），本文随实施持续更新。
 
@@ -164,7 +164,7 @@ NodeStats:
 | — | M3 state/resume 兼容 | `ac45b7c` | 已推送 | `src/agents/resume.py`、`agent.py`、`tests/test_state_nodes.py` | 557 OK | RunState 可选 nodes/best/current 字段；旧 checkpoint 合成 V0..Vn；schema 仍为 1 |
 | — | M4 best/current 分离 | `fdcc956` | 已推送 | `src/agents/agent.py`、`tests/test_best_current.py` | 562 OK | initialize/commit 更新 current_node_id/best_node_id/best_e2e；`_output_best()` 优先持久 best，回退 `_best_committed()` |
 | — | M5 被动日志接线 | `a500046` | 已推送 | `src/agents/agent.py`、`artifacts.py`、`selection.py`、`tests/test_node_logging.py` | 568 OK | versions/step/attempt 行可选 node_id/parent/node_stats；self.nodes 注册与父节点 stats 被动更新 |
-| — | M6 archive 捕获 | — | 待开始 | `agent.py`、`selection.py`、`config.py` | — | 独立开关，默认关 |
+| — | M6 archive 捕获 | `7765a77` | 已推送 | `agent.py`、`config.py`、`tests/test_archive_capture.py` | 577 OK | 独立开关 `SEARCH_ARCHIVE_ENABLED`（默认 false）；轻量 SASS 检测在候选二进制删除前；archive 写入/去重/上限/异常不影响决策 |
 
 （每完成一项，在表格追加/更新对应行，并在 §7 写一句变更摘要。）
 
@@ -194,3 +194,5 @@ NodeStats:
 - 2026-12-18：**M3 完成并推送**（`ac45b7c`）：`RunState` 可选 `nodes/best_node_id/best_e2e/current_node_id`、旧 checkpoint 合成 V0..Vn 节点链，全量 557 OK。
 - 2026-12-18：**M4 完成并推送**（`fdcc956`）：`current_node_id/best_node_id/best_e2e` 在初始化/提交时更新，`_output_best()` 优先持久 best 并回退 `_best_committed()`，全量 562 OK。
 - 2026-12-18：**M5 完成并推送**（`a500046`）：versions/step/attempt 可选 node 字段、`self.nodes` 注册与父节点 stats 被动更新，全量 568 OK。
+- 2026-12-18：**M6 完成并推送**（`7765a77`）：`SEARCH_ARCHIVE_ENABLED`（默认 false）下轻量 SASS 机制检测 + 独立 `archive.jsonl`/`archive/` 捕获（去重、上限、异常隔离，不改 backups/best/decision），全量 577 OK。
+- 2026-12-18：**阶段 1（M1–M6）完成**：所有模块已推送 main；当前测试 577 OK；默认配置行为不变（archive 开关默认关闭）。下一步：阶段 2（规则版选择器）或阶段 0 离线方差测量待定。
