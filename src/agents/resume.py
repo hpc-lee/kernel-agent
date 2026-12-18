@@ -62,6 +62,12 @@ class RunState:
     continuation: dict = field(default_factory=dict)
     stale_rounds: int = 0
     stale_round_diagnoses: list = field(default_factory=list)
+    # Stage-1 node/population metadata. Optional for old checkpoints: an
+    # empty nodes list is synthesized from versions.jsonl on restore.
+    nodes: list = field(default_factory=list)
+    best_node_id: Optional[str] = None
+    best_e2e: Optional[float] = None
+    current_node_id: Optional[str] = None
 def save_state(folder: Path, state: RunState) -> None:
     """Atomically write ``folder/state.json``."""
     path = Path(folder) / STATE_NAME
@@ -99,6 +105,10 @@ def load_state(folder: Path) -> RunState:
         "continuation",
         "stale_rounds",
         "stale_round_diagnoses",
+        "nodes",
+        "best_node_id",
+        "best_e2e",
+        "current_node_id",
         }
     missing = sorted(set(known) - set(payload) - optional)
     if missing:
@@ -113,6 +123,10 @@ def load_state(folder: Path) -> RunState:
     data.setdefault("continuation", {})
     data.setdefault("stale_rounds", 0)
     data.setdefault("stale_round_diagnoses", [])
+    data.setdefault("nodes", [])
+    data.setdefault("best_node_id", None)
+    data.setdefault("best_e2e", None)
+    data.setdefault("current_node_id", None)
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:

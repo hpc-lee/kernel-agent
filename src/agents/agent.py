@@ -26,6 +26,7 @@ from .execution import (
 from .knowledge import KnowledgeBase
 from .llm import ChatModel, OpenAIChatModel
 from . import prompts
+from .population import Action, Node
 from .profiling import KernelProfiler
 from .resume import (
     ResumeError,
@@ -251,6 +252,12 @@ class KernelAgent:
         self.current_e2e = None
         self.version_count = 0
         self.step_count = 0
+        # Stage-1 node metadata. Empty until restore or the first snapshot,
+        # which derives the committed V* chain from versions.jsonl.
+        self.nodes: list[dict] = []
+        self.best_node_id: str | None = None
+        self.best_e2e: float | None = None
+        self.current_node_id: str | None = None
         self.last_technique = None
         self.last_bottleneck = None
         # Grouped loop state (see the dataclasses above for what each
@@ -389,6 +396,72 @@ class KernelAgent:
                 self.current_e2e or self.initial_e2e,
                 )
         return best
+    def _derive_nodes_from_versions(self) -> list[dict]:
+        """Rebuild the committed single-chain node list from versions.jsonl."""
+        path = self.folder / "versions.jsonl"
+        try:
+            rows = [
+                json.loads(line)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+                ]
+        except (OSError, ValueError):
+            rows = []
+        by_version: dict[int, dict] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            version = row.get("version")
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or version < 0
+                ):
+                continue
+            by_version[version] = row
+        nodes: list[dict] = []
+        for version in sorted(by_version):
+            row = by_version[version]
+            step = row.get("step", 0)
+            if isinstance(step, bool) or not isinstance(step, int):
+                try:
+                    step = int(step)
+                except (TypeError, ValueError):
+                    step = 0
+            if version == 0:
+                action = Action.seed()
+                step = 0
+            else:
+                action = Action.small(
+                    row.get("technique") or "unknown",
+                    row.get("bottleneck") or "",
+                    step,
+                )
+            code_path = f"V{version}/init.cu"
+            file_path = self.folder / code_path
+            status = "missing"
+            code_sha256 = ""
+            try:
+                if file_path.exists():
+                    code_sha256 = _sha256_file(file_path)
+                    status = "committed"
+            except OSError:
+                status = "missing"
+                code_sha256 = ""
+            node = Node(
+                node_id=f"V{version}",
+                kind="committed",
+                parent=None if version == 0 else f"V{version - 1}",
+                action=action,
+                step=step,
+                e2e_ms=row.get("e2e_ms"),
+                code_path=code_path,
+                code_sha256=code_sha256,
+                status=status,
+                )
+            nodes.append(node.to_dict())
+        return nodes
+
     def _snapshot(self, next_step: int) -> RunState:
         current_e2e = (
             self.current_e2e
@@ -399,6 +472,43 @@ class KernelAgent:
         pending_diagnosis = None
         if self.continuation.pending is not None:
             pending_choice, pending_diagnosis = self.continuation.pending
+        derived_nodes = self._derive_nodes_from_versions()
+        existing_nodes = list(getattr(self, "nodes", None) or [])
+        if existing_nodes:
+            nodes = [
+                node.to_dict() if hasattr(node, "to_dict") else node
+                for node in existing_nodes
+                ]
+            existing_ids = {
+                node.get("node_id")
+                for node in nodes
+                if isinstance(node, dict)
+                }
+            derived_ids = {
+                node.get("node_id")
+                for node in derived_nodes
+                if isinstance(node, dict)
+                }
+            # A restored single-chain population may predate commits made
+            # after resume: append any committed nodes derived from the new
+            # versions rows.  An explicit unrelated population is kept as-is.
+            if existing_ids and existing_ids <= derived_ids:
+                for node in derived_nodes:
+                    if node.get("node_id") not in existing_ids:
+                        nodes.append(node)
+        else:
+            nodes = derived_nodes
+        self.nodes = nodes
+        best_version, best_e2e = self._best_committed()
+        best_node_id = f"V{best_version}" if best_version >= 0 else None
+        current_node_id = (
+            f"V{self.version_count - 1}"
+            if self.version_count > 0
+            else None
+            )
+        self.best_node_id = best_node_id
+        self.best_e2e = best_e2e
+        self.current_node_id = current_node_id
         return RunState(
             schema=1,
             operator_dir=self.operator_dir,
@@ -441,6 +551,10 @@ class KernelAgent:
             },
             stale_rounds=self.stale.count,
             stale_round_diagnoses=sorted(self.stale.diagnoses),
+            nodes=nodes,
+            best_node_id=best_node_id,
+            best_e2e=best_e2e,
+            current_node_id=current_node_id,
             )
     def _attempt_record(self, name: str) -> dict:
         return self.attempts.setdefault(
@@ -935,6 +1049,35 @@ class KernelAgent:
         self.faults.ncu = state.ncu_failures
         self.faults.ncu_deterministic = state.ncu_deterministic_failures
         self.vacuous = state.vacuous
+        # Stage-1 node metadata: restore a saved population, or synthesize
+        # the legacy single-chain V0..Vn list from versions.jsonl.
+        if state.nodes:
+            self.nodes = [
+                dict(node) if isinstance(node, dict) else node
+                for node in state.nodes
+                ]
+        else:
+            self.nodes = self._derive_nodes_from_versions()
+        best_version, fallback_best_e2e = self._best_committed()
+        self.best_node_id = (
+            state.best_node_id
+            if state.best_node_id is not None
+            else (f"V{best_version}" if best_version >= 0 else None)
+            )
+        self.best_e2e = (
+            state.best_e2e
+            if state.best_e2e is not None
+            else fallback_best_e2e
+            )
+        self.current_node_id = (
+            state.current_node_id
+            if state.current_node_id is not None
+            else (
+                f"V{state.version_count - 1}"
+                if state.version_count > 0
+                else None
+                )
+            )
         # Continuation and stale-round state live only in the checkpoint
         # (the log replay cannot see them): without this block a resume
         # dropped the continuation the previous step's LLM call decided
