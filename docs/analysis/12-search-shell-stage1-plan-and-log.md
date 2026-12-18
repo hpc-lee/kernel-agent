@@ -159,7 +159,7 @@ NodeStats:
 | 2026-12-17 | 方案文档 | `d4a9a39` | 已推送 | `docs/analysis/10-search-shell-refactor-formal.md` | — | 正式方案入库 |
 | 2026-12-17 | 只读评审 | `7255ec8` | 已推送 | `docs/analysis/11-search-shell-review.md` | — | Claude 只读评审，无代码改动 |
 | 2026-12-17 | 阶段 1 筹备 | 本文件 | 进行中 | 本文 | 524 OK（基线） | 待用户确认 §6 开放问题后开始 M1 |
-| — | M1 节点数据模型 | — | 待开始 | `src/agents/population.py` | — | — |
+| 2026-12-18 | M1 节点数据模型 | `7347cc3` | 已推送 | `src/agents/population.py`、`tests/test_population.py` | 541 OK | Node/NodeStats/ActionStats/Action、ID 规则、JSON roundtrip、旧记录归一化；未改 agent 行为 |
 | — | M2 artifacts 扩展 | — | 待开始 | `src/agents/artifacts.py` | — | — |
 | — | M3 state/resume 兼容 | — | 待开始 | `src/agents/resume.py`、`agent.py` | — | — |
 | — | M4 best/current 分离 | — | 待开始 | `src/agents/agent.py` | — | — |
@@ -189,3 +189,4 @@ NodeStats:
 ## 7. 变更记录（Changelog）
 
 - 2026-12-17：创建本文；记录阶段 1 技术方案、模块拆分、流程与进度模板；基线 HEAD `7255ec8`，测试 524。
+- 2026-12-18：**M1 完成并推送**（`7347cc3`）：新增 `population.py` 与 17 个单测，全量 541 OK；未改 agent 行为。
