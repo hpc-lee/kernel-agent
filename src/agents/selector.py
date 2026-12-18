@@ -29,6 +29,7 @@ __all__ = [
     "feature_gap",
     "fallback_candidates",
     "select_node",
+    "should_large_step",
 ]
 
 
@@ -252,6 +253,49 @@ def _direction_key(node: Mapping) -> str | None:
     if key is None or key == "":
         return None
     return str(key)
+
+
+def should_large_step(
+    *,
+    enabled: bool,
+    route: str,
+    features_ok: bool,
+    features: Mapping | None,
+    used_count: int,
+    max_per_node: int,
+) -> bool:
+    """Conservative initial rule for clean-slate large-step synthesis.
+
+    Only kernel-route measurements with readable SASS features that show no
+    ``mma`` family (a family mismatch) qualify, subject to the per-node
+    usage cap.  Stage-0 sampling data will calibrate this rule later.
+    """
+    if not enabled:
+        return False
+    route_value = getattr(route, "value", route)
+    if (
+        not isinstance(route_value, str)
+        or route_value.strip().lower() != "kernel"
+    ):
+        return False
+    if not features_ok:
+        return False
+    values = features if isinstance(features, Mapping) else {}
+    if values.get("mma"):
+        return False
+    try:
+        max_count = int(max_per_node)
+    except (TypeError, ValueError):
+        return False
+    if max_count <= 0:
+        return True
+    if isinstance(used_count, bool):
+        return False
+    try:
+        used = int(used_count)
+    except (TypeError, ValueError):
+        return False
+    return used < max_count
 
 
 def fallback_candidates(

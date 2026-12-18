@@ -158,6 +158,7 @@ class NodeScopeTests(unittest.IsolatedAsyncioTestCase):
                     "count": 2,
                     "diagnoses": ["b1", "b2"],
                 },
+                "large_step_count": 0,
             },
         )
         self._assert_live_empty(agent)
@@ -283,6 +284,7 @@ class NodeScopeTests(unittest.IsolatedAsyncioTestCase):
                 "stale_bottlenecks": [],
                 "lessons": [],
                 "stale_rounds": {"count": 0, "diagnoses": []},
+                "large_step_count": 0,
             },
         )
 

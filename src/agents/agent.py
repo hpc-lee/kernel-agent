@@ -266,6 +266,7 @@ class KernelAgent:
             min_steps_without_commit=config.SEARCH_PLATEAU_MIN_STEPS,
             )
         self.node_scopes: dict = {}
+        self.large_step_count: int = 0
         self.last_technique = None
         self.last_bottleneck = None
         # Grouped loop state (see the dataclasses above for what each
@@ -611,6 +612,14 @@ class KernelAgent:
         stale = getattr(self, "stale", None)
         stale_count = getattr(stale, "count", 0)
         stale_diagnoses = getattr(stale, "diagnoses", ())
+        raw_large = getattr(self, "large_step_count", 0)
+        if isinstance(raw_large, bool):
+            large_count = 0
+        else:
+            try:
+                large_count = max(0, int(raw_large or 0))
+            except (TypeError, ValueError):
+                large_count = 0
         return {
             "tried_on_version": sorted(
                 getattr(self, "tried_on_version", ()) or ()
@@ -626,6 +635,7 @@ class KernelAgent:
                 "count": int(stale_count or 0),
                 "diagnoses": sorted(stale_diagnoses or ()),
             },
+            "large_step_count": large_count,
         }
 
     def _scope_matches_live(self, scope) -> bool:
@@ -652,6 +662,14 @@ class KernelAgent:
             count = int(rounds.get("count") or 0)
         except (TypeError, ValueError):
             count = 0
+        raw_large = scope.get("large_step_count")
+        if isinstance(raw_large, bool):
+            large_count = 0
+        else:
+            try:
+                large_count = max(0, int(raw_large or 0))
+            except (TypeError, ValueError):
+                large_count = 0
         return (
             as_set(scope.get("tried_on_version"))
             == set(expected["tried_on_version"])
@@ -666,6 +684,7 @@ class KernelAgent:
             and count == expected["stale_rounds"]["count"]
             and as_set(rounds.get("diagnoses"))
             == set(expected["stale_rounds"]["diagnoses"])
+            and large_count == expected["large_step_count"]
         )
 
     def _store_node_scope(self, node_id: str | None = None) -> None:
@@ -731,6 +750,15 @@ class KernelAgent:
             if isinstance(diagnoses, (list, tuple, set))
             else set()
             )
+        raw_large = scope.get("large_step_count")
+        if isinstance(raw_large, bool):
+            large_count = 0
+        else:
+            try:
+                large_count = max(0, int(raw_large or 0))
+            except (TypeError, ValueError):
+                large_count = 0
+        self.large_step_count = large_count
 
     def _switch_node_scope(
         self, old_id: str | None, new_id: str | None
@@ -746,6 +774,47 @@ class KernelAgent:
         self.continuation.pending = None
         self.continuation.rounds = 0
         self.continuation.analysis = ""
+
+    def _current_large_step_count(self) -> int:
+        values: list[int] = []
+        scopes = getattr(self, "node_scopes", None)
+        node_id = (
+            getattr(self, "current_node_id", None)
+            or self._node_id_now()
+            )
+        if isinstance(scopes, dict) and node_id:
+            scope = scopes.get(node_id)
+            if isinstance(scope, dict):
+                raw = scope.get("large_step_count")
+                if not isinstance(raw, bool) and raw is not None:
+                    try:
+                        values.append(max(0, int(raw)))
+                    except (TypeError, ValueError):
+                        pass
+        raw = getattr(self, "large_step_count", 0)
+        if not isinstance(raw, bool):
+            try:
+                values.append(max(0, int(raw or 0)))
+            except (TypeError, ValueError):
+                pass
+        return max(values) if values else 0
+
+    def _large_step_allowed(self, diagnosis, measurement) -> bool:
+        """Whether this candidate may use clean-slate large-step synthesis."""
+        if not getattr(config, "SEARCH_LARGE_STEP_ENABLED", False):
+            return False
+        route = getattr(diagnosis, "route", None)
+        route_value = getattr(route, "value", route)
+        return selector.should_large_step(
+            enabled=True,
+            route=route_value,
+            features_ok=getattr(measurement, "features_ok", False),
+            features=getattr(measurement, "features", None),
+            used_count=self._current_large_step_count(),
+            max_per_node=getattr(
+                config, "SEARCH_LARGE_STEP_MAX_PER_NODE", 1
+            ),
+        )
 
     def _monitor_begin_step(self, ctx) -> str | None:
         """Run the rule-based monitor/selector at the start of a step."""
@@ -1232,6 +1301,7 @@ class KernelAgent:
             or getattr(self, "version_attempts", None)
             or getattr(self, "stale_bottlenecks", None)
             or getattr(self, "lessons", None)
+            or self._current_large_step_count()
             or (
                 stale is not None
                 and (
@@ -3562,6 +3632,7 @@ class KernelAgent:
             )
         step_phase = "generate"
         identical_note = ""
+        large_step = self._large_step_allowed(diagnosis, measurement)
         try:
             candidate_code = await selection.generate(
                 kb=self.knowledge,
@@ -3583,6 +3654,16 @@ class KernelAgent:
                 continuation_analysis=self.continuation.analysis,
                 reference_text=ctx.reference_line,
                 failure_notes=self._generation_failure_notes(),
+                large_step=large_step,
+                )
+            if large_step:
+                self.large_step_count = (
+                    self._current_large_step_count() + 1
+                )
+                self._store_node_scope()
+                self.agent_logger.info(
+                    f"Step {self.step_count}: large-step clean-slate "
+                    f"synthesis for {choice.name} (no base code)"
                 )
             identical_note = self._identical_generation_note(
                 choice.name, candidate_code
@@ -4005,6 +4086,7 @@ class KernelAgent:
             self.tried_on_version.clear()
             self.version_attempts.clear()
             self.lessons.clear()
+            self.large_step_count = 0
             # Nor does a diagnosis ruled out on the old base: the code
             # that comes out of this commit can expose the same
             # bottleneck again, this time with room to act on it.
