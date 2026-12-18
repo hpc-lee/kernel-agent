@@ -1573,6 +1573,7 @@ async def generate(
     reference_text: str = "",
     failure_notes: str = "",
     large_step: bool = False,
+    sample_index: int = 0,
     ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1601,7 +1602,11 @@ async def generate(
         large_step=large_step,
         )
     text = await chat.complete(
-        prompt.text, step=step, purpose="generate" )
+        prompt.text,
+        step=step,
+        purpose="generate",
+        attempt=(sample_index or None),
+        )
     _require_answer(text, "generation")
     try:
         return parse_code_fence(text)
@@ -1624,6 +1629,7 @@ async def generate(
         step=step,
         purpose="reformat",
         format_issue=format_issue,
+        attempt=(sample_index or None),
         )
     _require_answer(text, "reformat")
     try:

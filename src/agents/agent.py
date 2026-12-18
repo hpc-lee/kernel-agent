@@ -816,6 +816,15 @@ class KernelAgent:
             ),
         )
 
+    def _note_large_step_generated(self, choice) -> None:
+        """Record one clean-slate large-step generation for this node."""
+        self.large_step_count = self._current_large_step_count() + 1
+        self._store_node_scope()
+        self.agent_logger.info(
+            f"Step {self.step_count}: large-step clean-slate "
+            f"synthesis for {choice.name} (no base code)"
+        )
+
     def _monitor_begin_step(self, ctx) -> str | None:
         """Run the rule-based monitor/selector at the start of a step."""
         if not getattr(config, "SEARCH_MONITOR_ENABLED", False):
@@ -3633,8 +3642,12 @@ class KernelAgent:
         step_phase = "generate"
         identical_note = ""
         large_step = self._large_step_allowed(diagnosis, measurement)
-        try:
-            candidate_code = await selection.generate(
+        sample_count = max(
+            1, int(getattr(config, "SEARCH_SAMPLE_COUNT", 1))
+            )
+
+        async def call_generate(**extra):
+            return await selection.generate(
                 kb=self.knowledge,
                 chat=self.chat,
                 diagnosis=diagnosis,
@@ -3655,32 +3668,17 @@ class KernelAgent:
                 reference_text=ctx.reference_line,
                 failure_notes=self._generation_failure_notes(),
                 large_step=large_step,
+                **extra,
                 )
-            if large_step:
-                self.large_step_count = (
-                    self._current_large_step_count() + 1
-                )
-                self._store_node_scope()
-                self.agent_logger.info(
-                    f"Step {self.step_count}: large-step clean-slate "
-                    f"synthesis for {choice.name} (no base code)"
-                )
-            identical_note = self._identical_generation_note(
-                choice.name, candidate_code
-                )
-            guard_issue = cheating_guard.check(candidate_code)
-            if guard_issue:
-                self.agent_logger.warning(
-                    f"Step {self.step_count}: anti-cheat: {guard_issue}"
-                    )
-            step_phase = "repair"
-            validation = await selection.repair_until_valid(
+
+        async def call_repair(code, guard_issue):
+            return await selection.repair_until_valid(
                 evaluator=self.evaluator,
                 chat=self.chat,
                 kb=self.knowledge,
                 driver_path=self.test_code_path,
                 gpu_sm=self.gpu_sm,
-                code=candidate_code,
+                code=code,
                 driver_code=self.test_code,
                 gpu_info=self.gpu_info,
                 folder=self.folder,
@@ -3692,6 +3690,137 @@ class KernelAgent:
                 target_kernel=diagnosis.target_kernel or "",
                 precheck_issue=guard_issue or "",
                 )
+
+        try:
+            if sample_count <= 1:
+                candidate_code = await call_generate()
+                if large_step:
+                    self._note_large_step_generated(choice)
+                identical_note = self._identical_generation_note(
+                    choice.name, candidate_code
+                    )
+                guard_issue = cheating_guard.check(candidate_code)
+                if guard_issue:
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: anti-cheat: {guard_issue}"
+                        )
+                step_phase = "repair"
+                validation = await call_repair(
+                    candidate_code, guard_issue
+                    )
+            else:
+                samples = []
+                seen_hashes = set()
+                duplicates = 0
+                last_error = None
+                last_error_phase = "generate"
+                generated_any = False
+
+                def is_service_fault(exc):
+                    return isinstance(exc, NetworkError) or (
+                        selection.stopped_on_llm_fault(exc)
+                        and getattr(exc, "kb_stop", "") != "parse-error"
+                        )
+
+                def warn_sample(index, exc):
+                    report = extract_error_report(exc)
+                    self.agent_logger.warning(
+                        f"Step {self.step_count}: sample {index} failed "
+                        f"({type(exc).__name__}: {report[:200]}); "
+                        "continuing."
+                        )
+
+                for sample_index in range(sample_count):
+                    step_phase = "generate"
+                    try:
+                        sample_code = await call_generate(
+                            sample_index=sample_index
+                            )
+                    except Exception as exc:
+                        if is_service_fault(exc):
+                            raise
+                        last_error = exc
+                        last_error_phase = step_phase
+                        warn_sample(sample_index, exc)
+                        continue
+                    generated_any = True
+                    code_hash = hashlib.sha256(
+                        sample_code.encode("utf-8")
+                        ).hexdigest()
+                    if code_hash in seen_hashes:
+                        duplicates += 1
+                        self.agent_logger.warning(
+                            f"Step {self.step_count}: sample "
+                            f"{sample_index} duplicate generated code; "
+                            "skipping validation."
+                            )
+                        continue
+                    seen_hashes.add(code_hash)
+                    guard_issue = cheating_guard.check(sample_code)
+                    if guard_issue:
+                        self.agent_logger.warning(
+                            f"Step {self.step_count}: anti-cheat: "
+                            f"{guard_issue}"
+                            )
+                    step_phase = "repair"
+                    try:
+                        sample_validation = await call_repair(
+                            sample_code, guard_issue
+                            )
+                    except Exception as exc:
+                        if is_service_fault(exc):
+                            raise
+                        last_error = exc
+                        last_error_phase = step_phase
+                        warn_sample(sample_index, exc)
+                        continue
+                    samples.append(
+                        (sample_index, sample_code, sample_validation)
+                        )
+                if large_step and generated_any:
+                    self._note_large_step_generated(choice)
+                if not samples:
+                    step_phase = last_error_phase
+                    if last_error is None:
+                        last_error = RuntimeError(
+                            "all generation samples failed"
+                            )
+                    raise last_error
+                chosen = samples[0]
+                for sample in samples[1:]:
+                    if sample[2].e2e_ms < chosen[2].e2e_ms:
+                        chosen = sample
+                chosen_index, candidate_code, validation = chosen
+                identical_note = self._identical_generation_note(
+                    choice.name, candidate_code
+                    )
+                self.agent_logger.info(
+                    f"Step {self.step_count}: sampled {sample_count} "
+                    f"candidates: valid={len(samples)} "
+                    f"duplicate={duplicates} chose=sample{chosen_index} "
+                    f"(e2e={validation.e2e_ms:.6f} ms)"
+                    )
+                for sample_index, _sample_code, sample_validation in samples:
+                    if sample_index == chosen_index:
+                        continue
+                    if sample_validation.code == validation.code:
+                        continue
+                    try:
+                        saved = artifacts.save_attempt_code(
+                            self.folder,
+                            self.step_count,
+                            f"{choice.name}_sample{sample_index}",
+                            sample_validation.code,
+                            )
+                        self.agent_logger.info(
+                            f"Step {self.step_count}: saved non-selected "
+                            f"sample {sample_index} to {saved}"
+                            )
+                    except Exception as exc:
+                        self.agent_logger.warning(
+                            f"Step {self.step_count}: could not save sample "
+                            f"{sample_index}: {exc}"
+                            )
         except Exception as exc:
             report = extract_error_report(exc)
             if isinstance(exc, NetworkError) or (
