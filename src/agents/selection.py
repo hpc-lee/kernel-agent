@@ -1572,6 +1572,7 @@ async def generate(
     continuation_analysis: str = "",
     reference_text: str = "",
     failure_notes: str = "",
+    large_step: bool = False,
     ) -> str:
     """Generate one candidate; one format retry is not a repair attempt."""
     prompt = build_generation_prompt(
@@ -1597,6 +1598,7 @@ async def generate(
         attempt_close=attempt_close,
         continuation_analysis=continuation_analysis,
         failure_notes=failure_notes,
+        large_step=large_step,
         )
     text = await chat.complete(
         prompt.text, step=step, purpose="generate" )
@@ -1610,7 +1612,7 @@ async def generate(
             "sending one format retry"
             )
     reformat = build_reformat_prompt(
-        code=code,
+        code="" if large_step else code,
         previous_response=text,
         technique_name=choice.name,
         target_kernel=diagnosis.target_kernel or "",

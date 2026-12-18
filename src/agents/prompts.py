@@ -1192,6 +1192,7 @@ def build_generation_prompt(
     attempt_close: Optional[bool] = None,
     continuation_analysis: str = "",
     failure_notes: str = "",
+    large_step: bool = False,
     ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1203,13 +1204,58 @@ def build_generation_prompt(
         if "## Code Example" in generation_excerpt
         else ""
         )
+    if large_step:
+        role_text = (
+            "You are an expert CUDA kernel engineer. Synthesize a new "
+            "implementation from scratch for this operator (clean-slate "
+            "large step): you may choose a different algorithm or "
+            "architecture — for example a tensor-core family — instead of "
+            "preserving the current implementation's structure. Implement "
+            "only the named optimization strategy's mechanism. Write a "
+            "COMPLETE kernel file from zero, keeping the exact "
+            "launch_gpu_implementation signature and the driver/test-harness "
+            "behavior."
+        )
+        current_kernel_text = (
+            "withheld — clean-slate large step; do not copy or rely on any "
+            "previous implementation"
+        )
+        attempt_diff_text = ""
+        continuation_text = ""
+        attempt_context_text = ""
+        failure_notes_text = ""
+        large_step_section = _section(
+            "LARGE STEP (CLEAN-SLATE SYNTHESIS)",
+            "CURRENT KERNEL: withheld — clean-slate large step; do not copy "
+            "or rely on any previous implementation\n\n"
+            "Synthesize a new implementation from scratch. Independently "
+            "choose the algorithm and architecture (for example a "
+            "tensor-core family such as TF32/MMA) that best realizes the "
+            "named strategy for this diagnosed bottleneck. Do not inherit "
+            "the old code's structural assumptions, memory layout, tiling, "
+            "or launch geometry, and do not assume the previous kernel's "
+            "structure can be extended. You must still satisfy the exact "
+            "TEST HARNESS contract, launch_gpu_implementation signature, "
+            "input/output dtype, accumulation precision, and tolerance "
+            "requirements below.",
+        )
+    else:
+        role_text = (
+            "You are an expert CUDA optimization engineer. Apply exactly the "
+            "following optimization strategy to the current kernel. The "
+            "diagnosis and measured evidence tell you what to optimize; the "
+            "strategy document tells you how."
+        )
+        current_kernel_text = _kernel_text(code)
+        attempt_diff_text = attempt_diff
+        continuation_text = continuation_analysis
+        attempt_context_text = attempt_context
+        failure_notes_text = failure_notes
+        large_step_section = None
     sections = [
         _section(
         "ROLE",
-        "You are an expert CUDA optimization engineer. Apply exactly the "
-        "following optimization strategy to the current kernel. The "
-        "diagnosis and measured evidence tell you what to optimize; the "
-        "strategy document tells you how.",
+        role_text,
         ),
         _section(
         "DIAGNOSIS",
@@ -1246,26 +1292,26 @@ def build_generation_prompt(
         ),
         _section(
         "PREVIOUS ATTEMPT ON THIS TECHNIQUE",
-        (_previous_attempt_intro(attempt_close) + attempt_diff)
-        if attempt_diff
+        (_previous_attempt_intro(attempt_close) + attempt_diff_text)
+        if attempt_diff_text
         else "",
         ),
         _section(
         "CONTINUATION: WHY THIS STRATEGY AGAIN",
-        continuation_analysis,
+        continuation_text,
         ),
         _section(
         "PREVIOUS ATTEMPTS WITH THIS TECHNIQUE",
-        attempt_context,
+        attempt_context_text,
         ),
         _section(
         "RECENT FAILURES ON THIS OPERATOR",
         (
         "Recent attempts on this operator fell short or failed. These "
         "are facts about implementations, not a verdict on this "
-        "technique; do not repeat the same mistake:\n" + failure_notes
+        "technique; do not repeat the same mistake:\n" + failure_notes_text
         )
-        if failure_notes
+        if failure_notes_text
         else "",
         ),
         _section("EXAMPLE WARNING", example_warning),
@@ -1292,12 +1338,13 @@ def build_generation_prompt(
         if ncu_summary
         else "",
         ),
-        _section("CURRENT KERNEL", _kernel_text(code)),
+        _section("CURRENT KERNEL", current_kernel_text),
         _section("TEST HARNESS", _harness_contract_text(driver_code)),
         _section(
         "TARGET GPU",
         f"```\n{gpu_info}\n```" if gpu_info else "",
         ),
+        large_step_section,
         _section(
         "HARD CONSTRAINTS",
         "- Keep the exact launch_gpu_implementation signature and "

@@ -132,6 +132,18 @@ class SystemConfig:
     SEARCH_HEADROOM_MAX_SLOWDOWN = max(
         1.0, float(os.getenv("SEARCH_HEADROOM_MAX_SLOWDOWN", "1.5"))
         )
+    # Stage-3 clean-slate large-step channel. Off by default; the agent
+    # trigger/wiring arrives in a later module. K samples per decision and
+    # the per-node cap are defined here for that wiring.
+    SEARCH_LARGE_STEP_ENABLED = os.getenv(
+        "SEARCH_LARGE_STEP_ENABLED", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    SEARCH_SAMPLE_COUNT = max(
+        1, int(os.getenv("SEARCH_SAMPLE_COUNT", "1"))
+        )
+    SEARCH_LARGE_STEP_MAX_PER_NODE = max(
+        0, int(os.getenv("SEARCH_LARGE_STEP_MAX_PER_NODE", "1"))
+        )
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
