@@ -1,7 +1,7 @@
 # 搜索壳重构 · 阶段 3 技术方案与实施记录
 
-> 状态：进行中（S3-M1 开始）
-> 创建：2026-12-18；基线：`main @ e610edd`，测试 **616** 个全过（阶段 1+2 完成）
+> 状态：阶段 3 已完成（S3-M1 ~ S3-M3 全部推送，638 测试 OK）；阶段 4 待开始
+> 创建：2026-12-18；基线：`main @ 40f970f`，测试 **638** 个全过（阶段 1+2+3 完成）
 > 关联：`10-search-shell-refactor-formal.md` §三 阶段 3、`12`/`13` 阶段 1/2 记录
 > 维护约定：每完成一个模块在「§4 实施进度记录」追加一行。
 
@@ -31,9 +31,12 @@
 | 2026-12-18 | 阶段 3 方案 | 本文件 | 进行中 | 本文 | 616 OK（基线） | S3-M1 起逐模块推进 |
 | 2026-12-18 | S3-M1 large-step prompt | `2964499` | 已推送 | `prompts.py`、`selection.py`、`config.py`、`tests/test_large_step_prompt.py` | 622 OK | `build_generation_prompt(large_step=True)` 不含基座代码/历史，保留 harness/约束；`selection.generate(large_step)`；配置占位 |
 | 2026-12-18 | S3-M2 large-step 触发接线 | `ca725e8` | 已推送 | `agent.py`、`selector.py`、`tests/test_large_step_wiring.py`、`tests/test_node_scope.py` | 630 OK | 保守触发规则（route=kernel、features_ok、无 mma、每节点次数上限）；node scope `large_step_count`；generate 成功后计数并日志 |
+| 2026-12-18 | S3-M3 K 次采样 | `40f970f` | 已推送 | `agent.py`、`selection.py`、`tests/test_sample_k.py` | 638 OK | `SEARCH_SAMPLE_COUNT`（默认 1）；K>1 顺序生成、sha256 去重、逐样本 repair、取最快正确者；非选中样本保存；服务故障不吞、large_step_count 只 +1 |
 
 ## 4. 变更记录
 
 - 2026-12-18：创建本文；阶段 1+2 已完成（见 doc 12/13），测试 616 OK。
 - 2026-12-18：**S3-M1 完成并推送**（`2964499`）：large-step prompt 通道 + config 占位，全量 622 OK。
 - 2026-12-18：**S3-M2 完成并推送**（`ca725e8`）：large-step 规则触发与 agent 接线（默认关），全量 630 OK。
+- 2026-12-18：**S3-M3 完成并推送**（`40f970f`）：同决策 K 次采样 + 指纹去重（默认 K=1），全量 638 OK。
+- 2026-12-18：**阶段 3（S3-M1 ~ S3-M3）完成**：large-step prompt/触发/K 采样均已开关化（默认关闭或 K=1）；下一步阶段 4（UCB/分级奖励）或阶段 0 离线方差测量。
