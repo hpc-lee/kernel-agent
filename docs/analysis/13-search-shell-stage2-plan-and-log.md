@@ -1,7 +1,7 @@
 # 搜索壳重构 · 阶段 2 技术方案与实施记录
 
-> 状态：进行中（S2-M1 开始）
-> 创建：2026-12-18；基线：`main @ 8a6546e`，测试 **577** 个全过（阶段 1 完成）
+> 状态：阶段 2 已完成（S2-M1 ~ S2-M5 全部推送，616 测试 OK）；阶段 3 待开始
+> 创建：2026-12-18；基线：`main @ 17360d3`，测试 **616** 个全过（阶段 1 已完成）
 > 关联：`10-search-shell-refactor-formal.md`（正式方案 §三 阶段 2）、`11-search-shell-review.md`、`12-search-shell-stage1-plan-and-log.md`
 > 维护约定：每完成一个模块在「§4 实施进度记录」追加一行（日期、模块、commit、测试数、改动文件、备注）。
 
@@ -63,6 +63,7 @@
 | 2026-12-18 | S2-M2 monitor 配置/状态 | `b981476` | 已推送 | `src/config/config.py`、`resume.py`、`agent.py`、`tests/test_monitor_state.py` | 598 OK | 6 个配置开关；RunState 可选 monitor/node_scopes；初始化/快照/恢复；未接线选择 |
 | 2026-12-18 | S2-M3 monitor 接线 | `3a73f62` | 已推送 | `src/agents/agent.py`、`tests/test_monitor_wire.py` | 607 OK | 步首按 INITIAL/CONTINUE/FALLBACK 选节点并切 ctx；步后 observe；节点 features/archive 合并；base parent/恢复支持非最新节点 |
 | 2026-12-18 | S2-M4 节点作用域 | `9ae2567` | 已推送 | `src/agents/agent.py`、`tests/test_node_scope.py` | 613 OK | tried/version_attempts/stale/lessons/stale_rounds 按节点保存/恢复；提交/切换/resume 接线 |
+| 2026-12-18 | S2-M5 fallback hold | `17360d3` | 已推送 | `selector.py`、`config.py`、`agent.py`、测试 | 616 OK | FALLBACK 选中节点在 hold 窗口（默认 10 步）内保持，commit 后释放回 CONTINUE best；补齐 S2-M3/M4 集成测试 |
 
 ## 5. 变更记录
 
@@ -71,3 +72,5 @@
 - 2026-12-18：**S2-M2 完成并推送**（`b981476`）：配置开关 + `RunState.monitor/node_scopes` 可选字段 + snapshot/restore 兼容，全量 598 OK。
 - 2026-12-18：**S2-M3 完成并推送**（`3a73f62`）：monitor 选择/切换节点接入 agent（由 SEARCH_MONITOR_ENABLED 控制，默认关），全量 607 OK。
 - 2026-12-18：**S2-M4 完成并推送**（`9ae2567`）：节点作用域 tried/stale/lessons/stale_rounds + node_scopes 持久化，全量 613 OK。
+- 2026-12-18：**S2-M5 完成并推送**（`17360d3`）：FALLBACK 后 hold `fallback_node_id`（`SEARCH_FALLBACK_HOLD_STEPS=10`，commit 释放），全量 616 OK。
+- 2026-12-18：**阶段 2（S2-M1 ~ S2-M5）完成**：默认 `SEARCH_MONITOR_ENABLED=false`，行为开关化；代码已推送 main；阶段 3 待开始。
