@@ -282,6 +282,8 @@ class NodeStats:
     last_commit_step: int | None = None
     best_child_speedup: float | None = None
     by_action: dict[str, ActionStats] = field(default_factory=dict)
+    reward_sum: float = 0.0
+    reward_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -296,6 +298,8 @@ class NodeStats:
                 str(name): stats.to_dict()
                 for name, stats in self.by_action.items()
             },
+            "reward_sum": self.reward_sum,
+            "reward_count": self.reward_count,
         }
 
     @classmethod
@@ -323,6 +327,8 @@ class NodeStats:
                 data.get("best_child_speedup")
             ),
             by_action=by_action,
+            reward_sum=_as_float(data.get("reward_sum"), 0.0),
+            reward_count=max(0, _as_int(data.get("reward_count"), 0)),
         )
 
 

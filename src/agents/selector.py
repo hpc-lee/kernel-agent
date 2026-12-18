@@ -5,6 +5,7 @@ selection loops; callers pass plain node dictionaries and feature maps.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,18 +19,33 @@ MODES = frozenset({MODE_INITIAL, MODE_CONTINUE, MODE_FALLBACK})
 
 _USABLE_STATUSES = frozenset({"available", "committed", "archived"})
 
+# Graded reward constants for stage-4 UCB bookkeeping.
+REWARD_COMMITTED_MIN = -2.0
+REWARD_COMMITTED_MAX = 3.0
+REWARD_NO_COMMIT = 0.05
+REWARD_INVALID = -1.0
+DEFAULT_COMMIT_SPEEDUP = 1.05
+
 __all__ = [
     "MODE_INITIAL",
     "MODE_CONTINUE",
     "MODE_FALLBACK",
     "MODES",
     "FEATURES",
+    "REWARD_COMMITTED_MIN",
+    "REWARD_COMMITTED_MAX",
+    "REWARD_NO_COMMIT",
+    "REWARD_INVALID",
+    "DEFAULT_COMMIT_SPEEDUP",
     "PlateauState",
     "headroom_score",
     "feature_gap",
     "fallback_candidates",
     "select_node",
     "should_large_step",
+    "grade_reward",
+    "ucb_score",
+    "select_node_ucb",
 ]
 
 
@@ -452,3 +468,143 @@ def select_node(
         key=lambda item: (-item[1], item[2], item[0]),
     )
     return selected[0]
+
+
+def grade_reward(
+    *, outcome: str | None, speedup: float | None = None
+) -> float:
+    """Map a step outcome to a scalar reward for UCB bookkeeping.
+
+    Committed steps use ``log(speedup)`` clipped to [-2.0, 3.0]; a missing
+    committed speedup defaults to the fixed commit gate (1.05) as a neutral
+    positive result.  Correct-but-uncommitted steps earn a small positive
+    near-miss reward, invalid/compile/error outcomes are penalized, and
+    unknown outcomes score zero.
+    """
+    name = str(outcome or "").strip().lower()
+    if name == "committed":
+        if speedup is None:
+            value = DEFAULT_COMMIT_SPEEDUP
+        else:
+            value = _as_float(speedup, 0.0)
+        value = max(value, 1e-6)
+        return min(
+            REWARD_COMMITTED_MAX,
+            max(REWARD_COMMITTED_MIN, math.log(value)),
+        )
+    if name == "no_commit":
+        return REWARD_NO_COMMIT
+    if name in ("invalid", "compile_error", "error"):
+        return REWARD_INVALID
+    return 0.0
+
+
+def ucb_score(
+    *,
+    reward_sum: float,
+    reward_count: int,
+    total_visits: int,
+    c: float = 1.4,
+) -> float:
+    """UCB score: mean reward plus an exploration bonus.
+
+    ``reward_count <= 0`` is an unvisited node: mean is 0.0 and the
+    denominator ``count + 1`` gives it a full exploration bonus.  The log
+    term uses ``max(total_visits, 1) + 1`` so it stays positive even when no
+    visits have been recorded yet.
+    """
+    count = max(0, _as_int(reward_count, 0))
+    reward_sum = _as_float(reward_sum, 0.0)
+    mean = reward_sum / count if count > 0 else 0.0
+    visits = max(1.0, _as_float(total_visits, 0.0))
+    explore = _as_float(c, 1.4) * math.sqrt(
+        math.log(visits + 1.0) / (count + 1.0)
+    )
+    return mean + explore
+
+
+def _node_reward_stats(node: Mapping) -> tuple[float, int]:
+    stats = node.get("stats")
+    if not isinstance(stats, Mapping):
+        stats = {}
+    reward_sum = stats.get("reward_sum", node.get("reward_sum", 0.0))
+    reward_count = stats.get("reward_count", node.get("reward_count", 0))
+    return (
+        _as_float(reward_sum, 0.0),
+        max(0, _as_int(reward_count, 0)),
+    )
+
+
+def select_node_ucb(
+    *,
+    nodes: list[dict],
+    best_node_id: str | None,
+    current_node_id: str | None,
+    step: int,
+    explore_every: int = 5,
+    c: float = 1.4,
+    seed_id: str = "V0",
+) -> str | None:
+    """Select a base node with a simple explore/exploit UCB schedule.
+
+    Every ``explore_every`` steps the available node with the highest UCB
+    score is chosen (ties: fewer visits, then node_id lexicographic).  Other
+    steps exploit best, else current, else fall back to the UCB winner.
+    ``explore_every <= 0`` disables scheduled exploration.  Unvisited nodes
+    compete through the explicit ``count + 1`` exploration term.
+    """
+    _ = seed_id  # reserved for API symmetry; ties use node_id
+    available_nodes: list[dict] = []
+    available: dict[str, dict] = {}
+    for node in nodes or []:
+        if not _is_selectable(node):
+            continue
+        node_id = node.get("node_id")
+        if node_id in available:
+            continue
+        available[node_id] = node
+        available_nodes.append(node)
+    if not available_nodes:
+        return None
+
+    rewards: dict[str, tuple[float, int]] = {}
+    total_visits = 0
+    for node in available_nodes:
+        node_id = node["node_id"]
+        reward_sum, reward_count = _node_reward_stats(node)
+        rewards[node_id] = (reward_sum, reward_count)
+        total_visits += reward_count
+
+    def explore_choice() -> str:
+        scored = []
+        for node in available_nodes:
+            node_id = node["node_id"]
+            reward_sum, reward_count = rewards[node_id]
+            score = ucb_score(
+                reward_sum=reward_sum,
+                reward_count=reward_count,
+                total_visits=total_visits,
+                c=c,
+            )
+            scored.append((node_id, score, reward_count))
+        selected = min(
+            scored,
+            key=lambda item: (-item[1], item[2], item[0]),
+        )
+        return selected[0]
+
+    try:
+        every = int(explore_every)
+    except (TypeError, ValueError):
+        every = 0
+    try:
+        step_value = int(step)
+    except (TypeError, ValueError):
+        step_value = 0
+    if every > 0 and step_value % every == 0:
+        return explore_choice()
+    if best_node_id in available:
+        return best_node_id
+    if current_node_id in available:
+        return current_node_id
+    return explore_choice()
