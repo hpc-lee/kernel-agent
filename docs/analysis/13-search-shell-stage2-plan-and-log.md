@@ -59,7 +59,9 @@
 | 日期 | 模块 | commit | 状态 | 改动文件 | 测试 | 备注 |
 |---|---|---|---|---|---|---|
 | 2026-12-18 | 阶段 2 方案 | 本文件 | 进行中 | 本文 | 577 OK（基线） | 待 S2-M1 起逐模块推进 |
+| 2026-12-18 | S2-M1 selector 核心 | `82cfead` | 已推送 | `src/agents/selector.py`、`tests/test_selector.py` | 593 OK | PlateauState、headroom_score、fallback_candidates、select_node（纯逻辑，未接线） |
 
 ## 5. 变更记录
 
 - 2026-12-18：创建本文；阶段 1（M1–M6）已完成并推送（见 doc 12），测试 577 OK。
+- 2026-12-18：**S2-M1 完成并推送**（`82cfead`）：`selector.py` 纯逻辑（PlateauState/headroom/fallback_candidates/select_node）+ 16 单测，全量 593 OK；未接线 agent。
