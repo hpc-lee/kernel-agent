@@ -376,7 +376,23 @@ class KernelAgent:
                 "frozen copy under harness/ is still used for every compile."
                 )
             # ------------------------------------------------------------------
+    def _node_code_path(self, node_id: str | None) -> Path | None:
+        """Resolve an existing node's code_path to a file, if present."""
+        node = self._find_node(node_id)
+        if not isinstance(node, dict):
+            return None
+        code_path = node.get("code_path")
+        if not code_path:
+            return None
+        path = self._attempt_path(code_path)
+        return path if path.exists() else None
+
     def _current_code_path(self) -> Path:
+        selected = self._node_code_path(
+            getattr(self, "current_node_id", None)
+            )
+        if selected is not None:
+            return selected
         if self.version_count <= 0:
             return self.init_code_path
         return self.folder / f"V{self.version_count - 1}" / "init.cu"
@@ -505,6 +521,159 @@ class KernelAgent:
             if isinstance(node, dict) and node.get("node_id") == node_id:
                 return node
         return None
+
+    def _features_by_node(self) -> dict[str, dict]:
+        """Feature map for available nodes, caching source scans on nodes."""
+        features_by_node: dict[str, dict] = {}
+        for node in getattr(self, "nodes", None) or []:
+            if not isinstance(node, dict):
+                continue
+            node_id = node.get("node_id")
+            if not node_id:
+                continue
+            if node.get("status") not in (
+                "available",
+                "committed",
+                "archived",
+            ):
+                continue
+            code_path = node.get("code_path")
+            if not code_path:
+                continue
+            features = node.get("features")
+            if not isinstance(features, dict):
+                try:
+                    code = self._attempt_path(code_path).read_text(
+                        encoding="utf-8"
+                    )
+                except OSError:
+                    continue
+                features = mechanism.source_features(code)
+                node["features"] = features
+            features_by_node[node_id] = features
+        return features_by_node
+
+    def _archive_node_from_row(self, row: dict) -> dict | None:
+        """Build a population node dict from one archive.jsonl row."""
+        if not isinstance(row, dict):
+            return None
+        node_id = row.get("node_id")
+        if not isinstance(node_id, str) or not node_id:
+            return None
+        code_path = row.get("code_path") or ""
+        file_exists = bool(code_path) and self._attempt_path(
+            code_path
+        ).exists()
+        code_sha256 = row.get("code_sha256") or ""
+        if file_exists and not code_sha256:
+            try:
+                code_sha256 = _sha256_file(self._attempt_path(code_path))
+            except OSError:
+                code_sha256 = ""
+        try:
+            node = Node(
+                node_id=node_id,
+                kind="archive",
+                parent=row.get("parent"),
+                action=(
+                    row.get("action")
+                    if isinstance(row.get("action"), dict)
+                    else None
+                ),
+                step=row.get("step") or 0,
+                e2e_ms=row.get("e2e_ms"),
+                code_path=code_path,
+                code_sha256=code_sha256,
+                status="archived" if file_exists else "missing",
+                ).to_dict()
+        except (TypeError, ValueError):
+            return None
+        features = row.get("features")
+        node["features"] = dict(features) if isinstance(features, dict) else features
+        node["speedup_vs_base"] = row.get("speedup_vs_base")
+        node["speedup_vs_incumbent"] = row.get("speedup_vs_incumbent")
+        node["speedup"] = row.get("speedup_vs_base")
+        return node
+
+    def _merge_archive_nodes(self) -> None:
+        """Add archive.jsonl nodes to self.nodes without overwriting."""
+        for row in artifacts.load_archive_nodes(self.folder):
+            if not isinstance(row, dict):
+                continue
+            node_id = row.get("node_id")
+            if not node_id or self._find_node(node_id) is not None:
+                continue
+            node = self._archive_node_from_row(row)
+            if node is not None:
+                self._upsert_node(node)
+
+    def _monitor_begin_step(self, ctx) -> str | None:
+        """Run the rule-based monitor/selector at the start of a step.
+
+        Node-scoped tried/stale migration is deferred to S2-M4; until then
+        the existing current-version tried state is reused when the base
+        switches.
+        """
+        if not getattr(config, "SEARCH_MONITOR_ENABLED", False):
+            return None
+        step = self.step_count
+        plateau = self.monitor.is_plateau(step, self.best_e2e)
+        if plateau:
+            mode = selector.MODE_FALLBACK
+            self.monitor.mark_fallback(step)
+        else:
+            mode = (
+                selector.MODE_INITIAL
+                if self.version_count <= 1
+                else selector.MODE_CONTINUE
+                )
+            self.monitor.mode = mode
+        features_by_node = self._features_by_node()
+        chosen = selector.select_node(
+            mode=mode,
+            current_node_id=self.current_node_id,
+            best_node_id=self.best_node_id,
+            nodes=self.nodes,
+            features_by_node=features_by_node,
+            feature_names=mechanism.FEATURES,
+            headroom_min_gap=config.SEARCH_HEADROOM_MIN_GAP,
+            max_slowdown=config.SEARCH_HEADROOM_MAX_SLOWDOWN,
+            )
+        if chosen and chosen != self.current_node_id:
+            node = self._find_node(chosen)
+            code_path = node.get("code_path") if isinstance(node, dict) else None
+            new_code = None
+            new_e2e = None
+            if isinstance(node, dict):
+                raw_e2e = node.get("e2e_ms")
+                if raw_e2e is not None and not isinstance(raw_e2e, bool):
+                    try:
+                        new_e2e = float(raw_e2e)
+                    except (TypeError, ValueError):
+                        new_e2e = None
+            if code_path:
+                path = self._attempt_path(code_path)
+                try:
+                    if path.exists():
+                        new_code = path.read_text(encoding="utf-8")
+                except OSError:
+                    new_code = None
+            if new_code is None or new_e2e is None:
+                self.agent_logger.warning(
+                    f"Step {step}: monitor {mode} could not switch base to "
+                    f"{chosen}: missing code or e2e; keeping current base."
+                    )
+                return self.current_node_id
+            ctx.current_code = new_code
+            ctx.current_e2e = new_e2e
+            self.current_e2e = new_e2e
+            self.current_node_id = chosen
+            self.agent_logger.info(
+                f"Step {step}: monitor {mode} switched base to {chosen} "
+                f"(e2e={new_e2e:.6f} ms)"
+                )
+            return chosen
+        return chosen
 
     def _upsert_node(self, node: dict) -> None:
         nodes = list(getattr(self, "nodes", None) or [])
@@ -790,7 +959,13 @@ class KernelAgent:
                     },
                 "profile_path": profile_path,
                 }
-            artifacts.append_archive_node(self.folder, payload)
+            row = artifacts.append_archive_node(self.folder, payload)
+            node = self._archive_node_from_row(row)
+            if (
+                node is not None
+                and self._find_node(node["node_id"]) is None
+            ):
+                self._upsert_node(node)
         except Exception as exc:
             self.agent_logger.warning(
                 f"Step {self.step_count}: archive capture failed "
@@ -854,11 +1029,33 @@ class KernelAgent:
             ):
                 best_node_id = persisted_id
                 best_e2e = persisted_e2e
-        current_node_id = (
+        fallback_current = (
             f"V{self.version_count - 1}"
             if self.version_count > 0
             else None
             )
+        current_node_id = fallback_current
+        stored_current = getattr(self, "current_node_id", None)
+        if isinstance(stored_current, str) and stored_current:
+            stored_node = self._find_node(stored_current)
+            if isinstance(stored_node, dict):
+                matches_e2e = False
+                stored_e2e = stored_node.get("e2e_ms")
+                if stored_e2e is not None and current_e2e is not None:
+                    try:
+                        matches_e2e = (
+                            abs(float(stored_e2e) - float(current_e2e))
+                            <= 1e-9
+                        )
+                    except (TypeError, ValueError):
+                        matches_e2e = False
+                if (
+                    getattr(self, "_resumed", False)
+                    or getattr(config, "SEARCH_MONITOR_ENABLED", False)
+                    or matches_e2e
+                    or stored_current == fallback_current
+                ):
+                    current_node_id = stored_current
         self.best_node_id = best_node_id
         self.best_e2e = best_e2e
         self.current_node_id = current_node_id
@@ -1073,11 +1270,17 @@ class KernelAgent:
         return payload.get("ncu_summary", "")
     def _step_base(self, choice, current_code: str, current_e2e: float) -> dict:
         """The code this attempt starts from: the incumbent or a backup."""
-        incumbent_path = self._incumbent_path()
+        current_node_id = getattr(self, "current_node_id", None)
+        selected_path = self._node_code_path(current_node_id)
+        incumbent_path = (
+            selected_path
+            if selected_path is not None
+            else self._incumbent_path()
+            )
         base = {
             "code": current_code,
             "e2e_ms": current_e2e,
-            "id": (
+            "id": current_node_id or (
             f"V{self.version_count - 1}"
             if self.version_count > 0
             else "seed"
@@ -1335,12 +1538,45 @@ class KernelAgent:
             raise ResumeError(
                 f"invalid resume step {state.next_step} in state.json"
                 )
-        if state.version_count > 0:
-            code_path = (
-                self.folder / f"V{state.version_count - 1}" / "init.cu"
+        code_path = None
+        if state.current_node_id:
+            candidate_nodes = list(state.nodes or [])
+            candidate_nodes.extend(
+                self._derive_nodes_from_versions()
                 )
-        else:
-            code_path = self.init_code_path
+            candidate_nodes.extend(
+                artifacts.load_archive_nodes(self.folder)
+                )
+            for node in candidate_nodes:
+                if not isinstance(node, dict):
+                    continue
+                if node.get("node_id") != state.current_node_id:
+                    continue
+                candidate_path = node.get("code_path")
+                if candidate_path:
+                    path = self._attempt_path(candidate_path)
+                    if path.exists():
+                        code_path = path
+                break
+            if code_path is None:
+                match = re.fullmatch(
+                    r"V(0|[1-9][0-9]*)", str(state.current_node_id)
+                    )
+                if match is not None:
+                    path = (
+                        self.folder
+                        / f"V{int(match.group(1))}"
+                        / "init.cu"
+                        )
+                    if path.exists():
+                        code_path = path
+        if code_path is None:
+            if state.version_count > 0:
+                code_path = (
+                    self.folder / f"V{state.version_count - 1}" / "init.cu"
+                    )
+            else:
+                code_path = self.init_code_path
         if not code_path.exists():
             raise ResumeError(
                 f"committed version {state.version_count - 1} is missing: "
@@ -1423,6 +1659,7 @@ class KernelAgent:
                 ]
         else:
             self.nodes = self._derive_nodes_from_versions()
+        self._merge_archive_nodes()
         best_version, fallback_best_e2e = self._best_committed()
         self.best_node_id = (
             state.best_node_id
@@ -1578,6 +1815,7 @@ class KernelAgent:
                 stats=v0_stats,
                 )
             )
+        self._merge_archive_nodes()
         artifacts.log_step(
             self.folder,
             step=0,
@@ -2518,6 +2756,25 @@ class KernelAgent:
         """
         self._refresh_commit_gate()
         self._warn_if_harness_changed()
+        versions_before = self.version_count
+        if getattr(config, "SEARCH_MONITOR_ENABLED", False):
+            self._monitor_begin_step(ctx)
+
+        def finish_advance() -> str:
+            if getattr(config, "SEARCH_MONITOR_ENABLED", False):
+                observed_e2e = (
+                    self.best_e2e
+                    if self.best_e2e is not None
+                    else ctx.current_e2e
+                    )
+                self.monitor.observe(
+                    self.step_count,
+                    observed_e2e,
+                    committed=self.version_count > versions_before,
+                    )
+                self._save_state(self.step_count + 1)
+            return "advance"
+
         ctx.reference_line = reference.reference_text(
             self.reference_ms, ctx.current_e2e
             )
@@ -2552,7 +2809,7 @@ class KernelAgent:
         if direction == "stop":
             return "stop"
         if direction is None:
-            return "advance" # the step is spent (logged and checkpointed)
+            return finish_advance() # spent (logged and checkpointed)
         if direction == "retry":
             return "retry"
         measurement, diagnosis, choice, fallback_note = direction
@@ -2577,7 +2834,7 @@ class KernelAgent:
                 parent=None,
                 )
             self._save_state(self.step_count + 1)
-            return "advance"
+            return finish_advance()
         self.faults.direction = 0
         self.faults.ncu = 0
         self.faults.ncu_deterministic = 0
@@ -2628,7 +2885,7 @@ class KernelAgent:
         if candidate == "retry":
             return "retry"
         if candidate is None:
-            return "advance" # logged and checkpointed by the phase
+            return finish_advance() # logged and checkpointed by the phase
         (
             validation,
             record,
@@ -2656,7 +2913,7 @@ class KernelAgent:
             base_node_id=base_id,
             archive_evidence=getattr(ctx, "archive_evidence", None),
             )
-        return "advance"
+        return finish_advance()
     async def _direction_phase(self, ctx, measure):
         """Measure, diagnose and select; returns the phase products.
         None — the step is spent (LLM/NCU/direction fault, a stale or
