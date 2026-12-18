@@ -607,13 +607,148 @@ class KernelAgent:
             if node is not None:
                 self._upsert_node(node)
 
-    def _monitor_begin_step(self, ctx) -> str | None:
-        """Run the rule-based monitor/selector at the start of a step.
+    def _node_scope_payload(self) -> dict:
+        stale = getattr(self, "stale", None)
+        stale_count = getattr(stale, "count", 0)
+        stale_diagnoses = getattr(stale, "diagnoses", ())
+        return {
+            "tried_on_version": sorted(
+                getattr(self, "tried_on_version", ()) or ()
+                ),
+            "version_attempts": dict(
+                getattr(self, "version_attempts", {}) or {}
+                ),
+            "stale_bottlenecks": sorted(
+                getattr(self, "stale_bottlenecks", ()) or ()
+                ),
+            "lessons": list(getattr(self, "lessons", []) or []),
+            "stale_rounds": {
+                "count": int(stale_count or 0),
+                "diagnoses": sorted(stale_diagnoses or ()),
+            },
+        }
 
-        Node-scoped tried/stale migration is deferred to S2-M4; until then
-        the existing current-version tried state is reused when the base
-        switches.
+    def _scope_matches_live(self, scope) -> bool:
+        """Compare a stored scope with live state, tolerating old fields."""
+        if not isinstance(scope, dict):
+            return False
+        expected = self._node_scope_payload()
+
+        def as_set(value):
+            return (
+                set(value)
+                if isinstance(value, (list, tuple, set))
+                else set()
+                )
+
+        def as_list(value):
+            return list(value) if isinstance(value, (list, tuple)) else []
+
+        attempts = scope.get("version_attempts")
+        rounds = scope.get("stale_rounds")
+        if not isinstance(rounds, dict):
+            rounds = {}
+        try:
+            count = int(rounds.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        return (
+            as_set(scope.get("tried_on_version"))
+            == set(expected["tried_on_version"])
+            and (
+                dict(attempts)
+                if isinstance(attempts, dict)
+                else {}
+            ) == expected["version_attempts"]
+            and as_set(scope.get("stale_bottlenecks"))
+            == set(expected["stale_bottlenecks"])
+            and as_list(scope.get("lessons")) == expected["lessons"]
+            and count == expected["stale_rounds"]["count"]
+            and as_set(rounds.get("diagnoses"))
+            == set(expected["stale_rounds"]["diagnoses"])
+        )
+
+    def _store_node_scope(self, node_id: str | None = None) -> None:
+        """Persist the live tried/stale/lessons state under one node."""
+        node_id = (
+            node_id
+            or getattr(self, "current_node_id", None)
+            or self._node_id_now()
+            )
+        if not node_id:
+            return
+        scopes = getattr(self, "node_scopes", None)
+        if not isinstance(scopes, dict):
+            scopes = {}
+            self.node_scopes = scopes
+        scopes[node_id] = self._node_scope_payload()
+
+    def _load_node_scope(self, node_id: str | None) -> None:
+        """Load live tried/stale/lessons state from a node scope.
+
+        A missing scope or missing field starts empty; malformed values
+        are tolerated so old checkpoints remain readable.
         """
+        scopes = getattr(self, "node_scopes", None)
+        scope = (
+            scopes.get(node_id)
+            if isinstance(scopes, dict) and node_id
+            else None
+            )
+        if not isinstance(scope, dict):
+            scope = {}
+        tried = scope.get("tried_on_version")
+        self.tried_on_version = (
+            set(tried) if isinstance(tried, (list, tuple, set)) else set()
+            )
+        attempts = scope.get("version_attempts")
+        self.version_attempts = (
+            dict(attempts) if isinstance(attempts, dict) else {}
+            )
+        stale_bottlenecks = scope.get("stale_bottlenecks")
+        self.stale_bottlenecks = (
+            set(stale_bottlenecks)
+            if isinstance(stale_bottlenecks, (list, tuple, set))
+            else set()
+            )
+        lessons = scope.get("lessons")
+        self.lessons = (
+            list(lessons)
+            if isinstance(lessons, (list, tuple))
+            else []
+            )
+        rounds = scope.get("stale_rounds")
+        if not isinstance(rounds, dict):
+            rounds = {}
+        try:
+            count = int(rounds.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        diagnoses = rounds.get("diagnoses")
+        self.stale.count = count
+        self.stale.diagnoses = (
+            set(diagnoses)
+            if isinstance(diagnoses, (list, tuple, set))
+            else set()
+            )
+
+    def _switch_node_scope(
+        self, old_id: str | None, new_id: str | None
+    ) -> None:
+        """Save the old base's live scope, load the new base's scope.
+
+        A pending continuation analysis belongs to the old base and is not
+        carried across a node switch.
+        """
+        if old_id:
+            self._store_node_scope(old_id)
+        self._load_node_scope(new_id)
+        self.continuation.pending = None
+        self.continuation.rounds = 0
+        self.continuation.analysis = ""
+
+    def _monitor_begin_step(self, ctx) -> str | None:
+        """Run the rule-based monitor/selector at the start of a step."""
         if not getattr(config, "SEARCH_MONITOR_ENABLED", False):
             return None
         step = self.step_count
@@ -664,10 +799,12 @@ class KernelAgent:
                     f"{chosen}: missing code or e2e; keeping current base."
                     )
                 return self.current_node_id
+            old_node_id = self.current_node_id
             ctx.current_code = new_code
             ctx.current_e2e = new_e2e
             self.current_e2e = new_e2e
             self.current_node_id = chosen
+            self._switch_node_scope(old_node_id, chosen)
             self.agent_logger.info(
                 f"Step {step}: monitor {mode} switched base to {chosen} "
                 f"(e2e={new_e2e:.6f} ms)"
@@ -1059,6 +1196,33 @@ class KernelAgent:
         self.best_node_id = best_node_id
         self.best_e2e = best_e2e
         self.current_node_id = current_node_id
+        scopes_map = getattr(self, "node_scopes", None)
+        if not isinstance(scopes_map, dict):
+            scopes_map = {}
+            self.node_scopes = scopes_map
+        stale = getattr(self, "stale", None)
+        live_scope_nonempty = bool(
+            getattr(self, "tried_on_version", None)
+            or getattr(self, "version_attempts", None)
+            or getattr(self, "stale_bottlenecks", None)
+            or getattr(self, "lessons", None)
+            or (
+                stale is not None
+                and (
+                    getattr(stale, "count", 0)
+                    or getattr(stale, "diagnoses", None)
+                )
+            )
+        )
+        if live_scope_nonempty:
+            if not self._scope_matches_live(scopes_map.get(current_node_id)):
+                self._store_node_scope()
+        elif current_node_id not in scopes_map and (
+            scopes_map or not getattr(self, "_resumed", False)
+        ):
+            # Keep an explicit empty entry for the active node, but do not
+            # create one for an old checkpoint that had no node scopes.
+            self._store_node_scope()
         monitor = getattr(self, "monitor", None)
         monitor_payload = (
             monitor.to_dict()
@@ -1729,6 +1893,13 @@ class KernelAgent:
         self.stale.diagnoses = set(
             state.stale_round_diagnoses or ()
             )
+        # A saved node scope takes precedence over the global log replay
+        # for this base; old checkpoints with empty scopes keep replay.
+        if (
+            self.current_node_id
+            and self.current_node_id in self.node_scopes
+        ):
+            self._load_node_scope(self.current_node_id)
         self._resumed = True
         self.agent_logger.info(
             f"resumed at step {state.next_step} from state saved after step "
@@ -3804,6 +3975,7 @@ class KernelAgent:
                     )
                 # A new version is a new kernel: the experiments run on the
                 # old code, and the lessons drawn from them, no longer apply.
+            self._store_node_scope(base_node_id or self.current_node_id)
             self.tried_on_version.clear()
             self.version_attempts.clear()
             self.lessons.clear()
@@ -3842,6 +4014,7 @@ class KernelAgent:
                 )
             self.version_count += 1
             self.current_node_id = new_node_id
+            self._store_node_scope(new_node_id)
             self._upsert_node(
                 self._node_record(
                     new_node_id,
