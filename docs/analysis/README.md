@@ -15,6 +15,7 @@
 | `09-six-repos-deep-dive.md` | 六个开源仓库（ForgeKernel/SKS/ModelBlaster/TileCas/KernelOPT/AutoComp）的源码级搜索机制与可借鉴落地建议 |
 | `10-search-shell-refactor-formal.md` | 搜索壳重构正式方案：从单链贪心到节点种群（阶段 0~4、验收标准、风险） |
 | `11-search-shell-review.md` | Claude 对《搜索壳重构正式方案》的只读评审：方案合理性、阶段 1 落地设计、代码不一致/风险清单、待拍板问题 |
+| `12-search-shell-stage1-plan-and-log.md` | 阶段 1 技术方案 + 修改流程 + 实施进度记录（随迭代更新） |
 
 ## 一句话结论
 
