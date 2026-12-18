@@ -396,6 +396,25 @@ class KernelAgent:
                 self.current_e2e or self.initial_e2e,
                 )
         return best
+    def _output_best(self) -> tuple[int, float]:
+        """Resolve the best committed version for final output.
+        Prefer the persisted best pointer when it names a committed V{n}
+        whose code file still exists; otherwise fall back to
+        ``_best_committed()``.
+        """
+        node_id = getattr(self, "best_node_id", None)
+        best_e2e = getattr(self, "best_e2e", None)
+        if isinstance(node_id, str) and best_e2e is not None:
+            match = re.fullmatch(r"V(0|[1-9][0-9]*)", node_id)
+            if match is not None:
+                version = int(match.group(1))
+                best_file = self.folder / f"V{version}" / "init.cu"
+                if best_file.is_file():
+                    try:
+                        return version, float(best_e2e)
+                    except (TypeError, ValueError):
+                        pass
+        return self._best_committed()
     def _derive_nodes_from_versions(self) -> list[dict]:
         """Rebuild the committed single-chain node list from versions.jsonl."""
         path = self.folder / "versions.jsonl"
@@ -501,6 +520,24 @@ class KernelAgent:
         self.nodes = nodes
         best_version, best_e2e = self._best_committed()
         best_node_id = f"V{best_version}" if best_version >= 0 else None
+        persisted_id = getattr(self, "best_node_id", None)
+        persisted_e2e = getattr(self, "best_e2e", None)
+        if (
+            isinstance(persisted_id, str)
+            and persisted_e2e is not None
+            and re.fullmatch(r"V(0|[1-9][0-9]*)", persisted_id)
+        ):
+            try:
+                persisted_e2e = float(persisted_e2e)
+            except (TypeError, ValueError):
+                persisted_e2e = None
+            if persisted_e2e is not None and (
+                best_node_id is None
+                or best_e2e is None
+                or persisted_e2e <= best_e2e
+            ):
+                best_node_id = persisted_id
+                best_e2e = persisted_e2e
         current_node_id = (
             f"V{self.version_count - 1}"
             if self.version_count > 0
@@ -1190,6 +1227,10 @@ class KernelAgent:
             message="initialization succeeded (seed)",
             )
         self.current_e2e = validation.e2e_ms
+        self.current_node_id = f"V{self.version_count - 1}"
+        best_version, best_e2e = self._best_committed()
+        self.best_node_id = f"V{best_version}" if best_version >= 0 else None
+        self.best_e2e = best_e2e
         self.agent_logger.info(
             f"Initial e2e: {validation.e2e_ms:.6f} ms"
             )
@@ -2091,7 +2132,7 @@ class KernelAgent:
             if outcome == "stop":
                 break
             if outcome != "stop":
-                best_version, best_e2e = self._best_committed()
+                best_version, best_e2e = self._output_best()
                 best_file = self.folder / f"V{best_version}" / "init.cu"
                 self.agent_logger.info(
                     f"Optimization finished. Best result: {best_file} "
@@ -3134,6 +3175,11 @@ class KernelAgent:
                 ),
                 )
             self.version_count += 1
+            new_version = self.version_count - 1
+            self.current_node_id = f"V{new_version}"
+            if self.best_e2e is None or candidate_e2e < self.best_e2e:
+                self.best_node_id = f"V{new_version}"
+                self.best_e2e = candidate_e2e
             self._record_attempt(
                 attributed,
                 kind="committed",
