@@ -29,7 +29,9 @@
 | 日期 | 模块 | commit | 状态 | 改动文件 | 测试 | 备注 |
 |---|---|---|---|---|---|---|
 | 2026-12-18 | 阶段 3 方案 | 本文件 | 进行中 | 本文 | 616 OK（基线） | S3-M1 起逐模块推进 |
+| 2026-12-18 | S3-M1 large-step prompt | `2964499` | 已推送 | `prompts.py`、`selection.py`、`config.py`、`tests/test_large_step_prompt.py` | 622 OK | `build_generation_prompt(large_step=True)` 不含基座代码/历史，保留 harness/约束；`selection.generate(large_step)`；配置占位 |
 
 ## 4. 变更记录
 
 - 2026-12-18：创建本文；阶段 1+2 已完成（见 doc 12/13），测试 616 OK。
+- 2026-12-18：**S3-M1 完成并推送**（`2964499`）：large-step prompt 通道 + config 占位，全量 622 OK。
