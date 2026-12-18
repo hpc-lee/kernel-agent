@@ -18,6 +18,7 @@
 | `12-search-shell-stage1-plan-and-log.md` | 阶段 1 技术方案 + 修改流程 + 实施进度记录（随迭代更新） |
 | `13-search-shell-stage2-plan-and-log.md` | 阶段 2（规则版 monitor 选择器 + plateau + 节点作用域）技术方案与实施记录 |
 | `14-search-shell-stage3-plan-and-log.md` | 阶段 3（large-step 无基座 prompt、K 次采样、指纹去重）技术方案与实施记录 |
+| `15-search-shell-stage4-plan-and-log.md` | 阶段 4（分级奖励、UCB 选择器、预算开关）方案与实施记录 |
 
 ## 一句话结论
 
