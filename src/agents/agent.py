@@ -825,6 +825,44 @@ class KernelAgent:
             f"synthesis for {choice.name} (no base code)"
         )
 
+    def _record_node_reward(
+        self,
+        node_id: str | None,
+        *,
+        outcome: str,
+        speedup: float | None = None,
+    ) -> None:
+        """Accumulate one graded reward into a node's stats (missing skips)."""
+        node = self._find_node(node_id)
+        if not isinstance(node, dict):
+            return
+        reward = selector.grade_reward(outcome=outcome, speedup=speedup)
+        stats = node.get("stats")
+        if not isinstance(stats, dict):
+            stats = NodeStats().to_dict()
+            node["stats"] = stats
+        else:
+            stats.setdefault("reward_sum", 0.0)
+            stats.setdefault("reward_count", 0)
+        raw_sum = stats.get("reward_sum")
+        if isinstance(raw_sum, bool) or raw_sum is None:
+            old_sum = 0.0
+        else:
+            try:
+                old_sum = float(raw_sum)
+            except (TypeError, ValueError):
+                old_sum = 0.0
+        raw_count = stats.get("reward_count")
+        if isinstance(raw_count, bool) or raw_count is None:
+            old_count = 0
+        else:
+            try:
+                old_count = max(0, int(raw_count))
+            except (TypeError, ValueError):
+                old_count = 0
+        stats["reward_sum"] = old_sum + reward
+        stats["reward_count"] = old_count + 1
+
     def _monitor_begin_step(self, ctx) -> str | None:
         """Run the rule-based monitor/selector at the start of a step."""
         if not getattr(config, "SEARCH_MONITOR_ENABLED", False):
@@ -863,17 +901,27 @@ class KernelAgent:
                     if self.version_count <= 1
                     else selector.MODE_CONTINUE
                     )
-            features_by_node = self._features_by_node()
-            chosen = selector.select_node(
-                mode=mode,
-                current_node_id=self.current_node_id,
-                best_node_id=self.best_node_id,
-                nodes=self.nodes,
-                features_by_node=features_by_node,
-                feature_names=mechanism.FEATURES,
-                headroom_min_gap=config.SEARCH_HEADROOM_MIN_GAP,
-                max_slowdown=config.SEARCH_HEADROOM_MAX_SLOWDOWN,
+            if getattr(config, "SEARCH_UCB_ENABLED", False):
+                chosen = selector.select_node_ucb(
+                    nodes=self.nodes,
+                    best_node_id=self.best_node_id,
+                    current_node_id=self.current_node_id,
+                    step=self.step_count,
+                    explore_every=config.SEARCH_UCB_EXPLORE_EVERY,
+                    c=config.SEARCH_UCB_C,
                 )
+            else:
+                features_by_node = self._features_by_node()
+                chosen = selector.select_node(
+                    mode=mode,
+                    current_node_id=self.current_node_id,
+                    best_node_id=self.best_node_id,
+                    nodes=self.nodes,
+                    features_by_node=features_by_node,
+                    feature_names=mechanism.FEATURES,
+                    headroom_min_gap=config.SEARCH_HEADROOM_MIN_GAP,
+                    max_slowdown=config.SEARCH_HEADROOM_MAX_SLOWDOWN,
+                    )
             if mode == selector.MODE_FALLBACK:
                 self.monitor.mark_fallback(step, chosen)
             else:
@@ -4266,6 +4314,9 @@ class KernelAgent:
             self._note_node_commit(
                 base_node_id, attributed, self.step_count
                 )
+            self._record_node_reward(
+                base_node_id, outcome="committed", speedup=speedup
+                )
             if self.best_e2e is None or candidate_e2e < self.best_e2e:
                 self.best_node_id = new_node_id
                 self.best_e2e = candidate_e2e
@@ -4352,6 +4403,9 @@ class KernelAgent:
             self.lessons.append(lesson)
             self._record_attempt(
                 choice.name, kind="no_commit", speedup=speedup
+                )
+            self._record_node_reward(
+                base_node_id, outcome="no_commit", speedup=speedup
                 )
             self._save_attempt_snapshot(
                 choice.name, validation.code, base_path

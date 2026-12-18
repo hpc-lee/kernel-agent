@@ -144,6 +144,18 @@ class SystemConfig:
     SEARCH_LARGE_STEP_MAX_PER_NODE = max(
         0, int(os.getenv("SEARCH_LARGE_STEP_MAX_PER_NODE", "1"))
         )
+    # Stage-4 UCB node selection. Off by default: selection keeps the
+    # stage-2 selector behavior; reward accounting on nodes is passive.
+    SEARCH_UCB_ENABLED = os.getenv(
+        "SEARCH_UCB_ENABLED", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    SEARCH_UCB_C = max(
+        0.0, float(os.getenv("SEARCH_UCB_C", "1.4"))
+        )
+    # Every N-th step explores by UCB; <= 0 disables scheduled exploration.
+    SEARCH_UCB_EXPLORE_EVERY = int(
+        os.getenv("SEARCH_UCB_EXPLORE_EVERY", "5")
+        )
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
