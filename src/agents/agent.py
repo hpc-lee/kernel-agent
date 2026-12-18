@@ -2295,19 +2295,20 @@ class KernelAgent:
             return measurement, diagnosis, choice, shortlist_note
         except Exception as exc:
             report = extract_error_report(exc)
-            if selection.stopped_on_llm_fault(exc) and getattr(
-                exc, "kb_stop", ""
-            ) != "parse-error":
-                # A budget/empty-reply fault says nothing about whether
-                # the direction itself is workable; retry this step.
+            if selection.stopped_on_llm_fault(exc):
+                # A budget/empty-reply/request fault says nothing about
+                # whether the direction itself is workable: retry the same
+                # step. A parse-error is a prompt/model problem, so it still
+                # consumes one step without counting as a direction fault.
                 self.faults.direction = 0
+                parse_error = getattr(exc, "kb_stop", "") == "parse-error"
                 stop_text = selection.repair_stop_text(exc, "direction")
                 artifacts.log_error(
                     self.folder,
                     step=self.step_count,
                     attempt=None,
                     stage="direction_llm",
-                    error_kind="llm-service",
+                    error_kind="llm" if parse_error else "llm-service",
                     error_type=selection.direction_error_type(exc),
                     raw_error=str(exc),
                     report=report,
@@ -2316,6 +2317,12 @@ class KernelAgent:
                 self.agent_logger.warning(
                     f"Step {self.step_count}: direction LLM fault: "
                     f"{stop_text}"
+                    + (
+                        ""
+                        if parse_error
+                        else "; retrying the same step without "
+                        "consuming its budget."
+                    )
                     )
                 artifacts.log_step(
                     self.folder,
@@ -2325,6 +2332,9 @@ class KernelAgent:
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {stop_text}",
                     )
+                if parse_error:
+                    self._save_state(self.step_count + 1)
+                    return None
                 self._note_service_outage(self.step_count)
                 self._save_state(self.step_count)
                 return "retry"

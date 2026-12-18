@@ -884,6 +884,17 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.agent.faults.direction, 0)
         self.assertEqual(self.agent.faults.outage.count, 1)
         self.assertEqual(self.agent.version_count, 2)
+        warnings = [
+            message
+            for level, message in self.agent.agent_logger.messages
+            if level == "warning"
+        ]
+        self.assertTrue(
+            any(
+                "retrying the same step without consuming its budget" in msg
+                for msg in warnings
+            )
+        )
 
     async def test_direction_llm_fault_is_not_a_compile_error(self):
         await self._initialize()

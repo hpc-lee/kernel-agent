@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -174,6 +175,16 @@ class LlmFaultRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
         state = load_state(self.folder)
         self.assertEqual(state.next_step, 2)
+        self.assertEqual(self.agent.faults.direction, 0)
+        self.assertEqual(self.agent.faults.outage.count, 0)
+        events = [
+            json.loads(line)
+            for line in (self.folder / "error_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        self.assertEqual(events[-1]["stage"], "direction_llm")
+        self.assertEqual(events[-1]["error_kind"], "llm")
 
 
 if __name__ == "__main__":
