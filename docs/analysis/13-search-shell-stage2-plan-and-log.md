@@ -62,6 +62,7 @@
 | 2026-12-18 | S2-M1 selector 核心 | `82cfead` | 已推送 | `src/agents/selector.py`、`tests/test_selector.py` | 593 OK | PlateauState、headroom_score、fallback_candidates、select_node（纯逻辑，未接线） |
 | 2026-12-18 | S2-M2 monitor 配置/状态 | `b981476` | 已推送 | `src/config/config.py`、`resume.py`、`agent.py`、`tests/test_monitor_state.py` | 598 OK | 6 个配置开关；RunState 可选 monitor/node_scopes；初始化/快照/恢复；未接线选择 |
 | 2026-12-18 | S2-M3 monitor 接线 | `3a73f62` | 已推送 | `src/agents/agent.py`、`tests/test_monitor_wire.py` | 607 OK | 步首按 INITIAL/CONTINUE/FALLBACK 选节点并切 ctx；步后 observe；节点 features/archive 合并；base parent/恢复支持非最新节点 |
+| 2026-12-18 | S2-M4 节点作用域 | `9ae2567` | 已推送 | `src/agents/agent.py`、`tests/test_node_scope.py` | 613 OK | tried/version_attempts/stale/lessons/stale_rounds 按节点保存/恢复；提交/切换/resume 接线 |
 
 ## 5. 变更记录
 
@@ -69,3 +70,4 @@
 - 2026-12-18：**S2-M1 完成并推送**（`82cfead`）：`selector.py` 纯逻辑（PlateauState/headroom/fallback_candidates/select_node）+ 16 单测，全量 593 OK；未接线 agent。
 - 2026-12-18：**S2-M2 完成并推送**（`b981476`）：配置开关 + `RunState.monitor/node_scopes` 可选字段 + snapshot/restore 兼容，全量 598 OK。
 - 2026-12-18：**S2-M3 完成并推送**（`3a73f62`）：monitor 选择/切换节点接入 agent（由 SEARCH_MONITOR_ENABLED 控制，默认关），全量 607 OK。
+- 2026-12-18：**S2-M4 完成并推送**（`9ae2567`）：节点作用域 tried/stale/lessons/stale_rounds + node_scopes 持久化，全量 613 OK。
