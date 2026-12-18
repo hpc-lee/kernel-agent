@@ -19,6 +19,8 @@ from pathlib import Path
 
 from loguru import logger
 
+from .population import validate_node_id
+
 BEIJING_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 STEP_COMMITTED = "committed"
 STEP_NO_COMMIT = "no_commit"
@@ -40,6 +42,9 @@ __all__ = [
     "log_error",
     "log_version",
     "update_version_profile",
+    "save_archive_code",
+    "append_archive_node",
+    "load_archive_nodes",
     "save_attempt_code",
     "save_attempt_diff",
     "save_candidate_profile",
@@ -196,6 +201,34 @@ def log_error(
         logger.warning(f"failed to write error event under {folder}: {exc}")
 
 
+def _version_extra_fields(
+    node_id,
+    parent,
+    action,
+    node_stats,
+) -> dict:
+    """Return only explicitly supplied optional node fields for a row.
+
+    ``None`` is the omitted sentinel for every new field, including
+    ``parent``: an explicit ``parent=None`` (e.g. for V0) is treated the
+    same as not passing it, so the row omits ``parent`` and legacy callers
+    keep the exact legacy field set and order.  Readers normalize a
+    missing ``parent`` to ``None``.
+    """
+    extra: dict = {}
+    if node_id is not None:
+        extra["node_id"] = node_id
+    if parent is not None:
+        extra["parent"] = parent
+    if action is not None:
+        extra["action"] = action
+    if node_stats is not None:
+        if hasattr(node_stats, "to_dict"):
+            node_stats = node_stats.to_dict()
+        extra["node_stats"] = node_stats
+    return extra
+
+
 def log_version(
     folder: Path,
     *,
@@ -205,6 +238,10 @@ def log_version(
     technique,
     e2e_ms,
     message: str,
+    node_id=None,
+    parent=None,
+    action=None,
+    node_stats=None,
 ) -> None:
     """Append one committed-version row.
 
@@ -213,22 +250,23 @@ def log_version(
     version's own NCU profile and are filled by ``update_version_profile``
     once a later step profiles the committed code.
     """
-    append_jsonl(
-        Path(folder) / "versions.jsonl",
-        {
-            "time": now_str(),
-            "step": step,
-            "version": version,
-            "bottleneck": bottleneck,
-            "technique": technique,
-            "success": True,
-            "e2e_ms": e2e_ms,
-            "kernel_ms": None,
-            "non_kernel_ms": None,
-            "profiled_step": None,
-            "message": message,
-        },
+    row = {
+        "time": now_str(),
+        "step": step,
+        "version": version,
+        "bottleneck": bottleneck,
+        "technique": technique,
+        "success": True,
+        "e2e_ms": e2e_ms,
+        "kernel_ms": None,
+        "non_kernel_ms": None,
+        "profiled_step": None,
+        "message": message,
+    }
+    row.update(
+        _version_extra_fields(node_id, parent, action, node_stats)
     )
+    append_jsonl(Path(folder) / "versions.jsonl", row)
 
 
 def update_version_profile(
@@ -282,6 +320,10 @@ def commit_version(
     bottleneck=None,
     technique=None,
     message: str = "",
+    node_id=None,
+    parent=None,
+    action=None,
+    node_stats=None,
 ) -> Path:
     vdir = Path(folder) / f"V{version}"
     vdir.mkdir(parents=True, exist_ok=True)
@@ -295,8 +337,101 @@ def commit_version(
         technique=technique,
         e2e_ms=e2e_ms,
         message=message,
+        node_id=node_id,
+        parent=parent,
+        action=action,
+        node_stats=node_stats,
     )
     return target
+
+
+_ARCHIVE_NODE_FIELDS = (
+    "node_id",
+    "parent",
+    "action",
+    "step",
+    "e2e_ms",
+    "speedup_vs_base",
+    "speedup_vs_incumbent",
+    "code_path",
+    "code_sha256",
+    "mechanism_present",
+    "mechanism_delivered",
+    "expected_mechanism",
+    "features",
+    "source_review",
+    "validation",
+    "profile_path",
+)
+
+
+def save_archive_code(folder: Path, node_id: str, code: str) -> str:
+    """Save archived candidate code and return its folder-relative path.
+
+    Existing identical content is reused; different content overwrites the
+    file, matching the write behavior of the other artifact savers.
+    """
+    validate_node_id(node_id)
+    folder = Path(folder)
+    directory = folder / "archive"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{node_id}.cu"
+    if path.exists():
+        try:
+            if path.read_text(encoding="utf-8") == code:
+                return str(path.relative_to(folder))
+        except OSError:
+            pass
+    path.write_text(code, encoding="utf-8")
+    return str(path.relative_to(folder))
+
+
+def append_archive_node(folder: Path, payload: dict) -> dict:
+    """Append one archive.jsonl row and return the written row.
+
+    Every canonical archive field is always present; omitted values are
+    written as ``null``.  ``time`` is stamped with ``now_str()`` and
+    ``created_at_step`` mirrors payload ``step`` (or is ``null``).  Extra
+    payload keys are preserved; payload ``time`` is not allowed to override
+    the stamped time.
+    """
+    if not isinstance(payload, dict):
+        raise TypeError("archive payload must be a dict")
+    row: dict = {"time": now_str()}
+    for field in _ARCHIVE_NODE_FIELDS:
+        row[field] = payload.get(field)
+    created_at_step = (
+        payload.get("step")
+        if "step" in payload
+        else payload.get("created_at_step")
+    )
+    for key, value in payload.items():
+        if key not in row and key != "created_at_step":
+            row[key] = value
+    row["created_at_step"] = created_at_step
+    append_jsonl(Path(folder) / "archive.jsonl", row)
+    return row
+
+
+def load_archive_nodes(folder: Path) -> list[dict]:
+    """Read archive.jsonl rows, skipping malformed lines without raising."""
+    path = Path(folder) / "archive.jsonl"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return []
+    rows: list[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
 
 
 def save_attempt_code(
