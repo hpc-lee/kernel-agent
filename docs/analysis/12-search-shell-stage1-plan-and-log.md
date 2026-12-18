@@ -163,7 +163,7 @@ NodeStats:
 | — | M2 artifacts 扩展 | `260f28f` | 已推送 | `src/agents/artifacts.py`、`tests/test_artifacts_archive.py` | 552 OK | versions 可选 node 字段（None 不写 key，旧行不变）；新增 archive 代码/行读写 API |
 | — | M3 state/resume 兼容 | `ac45b7c` | 已推送 | `src/agents/resume.py`、`agent.py`、`tests/test_state_nodes.py` | 557 OK | RunState 可选 nodes/best/current 字段；旧 checkpoint 合成 V0..Vn；schema 仍为 1 |
 | — | M4 best/current 分离 | `fdcc956` | 已推送 | `src/agents/agent.py`、`tests/test_best_current.py` | 562 OK | initialize/commit 更新 current_node_id/best_node_id/best_e2e；`_output_best()` 优先持久 best，回退 `_best_committed()` |
-| — | M5 被动日志接线 | — | 待开始 | `src/agents/agent.py`、`artifacts.py` | — | — |
+| — | M5 被动日志接线 | `a500046` | 已推送 | `src/agents/agent.py`、`artifacts.py`、`selection.py`、`tests/test_node_logging.py` | 568 OK | versions/step/attempt 行可选 node_id/parent/node_stats；self.nodes 注册与父节点 stats 被动更新 |
 | — | M6 archive 捕获 | — | 待开始 | `agent.py`、`selection.py`、`config.py` | — | 独立开关，默认关 |
 
 （每完成一项，在表格追加/更新对应行，并在 §7 写一句变更摘要。）
@@ -193,3 +193,4 @@ NodeStats:
 - 2026-12-18：**M2 完成并推送**（`260f28f`）：`artifacts.py` 支持 versions 可选 `node_id/parent/action/node_stats` 与独立 `archive.jsonl`/`archive/` 读写 API，全量 552 OK。
 - 2026-12-18：**M3 完成并推送**（`ac45b7c`）：`RunState` 可选 `nodes/best_node_id/best_e2e/current_node_id`、旧 checkpoint 合成 V0..Vn 节点链，全量 557 OK。
 - 2026-12-18：**M4 完成并推送**（`fdcc956`）：`current_node_id/best_node_id/best_e2e` 在初始化/提交时更新，`_output_best()` 优先持久 best 并回退 `_best_committed()`，全量 562 OK。
+- 2026-12-18：**M5 完成并推送**（`a500046`）：versions/step/attempt 可选 node 字段、`self.nodes` 注册与父节点 stats 被动更新，全量 568 OK。
