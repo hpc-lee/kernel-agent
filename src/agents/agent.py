@@ -26,7 +26,7 @@ from .execution import (
 from .knowledge import KnowledgeBase
 from .llm import ChatModel, OpenAIChatModel
 from . import prompts
-from .population import Action, Node
+from .population import Action, ActionStats, Node, NodeStats
 from .profiling import KernelProfiler
 from .resume import (
     ResumeError,
@@ -480,6 +480,144 @@ class KernelAgent:
                 )
             nodes.append(node.to_dict())
         return nodes
+
+    def _node_id_now(self) -> str | None:
+        """The current working node id, for passive log annotations."""
+        node_id = getattr(self, "current_node_id", None)
+        if isinstance(node_id, str) and node_id:
+            return node_id
+        if self.version_count > 0:
+            return f"V{self.version_count - 1}"
+        return None
+
+    def _find_node(self, node_id: str | None) -> dict | None:
+        if not node_id:
+            return None
+        for node in getattr(self, "nodes", None) or []:
+            if isinstance(node, dict) and node.get("node_id") == node_id:
+                return node
+        return None
+
+    def _upsert_node(self, node: dict) -> None:
+        nodes = list(getattr(self, "nodes", None) or [])
+        for index, existing in enumerate(nodes):
+            if (
+                isinstance(existing, dict)
+                and existing.get("node_id") == node.get("node_id")
+                ):
+                nodes[index] = node
+                break
+        else:
+            nodes.append(node)
+        self.nodes = nodes
+
+    def _node_record(
+        self,
+        node_id: str,
+        *,
+        parent: str | None,
+        action: dict,
+        step: int,
+        e2e_ms: float | None,
+        code_path: str,
+        stats: dict | None = None,
+    ) -> dict:
+        status = "missing"
+        code_sha256 = ""
+        path = self.folder / code_path
+        try:
+            if path.exists():
+                code_sha256 = _sha256_file(path)
+                status = "committed"
+        except OSError:
+            pass
+        return Node(
+            node_id=node_id,
+            kind="committed",
+            parent=parent,
+            action=action,
+            step=step,
+            e2e_ms=e2e_ms,
+            code_path=code_path,
+            code_sha256=code_sha256,
+            status=status,
+            stats=stats if isinstance(stats, NodeStats) else (
+                NodeStats.from_dict(stats) if stats is not None else NodeStats()
+            ),
+            ).to_dict()
+
+    def _node_stats_for_update(self, node_id: str | None):
+        node = self._find_node(node_id)
+        if node is None:
+            return None, None
+        stats = node.get("stats")
+        if not isinstance(stats, dict):
+            stats = NodeStats().to_dict()
+            node["stats"] = stats
+        for key, value in NodeStats().to_dict().items():
+            stats.setdefault(key, value)
+        if not isinstance(stats.get("by_action"), dict):
+            stats["by_action"] = {}
+        return node, stats
+
+    def _note_node_attempt(
+        self,
+        node_id: str | None,
+        strategy: str | None,
+        step: int,
+        speedup: float | None = None,
+    ) -> None:
+        """Passively count one validated child attempt on a node."""
+        node, stats = self._node_stats_for_update(node_id)
+        if node is None:
+            return
+        stats["attempts"] = int(stats.get("attempts") or 0) + 1
+        stats["valid"] = int(stats.get("valid") or 0) + 1
+        stats["last_attempt_step"] = step
+        if speedup is not None and (
+            stats.get("best_child_speedup") is None
+            or speedup > stats["best_child_speedup"]
+            ):
+            stats["best_child_speedup"] = speedup
+        by_action = stats["by_action"]
+        if strategy:
+            entry = by_action.get(strategy)
+            if not isinstance(entry, dict):
+                entry = ActionStats().to_dict()
+                by_action[strategy] = entry
+            else:
+                for key, value in ActionStats().to_dict().items():
+                    entry.setdefault(key, value)
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+            entry["valid"] = int(entry.get("valid") or 0) + 1
+            if speedup is not None and (
+                entry.get("best_speedup") is None
+                or speedup > entry["best_speedup"]
+                ):
+                entry["best_speedup"] = speedup
+
+    def _note_node_commit(
+        self,
+        node_id: str | None,
+        strategy: str | None,
+        step: int,
+    ) -> None:
+        """Passively record a child commit on a node."""
+        node, stats = self._node_stats_for_update(node_id)
+        if node is None:
+            return
+        stats["commits"] = int(stats.get("commits") or 0) + 1
+        stats["last_commit_step"] = step
+        by_action = stats["by_action"]
+        if strategy:
+            entry = by_action.get(strategy)
+            if not isinstance(entry, dict):
+                entry = ActionStats().to_dict()
+                by_action[strategy] = entry
+            else:
+                for key, value in ActionStats().to_dict().items():
+                    entry.setdefault(key, value)
+            entry["commits"] = int(entry.get("commits") or 0) + 1
 
     def _snapshot(self, next_step: int) -> RunState:
         current_e2e = (
@@ -1188,6 +1326,8 @@ class KernelAgent:
                 outcome=artifacts.STEP_NO_CANDIDATE,
                 attempts=0,
                 message=f"step 0: initialization failed: {report}",
+                node_id=self._node_id_now(),
+                parent=None,
                 )
             raise RuntimeError(
                 "Initial kernel could not be made correct: "
@@ -1207,6 +1347,7 @@ class KernelAgent:
         self.initial_e2e = validation.e2e_ms
         # Probe before V0 so the version record carries the verdict.
         await self._probe_vacuous_verification()
+        v0_stats = NodeStats().to_dict()
         artifacts.commit_version(
             self.folder,
             step=0,
@@ -1214,8 +1355,23 @@ class KernelAgent:
             code=validation.code,
             e2e_ms=validation.e2e_ms,
             message="initialization succeeded (seed)",
+            node_id="V0",
+            parent=None,
+            action=Action.seed(),
+            node_stats=v0_stats,
             )
         self.version_count = 1
+        self._upsert_node(
+            self._node_record(
+                "V0",
+                parent=None,
+                action=Action.seed(),
+                step=0,
+                e2e_ms=validation.e2e_ms,
+                code_path="V0/init.cu",
+                stats=v0_stats,
+                )
+            )
         artifacts.log_step(
             self.folder,
             step=0,
@@ -1225,6 +1381,8 @@ class KernelAgent:
             attempts=validation.attempt,
             e2e_ms=validation.e2e_ms,
             message="initialization succeeded (seed)",
+            node_id="V0",
+            parent=None,
             )
         self.current_e2e = validation.e2e_ms
         self.current_node_id = f"V{self.version_count - 1}"
@@ -1270,6 +1428,8 @@ class KernelAgent:
             outcome=artifacts.STEP_NO_CANDIDATE,
             attempts=0,
             message=message,
+            node_id=self._node_id_now(),
+            parent=None,
             )
     def _verification_warning(self) -> str:
         """Warning prepended to model evidence on a vacuous operator."""
@@ -2207,6 +2367,8 @@ class KernelAgent:
                 f"step {self.step_count}: no selectable strategy "
                 f"under {diagnosis.bottleneck}{fallback_note}"
                 ),
+                node_id=self._node_id_now(),
+                parent=None,
                 )
             self._save_state(self.step_count + 1)
             return "advance"
@@ -2285,6 +2447,7 @@ class KernelAgent:
             near_gate_note,
             identical_note,
             vacuity_note,
+            base_node_id=base_id,
             )
         return "advance"
     async def _direction_phase(self, ctx, measure):
@@ -2515,6 +2678,8 @@ class KernelAgent:
                     technique=None,
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {stop_text}",
+                    node_id=self._node_id_now(),
+                    parent=None,
                     )
                 if parse_error:
                     self._save_state(self.step_count + 1)
@@ -2551,6 +2716,8 @@ class KernelAgent:
                     technique=None,
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {error_type}",
+                    node_id=self._node_id_now(),
+                    parent=None,
                     )
                 self._note_service_outage(self.step_count)
                 self._save_state(self.step_count)
@@ -2587,6 +2754,8 @@ class KernelAgent:
                     technique=None,
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {report}",
+                    node_id=self._node_id_now(),
+                    parent=None,
                     )
                 if self.faults.ncu >= selection.NCU_FAILURE_LIMIT:
                     raise RuntimeError(
@@ -2618,6 +2787,8 @@ class KernelAgent:
                 technique=None,
                 outcome=artifacts.STEP_NO_CANDIDATE,
                 message=f"step {self.step_count}: {report}",
+                node_id=self._node_id_now(),
+                parent=None,
                 )
             if self.faults.direction >= selection.DIRECTION_FAILURE_LIMIT:
                 raise RuntimeError(
@@ -2828,6 +2999,8 @@ class KernelAgent:
                     f"step {self.step_count}: {stop_text}: {report}"
                     f"{fallback_note}"
                     ),
+                    node_id=self._node_id_now(),
+                    parent=None,
                     )
                 self._note_service_outage(self.step_count)
                 self._save_state(self.step_count)
@@ -2892,6 +3065,8 @@ class KernelAgent:
                 f"step {self.step_count}: {stop_text}: {report}"
                 f"{fallback_note}{identical_note}"
                 ),
+                node_id=self._node_id_now(),
+                parent=None,
                 )
             self._save_state(self.step_count + 1)
             return None
@@ -2928,6 +3103,8 @@ class KernelAgent:
                     gate=self.commit_gate,
                     kb_members=self.knowledge,
                     base_opcode_counts=base_opcode_counts,
+                    node_id=base_id,
+                    parent=None,
                     )
             try:
                 record = await observe(
@@ -3012,10 +3189,12 @@ class KernelAgent:
         near_gate_note,
         identical_note,
         vacuity_note,
+        base_node_id=None,
         ):
         """Record the attempt and either commit or schedule continuation."""
         # Nothing re-runs the candidate binary after validation.
         Path(validation.binary_path).unlink(missing_ok=True)
+        base_node_id = base_node_id or self._node_id_now()
         # A validated candidate counts as an implemented try for this
         # technique on this code version; the entry stays selectable.
         # Both records are written only after validation, so a compile or
@@ -3071,6 +3250,9 @@ class KernelAgent:
         speedup = decision_baseline / validation.e2e_ms
         seed_speedup = self.initial_e2e / validation.e2e_ms
         candidate_e2e = validation.e2e_ms
+        self._note_node_attempt(
+            base_node_id, choice.name, self.step_count, speedup
+            )
         if speedup > self.commit_gate and getattr(
             config, "RECOMPUTE_PROBE", False
             ):
@@ -3108,6 +3290,8 @@ class KernelAgent:
                     technique=choice.name,
                     outcome=artifacts.STEP_NO_CANDIDATE,
                     message=f"step {self.step_count}: {lesson}",
+                    node_id=self._node_id_now(),
+                    parent=None,
                     )
                 self._save_state(self.step_count + 1)
                 return
@@ -3161,10 +3345,16 @@ class KernelAgent:
             # valid candidate; a commit by a different technique does not
             # make those failures go away. The streak ends only when that
             # technique itself yields a valid candidate (see above).
+            new_version = self.version_count
+            new_node_id = f"V{new_version}"
+            node_action = Action.small(
+                attributed, diagnosis.bottleneck, self.step_count
+                )
+            node_stats = NodeStats().to_dict()
             artifacts.commit_version(
                 self.folder,
                 step=self.step_count,
-                version=self.version_count,
+                version=new_version,
                 code=validation.code,
                 e2e_ms=candidate_e2e,
                 bottleneck=diagnosis.bottleneck,
@@ -3173,12 +3363,29 @@ class KernelAgent:
                 f"passed, speedup {speedup:.2f}x "
                 f"({seed_speedup:.2f}x vs seed){commit_audit}"
                 ),
+                node_id=new_node_id,
+                parent=base_node_id,
+                action=node_action,
+                node_stats=node_stats,
                 )
             self.version_count += 1
-            new_version = self.version_count - 1
-            self.current_node_id = f"V{new_version}"
+            self.current_node_id = new_node_id
+            self._upsert_node(
+                self._node_record(
+                    new_node_id,
+                    parent=base_node_id,
+                    action=node_action,
+                    step=self.step_count,
+                    e2e_ms=candidate_e2e,
+                    code_path=f"V{new_version}/init.cu",
+                    stats=node_stats,
+                    )
+                )
+            self._note_node_commit(
+                base_node_id, attributed, self.step_count
+                )
             if self.best_e2e is None or candidate_e2e < self.best_e2e:
-                self.best_node_id = f"V{new_version}"
+                self.best_node_id = new_node_id
                 self.best_e2e = candidate_e2e
             self._record_attempt(
                 attributed,
@@ -3219,6 +3426,8 @@ class KernelAgent:
                 f"{identical_note}{vacuity_note}"
                 f"{near_gate_note}{commit_audit}"
                 ),
+                node_id=new_node_id,
+                parent=base_node_id,
                 )
         else:
             if speedup > 1.0:
@@ -3287,6 +3496,8 @@ class KernelAgent:
                 f"({seed_speedup:.2f}x vs seed){fallback_note}"
                 f"{identical_note}{near_gate_note}"
                 ),
+                node_id=self._node_id_now(),
+                parent=None,
                 )
         if speedup <= self.commit_gate:
             self._keep_backup(

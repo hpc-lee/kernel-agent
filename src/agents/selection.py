@@ -743,6 +743,8 @@ async def observe_candidate(
     gate: float = 0.0,
     kb_members=None,
     base_opcode_counts: Optional[dict] = None,
+    node_id: Optional[str] = None,
+    parent: Optional[str] = None,
     ) -> dict:
     """Record one validated candidate's mechanism, diff, profile, and verdict.
     Observation only: this never changes the commit decision. A missing SASS
@@ -966,6 +968,10 @@ async def observe_candidate(
         },
         "status": verdict.status,
         }
+    if node_id is not None:
+        record["node_id"] = node_id
+    if parent is not None:
+        record["parent"] = parent
     artifacts.log_attempt(folder, record)
     logger.info(
         f"Step {step}: candidate observed strategy={strategy} "

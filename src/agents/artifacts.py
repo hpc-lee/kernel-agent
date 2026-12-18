@@ -82,29 +82,35 @@ def log_step(
     e2e_ms: float | None = None,
     speedup: float | None = None,
     message: str = "",
+    node_id=None,
+    parent=None,
 ) -> None:
     """Append one optimization_log row.
 
     Every step records its outcome and attempt count; measured fields stay
     null for rows without a candidate. Kernel and non-kernel times remain
-    version-only data in versions.jsonl (see ``log_version``).
+    version-only data in versions.jsonl (see ``log_version``). Optional
+    ``node_id``/``parent`` are appended only when supplied (``None`` is the
+    omitted sentinel), preserving the legacy row field set for old callers.
     """
     if outcome not in STEP_OUTCOMES:
         raise ValueError(f"invalid step outcome: {outcome!r}")
-    append_jsonl(
-        Path(folder) / "optimization_log.jsonl",
-        {
-            "time": now_str(),
-            "step": step,
-            "bottleneck": bottleneck,
-            "technique": technique,
-            "outcome": outcome,
-            "attempts": attempts,
-            "e2e_ms": e2e_ms,
-            "speedup": speedup,
-            "message": message,
-        },
-    )
+    entry = {
+        "time": now_str(),
+        "step": step,
+        "bottleneck": bottleneck,
+        "technique": technique,
+        "outcome": outcome,
+        "attempts": attempts,
+        "e2e_ms": e2e_ms,
+        "speedup": speedup,
+        "message": message,
+    }
+    if node_id is not None:
+        entry["node_id"] = node_id
+    if parent is not None:
+        entry["parent"] = parent
+    append_jsonl(Path(folder) / "optimization_log.jsonl", entry)
 
 
 def log_check(
