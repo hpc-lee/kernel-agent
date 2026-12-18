@@ -160,7 +160,7 @@ NodeStats:
 | 2026-12-17 | 只读评审 | `7255ec8` | 已推送 | `docs/analysis/11-search-shell-review.md` | — | Claude 只读评审，无代码改动 |
 | 2026-12-17 | 阶段 1 筹备 | 本文件 | 进行中 | 本文 | 524 OK（基线） | 待用户确认 §6 开放问题后开始 M1 |
 | 2026-12-18 | M1 节点数据模型 | `7347cc3` | 已推送 | `src/agents/population.py`、`tests/test_population.py` | 541 OK | Node/NodeStats/ActionStats/Action、ID 规则、JSON roundtrip、旧记录归一化；未改 agent 行为 |
-| — | M2 artifacts 扩展 | — | 待开始 | `src/agents/artifacts.py` | — | — |
+| — | M2 artifacts 扩展 | `260f28f` | 已推送 | `src/agents/artifacts.py`、`tests/test_artifacts_archive.py` | 552 OK | versions 可选 node 字段（None 不写 key，旧行不变）；新增 archive 代码/行读写 API |
 | — | M3 state/resume 兼容 | — | 待开始 | `src/agents/resume.py`、`agent.py` | — | — |
 | — | M4 best/current 分离 | — | 待开始 | `src/agents/agent.py` | — | — |
 | — | M5 被动日志接线 | — | 待开始 | `src/agents/agent.py`、`artifacts.py` | — | — |
@@ -190,3 +190,4 @@ NodeStats:
 
 - 2026-12-17：创建本文；记录阶段 1 技术方案、模块拆分、流程与进度模板；基线 HEAD `7255ec8`，测试 524。
 - 2026-12-18：**M1 完成并推送**（`7347cc3`）：新增 `population.py` 与 17 个单测，全量 541 OK；未改 agent 行为。
+- 2026-12-18：**M2 完成并推送**（`260f28f`）：`artifacts.py` 支持 versions 可选 `node_id/parent/action/node_stats` 与独立 `archive.jsonl`/`archive/` 读写 API，全量 552 OK。
