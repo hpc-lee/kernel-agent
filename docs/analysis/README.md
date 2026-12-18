@@ -14,6 +14,7 @@
 | `08-local-optima-search-survey.md` | 2026-11~12 新论文中"跳出局部最优"的方法、论文提交时间与开源代码链接盘点 |
 | `09-six-repos-deep-dive.md` | 六个开源仓库（ForgeKernel/SKS/ModelBlaster/TileCas/KernelOPT/AutoComp）的源码级搜索机制与可借鉴落地建议 |
 | `10-search-shell-refactor-formal.md` | 搜索壳重构正式方案：从单链贪心到节点种群（阶段 0~4、验收标准、风险） |
+| `11-search-shell-review.md` | Claude 对《搜索壳重构正式方案》的只读评审：方案合理性、阶段 1 落地设计、代码不一致/风险清单、待拍板问题 |
 
 ## 一句话结论
 
