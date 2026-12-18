@@ -1,0 +1,388 @@
+"""Rule-based node monitor and selector for the search shell.
+
+Pure data/logic module (stage 2, M1).  It does not touch the agent or
+selection loops; callers pass plain node dictionaries and feature maps.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from .mechanism import FEATURES
+
+MODE_INITIAL = "initial"
+MODE_CONTINUE = "continue"
+MODE_FALLBACK = "fallback"
+MODES = frozenset({MODE_INITIAL, MODE_CONTINUE, MODE_FALLBACK})
+
+_USABLE_STATUSES = frozenset({"available", "committed", "archived"})
+
+__all__ = [
+    "MODE_INITIAL",
+    "MODE_CONTINUE",
+    "MODE_FALLBACK",
+    "MODES",
+    "FEATURES",
+    "PlateauState",
+    "headroom_score",
+    "feature_gap",
+    "fallback_candidates",
+    "select_node",
+]
+
+
+def _as_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: Any, default: float) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class PlateauState:
+    """Independent plateau detector (ForgeKernel-style sliding window).
+
+    ``history`` stores one ``{"step": int, "best_e2e": float}`` entry per
+    step.  It is deliberately independent of the agent's stale-round
+    counter and of the reference-parity stop.
+    """
+
+    window: int = 3
+    noise_floor: float = 0.015
+    min_steps_without_commit: int = 10
+    last_commit_step: int = 0
+    last_fallback_step: int | None = None
+    history: list[dict] = field(default_factory=list)
+    mode: str = MODE_INITIAL
+
+    def to_dict(self) -> dict:
+        return {
+            "window": self.window,
+            "noise_floor": self.noise_floor,
+            "min_steps_without_commit": self.min_steps_without_commit,
+            "last_commit_step": self.last_commit_step,
+            "last_fallback_step": self.last_fallback_step,
+            "history": [
+                {"step": entry["step"], "best_e2e": entry["best_e2e"]}
+                for entry in self.history
+            ],
+            "mode": self.mode,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "PlateauState":
+        if isinstance(data, cls):
+            data = data.to_dict()
+        if not isinstance(data, Mapping):
+            return cls()
+        raw_history = data.get("history")
+        history: list[dict] = []
+        if isinstance(raw_history, list):
+            for entry in raw_history:
+                if not isinstance(entry, Mapping):
+                    continue
+                step = _optional_int(entry.get("step"))
+                best_e2e = _optional_float(entry.get("best_e2e"))
+                if step is None or best_e2e is None:
+                    continue
+                history.append({"step": step, "best_e2e": best_e2e})
+        window = _as_int(data.get("window"), 3)
+        if window < 1:
+            window = 3
+        mode = data.get("mode")
+        if mode not in MODES:
+            mode = MODE_INITIAL
+        min_steps = _as_int(data.get("min_steps_without_commit"), 10)
+        return cls(
+            window=window,
+            noise_floor=_as_float(data.get("noise_floor"), 0.015),
+            min_steps_without_commit=min_steps,
+            last_commit_step=_as_int(data.get("last_commit_step"), 0),
+            last_fallback_step=_optional_int(data.get("last_fallback_step")),
+            history=history,
+            mode=mode,
+        )
+
+    def _sorted_history(
+        self, step: int | None = None, best_e2e: float | None = None
+    ) -> list[tuple[int, float]]:
+        merged: dict[int, float] = {}
+        for entry in self.history or []:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_step = _optional_int(entry.get("step"))
+            entry_e2e = _optional_float(entry.get("best_e2e"))
+            if entry_step is None or entry_e2e is None:
+                continue
+            merged[entry_step] = entry_e2e
+        if step is not None and best_e2e is not None:
+            merged[int(step)] = float(best_e2e)
+        return sorted(merged.items())
+
+    def observe(self, step: int, best_e2e: float, committed: bool) -> None:
+        """Record one step's best e2e (same step replaces its entry)."""
+        step = int(step)
+        value = float(best_e2e)
+        merged = dict(self._sorted_history())
+        merged[step] = value
+        self.history = [
+            {"step": entry_step, "best_e2e": entry_e2e}
+            for entry_step, entry_e2e in sorted(merged.items())
+        ]
+        if committed:
+            self.last_commit_step = step
+            self.mode = MODE_CONTINUE
+
+    def is_plateau(self, step: int, best_e2e: float | None = None) -> bool:
+        """Whether the recent window has stopped beating the prior best.
+
+        Requires ``min_steps_without_commit`` steps since the last commit,
+        at least ``window + 1`` history points (including the current
+        ``(step, best_e2e)`` when provided), and a recent minimum within
+        the relative ``noise_floor`` of the prior minimum.  A recent
+        fallback enforces a cooldown of the same length.
+        """
+        step = int(step)
+        if step - self.last_commit_step < self.min_steps_without_commit:
+            return False
+        if (
+            self.last_fallback_step is not None
+            and step - self.last_fallback_step
+            < self.min_steps_without_commit
+        ):
+            return False
+        if self.window < 1:
+            return False
+        history = self._sorted_history(step, best_e2e)
+        if len(history) < self.window + 1:
+            return False
+        prior_best = min(value for _, value in history[:-self.window])
+        recent_best = min(value for _, value in history[-self.window:])
+        return recent_best >= prior_best * (1.0 - self.noise_floor)
+
+    def mark_fallback(self, step: int) -> None:
+        self.last_fallback_step = int(step)
+        self.mode = MODE_FALLBACK
+
+    def enter_continue(self) -> None:
+        self.mode = MODE_CONTINUE
+
+
+def headroom_score(
+    features: Mapping | None, feature_names: Iterable[str]
+) -> int:
+    """Count features absent/false in ``features`` (higher = more headroom)."""
+    names = list(feature_names or ())
+    if not isinstance(features, Mapping):
+        return len(names)
+    return sum(1 for name in names if not features.get(name))
+
+
+def feature_gap(
+    features_a: Mapping | None,
+    features_b: Mapping | None,
+    feature_names: Iterable[str],
+) -> int:
+    """How many more features ``a`` is missing than ``b`` (signed)."""
+    names = list(feature_names or ())
+    return headroom_score(features_a, names) - headroom_score(features_b, names)
+
+
+def _node_e2e(node: Mapping) -> float | None:
+    return _optional_float(node.get("e2e_ms"))
+
+
+def _direction_key(node: Mapping) -> str | None:
+    action = node.get("action")
+    if not isinstance(action, Mapping):
+        return None
+    key = action.get("bottleneck") or action.get("strategy")
+    if key is None or key == "":
+        return None
+    return str(key)
+
+
+def fallback_candidates(
+    nodes: list[dict], seed_id: str = "V0"
+) -> list[str]:
+    """Return restart candidates: seed plus each direction's best node.
+
+    Nodes are grouped by the action's bottleneck (falling back to its
+    strategy); the lowest-e2e node per direction is kept, seed is always
+    included when present, duplicates are removed, and the result is
+    ordered by e2e ascending (missing e2e last, node_id tie-break).
+    """
+    by_id: dict[str, float | None] = {}
+    per_direction: dict[str, tuple[str, float | None]] = {}
+
+    def better(
+        candidate: tuple[str, float | None],
+        existing: tuple[str, float | None] | None,
+    ) -> bool:
+        if existing is None:
+            return True
+        cand_id, cand_e2e = candidate
+        old_id, old_e2e = existing
+        cand_key = (
+            cand_e2e is None,
+            cand_e2e if cand_e2e is not None else 0.0,
+            cand_id,
+        )
+        old_key = (
+            old_e2e is None,
+            old_e2e if old_e2e is not None else 0.0,
+            old_id,
+        )
+        return cand_key < old_key
+
+    for node in nodes or []:
+        if not isinstance(node, Mapping):
+            continue
+        node_id = node.get("node_id")
+        if not isinstance(node_id, str) or not node_id:
+            continue
+        status = node.get("status")
+        if status == "missing":
+            continue
+        e2e = _node_e2e(node)
+        is_seed = node_id == seed_id
+        if is_seed:
+            by_id.setdefault(node_id, e2e)
+            continue
+        kind = node.get("kind")
+        if kind not in (None, "", "committed", "archive"):
+            continue
+        direction = _direction_key(node)
+        if direction is None:
+            continue
+        candidate = (node_id, e2e)
+        if better(candidate, per_direction.get(direction)):
+            per_direction[direction] = candidate
+
+    for node_id, e2e in per_direction.values():
+        by_id.setdefault(node_id, e2e)
+
+    ordered = sorted(
+        by_id.items(),
+        key=lambda item: (
+            item[1] is None,
+            item[1] if item[1] is not None else 0.0,
+            item[0],
+        ),
+    )
+    return [node_id for node_id, _ in ordered]
+
+
+def _is_selectable(node: Mapping) -> bool:
+    if not isinstance(node, Mapping):
+        return False
+    if not node.get("node_id"):
+        return False
+    if node.get("status") not in _USABLE_STATUSES:
+        return False
+    return bool(node.get("code_path"))
+
+
+def select_node(
+    *,
+    mode: str,
+    current_node_id: str | None,
+    best_node_id: str | None,
+    nodes: list[dict],
+    features_by_node: Mapping[str, Mapping] | None = None,
+    feature_names: Iterable[str] | None = None,
+    headroom_min_gap: int = 2,
+    max_slowdown: float = 1.5,
+) -> str | None:
+    """Select the base node for the next step under the monitor mode."""
+    available_nodes: list[dict] = []
+    available: dict[str, dict] = {}
+    for node in nodes or []:
+        if not _is_selectable(node):
+            continue
+        node_id = node.get("node_id")
+        if node_id in available:
+            continue
+        available[node_id] = node
+        available_nodes.append(node)
+    if not available_nodes:
+        return None
+
+    if mode == MODE_FALLBACK:
+        for node_id in fallback_candidates(nodes):
+            if node_id != current_node_id and node_id in available:
+                return node_id
+        if "V0" in available:
+            return "V0"
+        if current_node_id in available:
+            return current_node_id
+        if best_node_id in available:
+            return best_node_id
+        return available_nodes[0]["node_id"]
+
+    if best_node_id in available:
+        base = available[best_node_id]
+    elif current_node_id in available:
+        base = available[current_node_id]
+    else:
+        base = available_nodes[0]
+    base_id = base["node_id"]
+
+    if features_by_node is None:
+        return base_id
+    names = tuple(FEATURES if feature_names is None else feature_names)
+    base_e2e = _node_e2e(base)
+    if base_e2e is None:
+        return base_id
+    base_score = headroom_score(features_by_node.get(base_id), names)
+    qualifying: list[tuple[str, int, float]] = []
+    for node in available_nodes:
+        node_id = node["node_id"]
+        if node_id == base_id:
+            continue
+        e2e = _node_e2e(node)
+        if e2e is None:
+            continue
+        score = headroom_score(features_by_node.get(node_id), names)
+        if score - base_score < headroom_min_gap:
+            continue
+        if e2e > base_e2e * max_slowdown:
+            continue
+        qualifying.append((node_id, score, e2e))
+    if not qualifying:
+        return base_id
+    selected = min(
+        qualifying,
+        key=lambda item: (-item[1], item[2], item[0]),
+    )
+    return selected[0]
