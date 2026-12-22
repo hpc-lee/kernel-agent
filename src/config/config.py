@@ -166,6 +166,11 @@ class SystemConfig:
     SEARCH_ROTATE_ON_EXPLORATION = os.getenv(
         "SEARCH_ROTATE_ON_EXPLORATION", "false"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Archive non-selected valid K-sample candidates as archive nodes.
+    # Requires SEARCH_ARCHIVE_ENABLED as well. Off by default.
+    SEARCH_SAMPLE_ARCHIVE = os.getenv(
+        "SEARCH_SAMPLE_ARCHIVE", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the

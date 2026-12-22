@@ -1261,6 +1261,117 @@ class KernelAgent:
                 f"({type(exc).__name__}: {exc}); candidate decision unchanged."
                 )
 
+    def _archive_sample_candidate(
+        self,
+        *,
+        sample_index: int,
+        choice,
+        diagnosis,
+        validation,
+        base_node_id,
+        base_e2e,
+    ) -> None:
+        """Archive one non-selected valid K-sample candidate as a node."""
+        if not (
+            getattr(config, "SEARCH_ARCHIVE_ENABLED", False)
+            and getattr(config, "SEARCH_SAMPLE_ARCHIVE", False)
+        ):
+            return
+        try:
+            if (
+                getattr(validation, "vacuous", False)
+                or getattr(self, "vacuous", False)
+            ):
+                return
+            code = validation.code or ""
+            code_sha256 = hashlib.sha256(
+                code.encode("utf-8")
+            ).hexdigest()
+            existing = artifacts.load_archive_nodes(self.folder)
+            if any(
+                isinstance(row, dict)
+                and row.get("code_sha256") == code_sha256
+                for row in existing
+            ):
+                return
+            if any(
+                isinstance(node, dict)
+                and node.get("code_sha256") == code_sha256
+                for node in (getattr(self, "nodes", None) or [])
+            ):
+                return
+            max_archives = max(
+                0, int(getattr(config, "SEARCH_ARCHIVE_MAX", 50))
+            )
+            if max_archives > 0 and len(existing) >= max_archives:
+                return
+            evidence = self._archive_evidence(choice, validation)
+            if (
+                not isinstance(evidence, dict)
+                or evidence.get("mechanism_present") is not True
+            ):
+                return
+            used_ids = {
+                row.get("node_id")
+                for row in existing
+                if isinstance(row, dict) and row.get("node_id")
+            }
+            seq = 0
+            while True:
+                node_id = archive_node_id(self.step_count, seq)
+                if node_id not in used_ids:
+                    break
+                seq += 1
+            code_path = artifacts.save_archive_code(
+                self.folder, node_id, code
+            )
+            speedup_vs_base = (
+                base_e2e / validation.e2e_ms
+                if base_e2e is not None and validation.e2e_ms > 0
+                else None
+            )
+            payload = {
+                "node_id": node_id,
+                "parent": base_node_id,
+                "action": {
+                    "kind": "small",
+                    "strategy": choice.name,
+                    "bottleneck": diagnosis.bottleneck,
+                    "step": self.step_count,
+                },
+                "step": self.step_count,
+                "e2e_ms": validation.e2e_ms,
+                "speedup_vs_base": speedup_vs_base,
+                "speedup_vs_incumbent": speedup_vs_base,
+                "code_path": code_path,
+                "code_sha256": code_sha256,
+                "mechanism_present": True,
+                "mechanism_delivered": evidence.get(
+                    "mechanism_delivered"
+                ),
+                "expected_mechanism": (
+                    evidence.get("expected_mechanism") or []
+                ),
+                "features": evidence.get("features") or {},
+                "source_review": None,
+                "validation": {"correct": True, "vacuous": False},
+                "profile_path": None,
+            }
+            row = artifacts.append_archive_node(self.folder, payload)
+            node = self._archive_node_from_row(row)
+            if node is not None and self._find_node(node["node_id"]) is None:
+                self._upsert_node(node)
+                self.agent_logger.info(
+                    f"Step {self.step_count}: archived non-selected sample "
+                    f"{sample_index} as {node_id} "
+                    f"(e2e={validation.e2e_ms:.6f} ms)"
+                )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: sample archive failed "
+                f"({type(exc).__name__}: {exc}); continuing."
+            )
+
     def _snapshot(self, next_step: int) -> RunState:
         current_e2e = (
             self.current_e2e
@@ -3939,6 +4050,18 @@ class KernelAgent:
                             f"Step {self.step_count}: could not save sample "
                             f"{sample_index}: {exc}"
                             )
+                    if (
+                        getattr(config, "SEARCH_ARCHIVE_ENABLED", False)
+                        and getattr(config, "SEARCH_SAMPLE_ARCHIVE", False)
+                    ):
+                        self._archive_sample_candidate(
+                            sample_index=sample_index,
+                            choice=choice,
+                            diagnosis=diagnosis,
+                            validation=sample_validation,
+                            base_node_id=base_id,
+                            base_e2e=base_e2e,
+                        )
         except Exception as exc:
             report = extract_error_report(exc)
             if isinstance(exc, NetworkError) or (
