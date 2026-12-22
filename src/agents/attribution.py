@@ -26,6 +26,7 @@ __all__ = [
     "headroom",
     "headroom_reason",
     "stop_reason",
+    "ncu_degraded_stop_reason",
     "reference_parity_reason",
     "SATURATION_LIMIT",
     "HEADROOM_SHARE",
@@ -365,6 +366,40 @@ def stop_reason(
         "hardware metric, the reference, and the loop's own record agree "
         "this operator is at its limit"
         )
+def ncu_degraded_stop_reason(
+    *,
+    ncu_failures: int,
+    reference_ms: Optional[float],
+    current_e2e: Optional[float],
+    stale_rounds: int,
+    failures: int = 5,
+    stale_rounds_limit: int = 1,
+    ) -> str:
+    """Early stop when NCU is degraded and reference parity is reached.
+
+    All four facts must hold: consecutive NCU failures >= failures, a
+    reference time exists, current e2e <= reference, and stale rounds >=
+    stale_rounds_limit.
+    """
+    if ncu_failures < failures:
+        return ""
+    if not reference_ms or reference_ms <= 0:
+        return ""
+    if not current_e2e or current_e2e <= 0:
+        return ""
+    if current_e2e > reference_ms:
+        return ""
+    if stale_rounds < stale_rounds_limit:
+        return ""
+    return (
+        f"NCU 持续失败 ({ncu_failures} consecutive NCU failures, "
+        f"threshold {failures}); 已达参考时间 "
+        f"({current_e2e:.6f} ms <= {reference_ms:.6f} ms PyTorch eager "
+        f"(TF32)); 无新提交 ({stale_rounds} stale rounds, threshold "
+        f"{stale_rounds_limit})"
+    )
+
+
 def reference_parity_reason(
     ncu_summary: str, current_e2e: Optional[float], reference_ms: Optional[float]
     ) -> str:

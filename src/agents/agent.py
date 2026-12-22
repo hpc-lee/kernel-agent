@@ -825,6 +825,37 @@ class KernelAgent:
             f"synthesis for {choice.name} (no base code)"
         )
 
+    def _ncu_degraded_stop_reason(self, ctx) -> str:
+        """Early-stop reason when NCU failures and reference parity agree."""
+        if not getattr(config, "NCU_DEGRADED_STOP", False):
+            return ""
+        return selection.attribution.ncu_degraded_stop_reason(
+            ncu_failures=self.faults.ncu,
+            reference_ms=self.reference_ms,
+            current_e2e=ctx.current_e2e,
+            stale_rounds=self.stale.count,
+            failures=getattr(config, "NCU_DEGRADED_STOP_FAILURES", 5),
+            stale_rounds_limit=getattr(
+                config, "NCU_DEGRADED_STOP_STALE_ROUNDS", 1
+            ),
+        )
+
+    def _record_degraded_ncu_stop(self, reason: str) -> str:
+        """Record an NCU-degraded early stop in the run log."""
+        self.agent_logger.info(
+            f"Step {self.step_count}: stopping this operator: {reason}."
+        )
+        artifacts.append_jsonl(
+            self.folder / "stops.jsonl",
+            {
+                "time": artifacts.now_str(),
+                "step": self.step_count,
+                "reason": reason,
+            },
+        )
+        self._save_state(self.step_count + 1)
+        return "stop"
+
     async def _cold_restart_gate(self, validation, *, context: str) -> bool:
         """Run the cold restart probe; only a False verdict blocks."""
         try:
@@ -3464,6 +3495,9 @@ class KernelAgent:
         shortlist_note = ""
         stale = self._stale_bottlenecks()
         try:
+            degraded_reason = self._ncu_degraded_stop_reason(ctx)
+            if degraded_reason:
+                return self._record_degraded_ncu_stop(degraded_reason)
             measurement = await measure()
             if (
                 measurement.route == selection.Route.LAUNCHER
@@ -3730,6 +3764,7 @@ class KernelAgent:
                 self.faults.ncu += 1
                 if selection.is_deterministic_ncu_failure(str(exc)):
                     self.faults.ncu_deterministic += 1
+                degraded_reason = self._ncu_degraded_stop_reason(ctx)
                 artifacts.log_error(
                     self.folder,
                     step=self.step_count,
@@ -3748,6 +3783,8 @@ class KernelAgent:
                     f"{self.faults.ncu_deterministic}); instrumentation "
                     "problem, not a direction fault."
                     )
+                if degraded_reason:
+                    return self._record_degraded_ncu_stop(degraded_reason)
                 artifacts.log_step(
                     self.folder,
                     step=self.step_count,

@@ -230,6 +230,17 @@ class SystemConfig:
     STOP_AT_REFERENCE_PARITY = os.getenv(
         "STOP_AT_REFERENCE_PARITY", "false"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Stop early when NCU has failed consecutively, the reference time is
+    # already reached, and no new commit appeared for enough stale rounds.
+    NCU_DEGRADED_STOP = os.getenv(
+        "NCU_DEGRADED_STOP", "true"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    NCU_DEGRADED_STOP_FAILURES = max(
+        1, int(os.getenv("NCU_DEGRADED_STOP_FAILURES", "5"))
+        )
+    NCU_DEGRADED_STOP_STALE_ROUNDS = max(
+        0, int(os.getenv("NCU_DEGRADED_STOP_STALE_ROUNDS", "1"))
+        )
     # After an entry has been implemented this many times on the current
     # version without producing a faster version, it is not offered again
     # until the version changes (0 disables the limit).
