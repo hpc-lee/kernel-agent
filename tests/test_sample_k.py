@@ -233,6 +233,10 @@ class SampleKWiringTests(unittest.IsolatedAsyncioTestCase):
             [call.kwargs["sample_index"] for call in generate_mock.await_args_list],
             [0, 1, 2],
         )
+        self.assertEqual(
+            [call.kwargs["sample_count"] for call in generate_mock.await_args_list],
+            [3, 3, 3],
+        )
         self.assertEqual(repair_mock.await_count, 3)
         self.assertEqual(result[0].e2e_ms, 0.85)
         self.assertEqual(result[0].code, codes[1])

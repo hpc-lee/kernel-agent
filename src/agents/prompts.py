@@ -1193,6 +1193,8 @@ def build_generation_prompt(
     continuation_analysis: str = "",
     failure_notes: str = "",
     large_step: bool = False,
+    sample_index: int = 0,
+    sample_count: int = 1,
     ) -> Prompt:
     """Generate one candidate. Strategy-matched anti-cheat is injected."""
     cheating = kb.match_cheating(technique_name)
@@ -1209,12 +1211,14 @@ def build_generation_prompt(
             "You are an expert CUDA kernel engineer. Synthesize a new "
             "implementation from scratch for this operator (clean-slate "
             "large step): you may choose a different algorithm or "
-            "architecture — for example a tensor-core family — instead of "
-            "preserving the current implementation's structure. Implement "
-            "only the named optimization strategy's mechanism. Write a "
-            "COMPLETE kernel file from zero, keeping the exact "
-            "launch_gpu_implementation signature and the driver/test-harness "
-            "behavior."
+            "architecture — independently select an algorithm family such "
+            "as a tensor-core family — instead of preserving the current "
+            "implementation's structure. Do not inherit the old code's "
+            "structural assumptions, memory layout, tiling, or launch "
+            "geometry. Implement only the named optimization strategy's "
+            "mechanism. Write a COMPLETE kernel file from zero, keeping "
+            "the exact launch_gpu_implementation signature and the "
+            "driver/test-harness behavior."
         )
         current_kernel_text = (
             "withheld — clean-slate large step; do not copy or rely on any "
@@ -1229,8 +1233,8 @@ def build_generation_prompt(
             "CURRENT KERNEL: withheld — clean-slate large step; do not copy "
             "or rely on any previous implementation\n\n"
             "Synthesize a new implementation from scratch. Independently "
-            "choose the algorithm and architecture (for example a "
-            "tensor-core family such as TF32/MMA) that best realizes the "
+            "select an algorithm family (for example a tensor-core family "
+            "such as TF32/MMA) and architecture that best realizes the "
             "named strategy for this diagnosed bottleneck. Do not inherit "
             "the old code's structural assumptions, memory layout, tiling, "
             "or launch geometry, and do not assume the previous kernel's "
@@ -1252,6 +1256,18 @@ def build_generation_prompt(
         attempt_context_text = attempt_context
         failure_notes_text = failure_notes
         large_step_section = None
+    sample_diversity_section = None
+    if sample_count > 1:
+        sample_diversity_section = _section(
+            "SAMPLE DIVERSITY",
+            f"This is sample {sample_index + 1} of {sample_count} "
+            "independently generated candidates for this step. Make this "
+            "implementation structurally distinct from the other samples: "
+            "vary the algorithm structure, memory layout, tiling, "
+            "pipelining, or launch geometry instead of making cosmetic "
+            "edits. Do not produce K isomorphic kernels with the same "
+            "structure.",
+        )
     sections = [
         _section(
         "ROLE",
@@ -1315,6 +1331,7 @@ def build_generation_prompt(
         else "",
         ),
         _section("EXAMPLE WARNING", example_warning),
+        sample_diversity_section,
         _section(
         "PARAMETERIZE FOR THIS OPERATOR",
         "Choose block size, tile depth, unroll factor and launch geometry "

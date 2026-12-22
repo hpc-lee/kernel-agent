@@ -4072,7 +4072,8 @@ class KernelAgent:
                     step_phase = "generate"
                     try:
                         sample_code = await call_generate(
-                            sample_index=sample_index
+                            sample_index=sample_index,
+                            sample_count=sample_count,
                             )
                     except Exception as exc:
                         if is_service_fault(exc):

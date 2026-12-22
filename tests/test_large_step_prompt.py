@@ -175,6 +175,10 @@ class LargeStepPromptTests(unittest.TestCase):
         self.assertIn("only the named optimization strategy's mechanism", text)
         self.assertIn("COMPLETE kernel file", text)
         self.assertIn("launch_gpu_implementation signature", text)
+        self.assertIn("structural assumptions", text)
+        self.assertIn("memory layout", text)
+        self.assertIn("launch geometry", text)
+        self.assertIn("algorithm family", text)
 
         # Required sections and contracts remain.
         for name in (
@@ -255,7 +259,9 @@ class LargeStepGenerateTests(unittest.IsolatedAsyncioTestCase):
             "Use wider vector loads.",
         )
 
-    async def _call_generate(self, chat, *, large_step):
+    async def _call_generate(
+        self, chat, *, large_step, sample_index=0, sample_count=1
+    ):
         return await generate(
             kb=self.kb,
             chat=chat,
@@ -269,6 +275,8 @@ class LargeStepGenerateTests(unittest.IsolatedAsyncioTestCase):
             step=1,
             logger=DummyLogger(),
             large_step=large_step,
+            sample_index=sample_index,
+            sample_count=sample_count,
         )
 
     async def test_generate_passes_large_step_to_prompt_and_parses_code(self):
@@ -298,6 +306,83 @@ class LargeStepGenerateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(BASE_CODE_MARKER, chat.prompts[1])
         self.assertIn("HARNESS CONTRACT", chat.prompts[1])
         self.assertIn("RESPONSE FORMAT", chat.prompts[1])
+
+
+class PromptDiversityTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.kb = KnowledgeBase.load()
+
+    def test_default_and_single_sample_prompt_unchanged(self):
+        kwargs = _generation_kwargs(self.kb)
+        base = build_generation_prompt(**kwargs)
+        explicit = build_generation_prompt(
+            **kwargs, sample_index=0, sample_count=1
+        )
+        self.assertEqual(base.text, explicit.text)
+        self.assertNotIn("SAMPLE DIVERSITY", base.text)
+
+    def test_k_sample_prompt_requests_structural_diversity(self):
+        prompt = build_generation_prompt(
+            **_generation_kwargs(self.kb),
+            sample_index=1,
+            sample_count=3,
+        )
+        self.assertIn(
+            "SAMPLE DIVERSITY",
+            [section.name for section in prompt.sections],
+        )
+        self.assertIn("sample 2 of 3", prompt.text)
+        self.assertIn("structurally distinct", prompt.text)
+        self.assertIn("isomorphic", prompt.text)
+
+    async def test_generate_passes_sample_diversity_to_prompt(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        generated = 'void launch_gpu_implementation(float* x, int n) {}\n'
+        chat = FakeChat([f"```cuda\n{generated}```"])
+        code = await generate(
+            kb=self.kb,
+            chat=chat,
+            diagnosis=Diagnosis(
+                bottleneck="memory_bandwidth_saturated",
+                route=Route.KERNEL,
+                reason="DRAM is saturated",
+                operator_type="gemm",
+                evidence="- evidence",
+                ncu_summary=NCU,
+            ),
+            measurement=Measurement(
+                e2e_ms=1.0,
+                kernel_ms=0.9,
+                non_kernel_ms=0.1,
+                share=0.1,
+                durations={"k": 0.9},
+                top_kernel="k",
+                route=Route.KERNEL,
+                ncu_summary=NCU,
+                probe_ok=True,
+                evidence="- Route: kernel",
+            ),
+            choice=TechniqueChoice(
+                "vectorized_memory_access",
+                "single",
+                "scalar loads dominate",
+                "Use wider vector loads.",
+            ),
+            code=CODE,
+            driver_code=DRIVER,
+            gpu_info=GPU,
+            folder=folder,
+            step=1,
+            logger=DummyLogger(),
+            sample_index=2,
+            sample_count=4,
+        )
+        self.assertEqual(code, generated)
+        self.assertIn("sample 3 of 4", chat.prompts[0])
+        self.assertIn("SAMPLE DIVERSITY", chat.prompts[0])
 
 
 class LargeStepConfigTests(unittest.TestCase):
