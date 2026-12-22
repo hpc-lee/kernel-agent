@@ -179,6 +179,17 @@ class SystemConfig:
     RECOMPUTE_PROBE = os.getenv(
         "RECOMPUTE_PROBE", "true"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Cold restart probe: run the same compiled binary in two fresh
+    # processes before committing; a failed second launch rejects the
+    # candidate. Infrastructure faults return no verdict and do not block.
+    COLD_RESTART_PROBE = os.getenv(
+        "COLD_RESTART_PROBE", "true"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    # Apply the cold restart probe as an extra gate before archiving a
+    # correct uncommitted candidate. Off by default.
+    ARCHIVE_COLD_RESTART_GATE = os.getenv(
+        "ARCHIVE_COLD_RESTART_GATE", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
     # A single timing near the commit gate can flip the decision. When the
     # single-run speedup falls in [NEAR_GATE_LOW, NEAR_GATE_HIGH], measure
     # the candidate and the incumbent NEAR_GATE_RUNS times each and decide

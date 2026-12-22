@@ -1387,6 +1387,31 @@ class KernelEvaluator:
             if binary_path:
                 Path(binary_path).unlink(missing_ok=True)
 
+    async def cold_restart_probe(self, binary_path: Path) -> bool | None:
+        """Run one compiled binary in two independent fresh processes.
+
+        True when both launches pass verification, False when any launch
+        fails verification, and None when the probe itself could not run
+        (missing binary, transport or launch infrastructure fault).
+        """
+        for index in range(1, 3):
+            try:
+                stdout, _ = await run_gpu_executable(
+                    Path(binary_path),
+                    config.GPU_JOB_TIMEOUT_S,
+                    job_name=f"{binary_path} (cold restart {index}/2)",
+                )
+            except ExecutionError as exc:
+                text = str(exc)
+                if "FAIL " in text or "failed:" in text:
+                    return False
+                return None
+            except Exception:
+                return None
+            if not has_passed(stdout):
+                return False
+        return True
+
     async def recomputes_on_repeat(self, code: str, folder: Path):
         """Whether a repeated call rewrites a poisoned output.
 

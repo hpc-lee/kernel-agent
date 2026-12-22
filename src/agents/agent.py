@@ -825,6 +825,41 @@ class KernelAgent:
             f"synthesis for {choice.name} (no base code)"
         )
 
+    async def _cold_restart_gate(self, validation, *, context: str) -> bool:
+        """Run the cold restart probe; only a False verdict blocks."""
+        try:
+            probe = await self.evaluator.cold_restart_probe(
+                validation.binary_path
+            )
+        except Exception as exc:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: cold restart probe ({context}) "
+                f"could not run ({type(exc).__name__}: {exc}); continuing."
+            )
+            return True
+        if probe is False:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: {context} candidate rejected by "
+                "the cold restart probe."
+            )
+            return False
+        if probe is None:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: cold restart probe ({context}) "
+                "returned no verdict; continuing."
+            )
+        elif probe is True:
+            self.agent_logger.info(
+                f"Step {self.step_count}: cold restart probe ({context}) "
+                "passed."
+            )
+        else:
+            self.agent_logger.warning(
+                f"Step {self.step_count}: cold restart probe ({context}) "
+                "returned an invalid verdict; continuing."
+            )
+        return True
+
     def _record_node_reward(
         self,
         node_id: str | None,
@@ -4310,8 +4345,8 @@ class KernelAgent:
         archive_evidence=None,
         ):
         """Record the attempt and either commit or schedule continuation."""
-        # Nothing re-runs the candidate binary after validation.
-        Path(validation.binary_path).unlink(missing_ok=True)
+        # The candidate binary stays alive for the cold restart probe and
+        # any archive gate; it is removed before returning.
         base_node_id = base_node_id or self._node_id_now()
         if archive_evidence is None:
             archive_evidence = getattr(ctx, "archive_evidence", None)
@@ -4391,9 +4426,15 @@ class KernelAgent:
         self._note_node_attempt(
             base_node_id, choice.name, self.step_count, speedup
             )
-        if gate_speedup > self.commit_gate and getattr(
-            config, "RECOMPUTE_PROBE", False
+        can_commit = gate_speedup > self.commit_gate
+        cold_rejected = False
+        if can_commit and getattr(config, "COLD_RESTART_PROBE", False):
+            if not await self._cold_restart_gate(
+                validation, context="commit"
             ):
+                cold_rejected = True
+                can_commit = False
+        if can_commit and getattr(config, "RECOMPUTE_PROBE", False):
             # The driver verifies with fresh tensors but times repeated
             # calls with the same arguments, so a commit-worthy
             # candidate must also be shown to recompute on every call.
@@ -4431,6 +4472,7 @@ class KernelAgent:
                     node_id=self._node_id_now(),
                     parent=None,
                     )
+                Path(validation.binary_path).unlink(missing_ok=True)
                 self._save_state(self.step_count + 1)
                 return
             if recomputes:
@@ -4444,7 +4486,7 @@ class KernelAgent:
                     f"Step {self.step_count}: recompute probe returned "
                     "no verdict; the commit is not confirmed by it."
                     )
-        if gate_speedup > self.commit_gate:
+        if can_commit:
             ctx.current_code = validation.code
             ctx.current_e2e = candidate_e2e
             commit_audit, relabeled_to = await self._commit_audit(
@@ -4574,7 +4616,13 @@ class KernelAgent:
                 parent=base_node_id,
                 )
         else:
-            if speedup > 1.0:
+            if cold_rejected:
+                lesson = (
+                    f"step {self.step_count} {choice.name}: rejected by the "
+                    "cold restart probe - the same compiled binary failed "
+                    "verification on an independent process."
+                )
+            elif speedup > 1.0:
                 # Correct and measured faster, but under the gate. That
                 # is not a failed direction - though a single timing this
                 # close to 1.0x can also be run-to-run noise, so say only
@@ -4642,23 +4690,35 @@ class KernelAgent:
                 f"< {self.commit_gate:g}x gate "
                 f"({seed_speedup:.2f}x vs seed){fallback_note}"
                 f"{identical_note}{near_gate_note}"
+                + (
+                "; cold restart probe failed"
+                if cold_rejected
+                else ""
+                )
                 ),
                 node_id=self._node_id_now(),
                 parent=None,
                 )
             if getattr(config, "SEARCH_ARCHIVE_ENABLED", False):
-                self._maybe_archive_candidate(
-                    choice=choice,
-                    diagnosis=diagnosis,
-                    validation=validation,
-                    record=record,
-                    evidence=archive_evidence,
-                    base_node_id=base_node_id,
-                    decision_baseline=decision_baseline,
-                    ctx=ctx,
-                    speedup=speedup,
+                archive_allowed = True
+                if getattr(config, "ARCHIVE_COLD_RESTART_GATE", False):
+                    archive_allowed = await self._cold_restart_gate(
+                        validation, context="archive"
                     )
-        if gate_speedup <= self.commit_gate:
+                if archive_allowed:
+                    self._maybe_archive_candidate(
+                        choice=choice,
+                        diagnosis=diagnosis,
+                        validation=validation,
+                        record=record,
+                        evidence=archive_evidence,
+                        base_node_id=base_node_id,
+                        decision_baseline=decision_baseline,
+                        ctx=ctx,
+                        speedup=speedup,
+                        )
+        Path(validation.binary_path).unlink(missing_ok=True)
+        if not can_commit:
             self._keep_backup(
                 choice, validation, ctx.current_code, ctx.current_e2e, record
                 )
