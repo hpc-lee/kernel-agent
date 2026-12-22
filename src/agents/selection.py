@@ -74,6 +74,7 @@ __all__ = [
     "bare_launcher",
     "menu_entries",
     "priority_menu_entries",
+    "gemm_uplift_entries",
     "operator_type_hint",
     "repair_stop_text",
     "stopped_on_llm_fault",
@@ -420,6 +421,55 @@ def priority_menu_entries(
             config, "SEARCH_P3_HEADROOM_GATE", 1.15
         ),
     )
+
+
+_GEMM_UPLIFT_BOTTLENECK = "compute_throughput_saturated"
+
+
+def gemm_uplift_entries(
+    kb: KnowledgeBase,
+    techniques,
+    combinations,
+    *,
+    operator_type: str,
+    diagnosis_bottleneck: str,
+):
+    """Inject sm90 TC pipeline recipes into a GEMM menu (deduplicated)."""
+    if operator_type != "gemm":
+        return techniques, combinations
+    if diagnosis_bottleneck == _GEMM_UPLIFT_BOTTLENECK:
+        return techniques, combinations
+    try:
+        source = kb.bottleneck(_GEMM_UPLIFT_BOTTLENECK)
+    except Exception:
+        return techniques, combinations
+    existing = {t.name for t in techniques} | {c.name for c in combinations}
+    extra_techniques = []
+    for ref in source.techniques:
+        doc = kb.strategy_doc(ref.name)
+        target = getattr(doc, "target_arch", "") if doc else ""
+        if not target.startswith("sm_90"):
+            continue
+        if ref.name in existing:
+            continue
+        extra_techniques.append(ref)
+        existing.add(ref.name)
+    extra_combinations = []
+    for name in source.combinations:
+        if not name.startswith("sm90_gemm"):
+            continue
+        if name in existing:
+            continue
+        doc = kb.combination_doc(name)
+        if doc is None:
+            continue
+        extra_combinations.append(doc)
+        existing.add(name)
+    if extra_techniques:
+        techniques = list(techniques) + extra_techniques
+    if extra_combinations:
+        combinations = list(combinations) + extra_combinations
+    return techniques, combinations
 
 
 _BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
@@ -1455,6 +1505,14 @@ async def choose_technique(
         )
         if not techniques and not combinations:
             return None
+    if getattr(config, "SEARCH_GEMM_UPLIFT", False):
+        techniques, combinations = gemm_uplift_entries(
+            kb,
+            techniques,
+            combinations,
+            operator_type=operator_type_hint(driver_code),
+            diagnosis_bottleneck=diagnosis.bottleneck,
+        )
     not_offered = ""
     if exhausted:
         remaining = (

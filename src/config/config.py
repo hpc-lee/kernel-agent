@@ -188,6 +188,11 @@ class SystemConfig:
         "integer_arithmetic_optimization,instruction_footprint_trim,"
         "divergence_instruction_balance,fence_light_sync",
         )
+    # C3 GEMM uplift: inject sm90 tensor-core GEMM recipes into the menu
+    # when the driver is GEMM and the diagnosis is not compute-bound.
+    SEARCH_GEMM_UPLIFT = os.getenv(
+        "SEARCH_GEMM_UPLIFT", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
