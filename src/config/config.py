@@ -244,6 +244,9 @@ class SystemConfig:
     # Optional JSON with the measured time of an existing implementation per
     # operator (see src/agents/reference.py). Empty disables the comparison.
     REFERENCE_TIMES_PATH = os.getenv("REFERENCE_TIMES_PATH", "").strip()
+    # Optional precomputed analytic roofline JSON; empty disables the
+    # evidence line (no file is read).
+    ROOFLINE_PATH = os.getenv("ROOFLINE_PATH", "").strip()
     # Stop an operator before its step limit when its current version's
     # speed-of-light metric is saturated and the version is not slower than
     # the measured PyTorch eager (TF32) reference. This is reference parity, not

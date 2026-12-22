@@ -13,6 +13,7 @@ from . import (
     cheating_guard,
     mechanism,
     reference,
+    roofline,
     selection,
     selector,
     )
@@ -241,6 +242,19 @@ class KernelAgent:
         self.reference_ms = reference.load_reference_time(
             config.REFERENCE_TIMES_PATH, self.operator_dir
             )
+        # Optional analytic roofline row, read once at startup. A bad file
+        # or missing fields warns once and leaves the context unchanged.
+        self.roofline_row = None
+        roofline_path = getattr(config, "ROOFLINE_PATH", "")
+        if roofline_path:
+            try:
+                self.roofline_row = roofline.load_roofline_row(
+                    roofline_path, self.operator_dir
+                )
+            except roofline.RooflineError as exc:
+                self.agent_logger.warning(
+                    f"Roofline evidence skipped: {exc}"
+                )
         self.knowledge = knowledge or KnowledgeBase.load()
         self.chat = chat or OpenAIChatModel(
             model, self.agent_logger, trace_dir=self.folder
@@ -3351,6 +3365,16 @@ class KernelAgent:
                     else ""
                     )
                     )
+    def _step_reference_line(self, current_e2e: float | None) -> str:
+        """Reference + optional roofline evidence lines for one step."""
+        line = reference.reference_text(self.reference_ms, current_e2e)
+        roofline_line = roofline.roofline_text(
+            getattr(self, "roofline_row", None), current_e2e
+        )
+        if not roofline_line:
+            return line
+        return f"{line}\n{roofline_line}" if line else roofline_line
+
     async def _run_one_step(self, ctx: "_LoopContext") -> str:
         """Run one optimization step; "advance" when the step is spent.
         "retry" means a service outage spent no budget and the SAME step
@@ -3379,9 +3403,7 @@ class KernelAgent:
                 self._save_state(self.step_count + 1)
             return "advance"
 
-        ctx.reference_line = reference.reference_text(
-            self.reference_ms, ctx.current_e2e
-            )
+        ctx.reference_line = self._step_reference_line(ctx.current_e2e)
         self.agent_logger.info(
             f"=== Step {self.step_count}/{self.num_iterations} "
             f"(current e2e: {ctx.current_e2e} ms) ==="
