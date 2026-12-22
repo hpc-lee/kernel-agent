@@ -171,6 +171,23 @@ class SystemConfig:
     SEARCH_SAMPLE_ARCHIVE = os.getenv(
         "SEARCH_SAMPLE_ARCHIVE", "false"
         ).strip().lower() in ("true", "1", "yes", "on")
+    # Priority-class menu rules (C2). Off by default so the menu is unchanged.
+    SEARCH_PRIORITY_CLASSES = os.getenv(
+        "SEARCH_PRIORITY_CLASSES", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
+    SEARCH_P1_STALE_LIMIT = max(
+        1, int(os.getenv("SEARCH_P1_STALE_LIMIT", "15"))
+        )
+    SEARCH_P3_HEADROOM_GATE = max(
+        1e-6, float(os.getenv("SEARCH_P3_HEADROOM_GATE", "1.15"))
+        )
+    SEARCH_P3_TECHNIQUES = os.getenv(
+        "SEARCH_P3_TECHNIQUES",
+        "instruction_scheduling_optimization,instruction_reordering,"
+        "loop_unrolling,register_pressure_reduction,bank_conflict_padding,"
+        "integer_arithmetic_optimization,instruction_footprint_trim,"
+        "divergence_instruction_balance,fence_light_sync",
+        )
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the

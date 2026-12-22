@@ -72,6 +72,8 @@ class RunState:
     # values restore to config defaults and an empty node scope map.
     monitor: dict = field(default_factory=dict)
     node_scopes: dict = field(default_factory=dict)
+    # C2 priority-class counter: consecutive P1 steps without a commit.
+    p1_stale_steps: int = 0
 def save_state(folder: Path, state: RunState) -> None:
     """Atomically write ``folder/state.json``."""
     path = Path(folder) / STATE_NAME
@@ -115,6 +117,7 @@ def load_state(folder: Path) -> RunState:
         "current_node_id",
         "monitor",
         "node_scopes",
+        "p1_stale_steps",
         }
     missing = sorted(set(known) - set(payload) - optional)
     if missing:
@@ -135,6 +138,7 @@ def load_state(folder: Path) -> RunState:
     data.setdefault("current_node_id", None)
     data.setdefault("monitor", {})
     data.setdefault("node_scopes", {})
+    data.setdefault("p1_stale_steps", 0)
     try:
         return RunState(**data)
     except (TypeError, ValueError) as exc:

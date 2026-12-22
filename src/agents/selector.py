@@ -26,6 +26,22 @@ REWARD_NO_COMMIT = 0.05
 REWARD_INVALID = -1.0
 DEFAULT_COMMIT_SPEEDUP = 1.05
 
+# Priority-class menu helpers (C2).
+PRIORITY_P1 = "P1"
+PRIORITY_P2 = "P2"
+PRIORITY_P3 = "P3"
+DEFAULT_P3_TECHNIQUES = (
+    "instruction_scheduling_optimization",
+    "instruction_reordering",
+    "loop_unrolling",
+    "register_pressure_reduction",
+    "bank_conflict_padding",
+    "integer_arithmetic_optimization",
+    "instruction_footprint_trim",
+    "divergence_instruction_balance",
+    "fence_light_sync",
+)
+
 __all__ = [
     "MODE_INITIAL",
     "MODE_CONTINUE",
@@ -46,6 +62,13 @@ __all__ = [
     "grade_reward",
     "ucb_score",
     "select_node_ucb",
+    "PRIORITY_P1",
+    "PRIORITY_P2",
+    "PRIORITY_P3",
+    "DEFAULT_P3_TECHNIQUES",
+    "parse_p3_techniques",
+    "technique_priority_map",
+    "filter_priority_menu",
 ]
 
 
@@ -608,3 +631,96 @@ def select_node_ucb(
     if current_node_id in available:
         return current_node_id
     return explore_choice()
+
+
+def parse_p3_techniques(raw: Any) -> frozenset[str]:
+    """Parse a comma-separated (or iterable) P3 technique list."""
+    if isinstance(raw, str):
+        parts = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        parts = list(raw)
+    else:
+        return frozenset()
+    return frozenset(
+        str(name).strip() for name in parts if str(name).strip()
+    )
+
+
+def technique_priority_map(kb, p3_techniques=()) -> dict[str, str]:
+    """Classify every menu entry as P1/P2/P3.
+
+    P3 names come from the configured P3 list. A technique mounted only
+    under P1 bottlenecks is P1; anything else (including entries shared with
+    a lower-priority bottleneck) is P2.
+    """
+    p3 = parse_p3_techniques(p3_techniques)
+    owners: dict[str, set[str]] = {}
+    for bottleneck in kb.bottlenecks.values():
+        priority = getattr(bottleneck, "priority_class", PRIORITY_P2)
+        if priority not in (PRIORITY_P1, PRIORITY_P2, PRIORITY_P3):
+            priority = PRIORITY_P2
+        names = [t.name for t in bottleneck.techniques]
+        names.extend(bottleneck.combinations or ())
+        for name in names:
+            owners.setdefault(name, set()).add(priority)
+    result: dict[str, str] = {}
+    for name, classes in owners.items():
+        if name in p3:
+            result[name] = PRIORITY_P3
+        elif classes and classes <= {PRIORITY_P1}:
+            result[name] = PRIORITY_P1
+        else:
+            result[name] = PRIORITY_P2
+    for name in p3:
+        result.setdefault(name, PRIORITY_P3)
+    return result
+
+
+def filter_priority_menu(
+    techniques,
+    combinations,
+    *,
+    priority_of,
+    diagnosis_class: str,
+    p1_stale_steps: int = 0,
+    p1_stale_limit: int = 15,
+    headroom: float | None = None,
+    p3_headroom_gate: float = 1.15,
+):
+    """Apply the C2 priority menu rules, returning (techniques, combos)."""
+    p1_stale = int(p1_stale_steps or 0) >= int(p1_stale_limit)
+    p1_exclusive = diagnosis_class == PRIORITY_P1 and not p1_stale
+    p3_unlocked = (
+        (headroom is not None and headroom <= p3_headroom_gate)
+        or p1_stale
+        or diagnosis_class == PRIORITY_P3
+    )
+
+    def keep(item):
+        name = item.name if hasattr(item, "name") else item
+        cls = priority_of(name)
+        if p1_exclusive:
+            return cls == PRIORITY_P1
+        if cls == PRIORITY_P3:
+            return p3_unlocked
+        return True
+
+    kept_techniques = [item for item in techniques if keep(item)]
+    kept_combinations = [item for item in combinations if keep(item)]
+    if kept_techniques or kept_combinations:
+        return kept_techniques, kept_combinations
+    p3_techniques = [
+        item
+        for item in techniques
+        if priority_of(item.name if hasattr(item, "name") else item)
+        == PRIORITY_P3
+    ]
+    p3_combinations = [
+        item
+        for item in combinations
+        if priority_of(item.name if hasattr(item, "name") else item)
+        == PRIORITY_P3
+    ]
+    if p3_techniques or p3_combinations:
+        return p3_techniques, p3_combinations
+    return list(techniques), list(combinations)

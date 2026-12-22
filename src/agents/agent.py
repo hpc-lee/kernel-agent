@@ -267,6 +267,7 @@ class KernelAgent:
             )
         self.node_scopes: dict = {}
         self.large_step_count: int = 0
+        self.p1_stale_steps: int = 0
         self.last_technique = None
         self.last_bottleneck = None
         # Grouped loop state (see the dataclasses above for what each
@@ -824,6 +825,33 @@ class KernelAgent:
             f"Step {self.step_count}: large-step clean-slate "
             f"synthesis for {choice.name} (no base code)"
         )
+
+    def _bottleneck_priority_class(self, bottleneck: str | None) -> str:
+        if not bottleneck:
+            return "P2"
+        try:
+            value = self.knowledge.bottleneck(bottleneck).priority_class
+        except Exception:
+            return "P2"
+        if value in ("P1", "P2", "P3"):
+            return value
+        return "P2"
+
+    def _note_p1_stale_step(self, diagnosis, *, committed: bool) -> None:
+        """Update p1_stale_steps: any commit resets; P1 no-commit adds one."""
+        if committed:
+            self.p1_stale_steps = 0
+        elif (
+            self._bottleneck_priority_class(
+                getattr(diagnosis, "bottleneck", None)
+            )
+            == "P1"
+        ):
+            try:
+                current = int(getattr(self, "p1_stale_steps", 0) or 0)
+            except (TypeError, ValueError):
+                current = 0
+            self.p1_stale_steps = max(0, current) + 1
 
     def _ncu_degraded_stop_reason(self, ctx) -> str:
         """Early-stop reason when NCU failures and reference parity agree."""
@@ -1611,6 +1639,9 @@ class KernelAgent:
             current_node_id=current_node_id,
             monitor=monitor_payload,
             node_scopes=node_scopes_payload,
+            p1_stale_steps=int(
+                getattr(self, "p1_stale_steps", 0) or 0
+            ),
             )
     def _attempt_record(self, name: str) -> dict:
         return self.attempts.setdefault(
@@ -2290,6 +2321,11 @@ class KernelAgent:
         self.stale.diagnoses = set(
             state.stale_round_diagnoses or ()
             )
+        raw_p1 = getattr(state, "p1_stale_steps", 0)
+        try:
+            self.p1_stale_steps = max(0, int(raw_p1 or 0))
+        except (TypeError, ValueError):
+            self.p1_stale_steps = 0
         # A saved node scope takes precedence over the global log replay
         # for this base; old checkpoints with empty scopes keep replay.
         if (
@@ -3884,6 +3920,7 @@ class KernelAgent:
             else ()
             ),
             exhausted_fallback=bool(diagnosis.alternatives),
+            p1_stale_steps=int(getattr(self, "p1_stale_steps", 0) or 0),
             )
     async def _candidate_phase(
         self,
@@ -4510,6 +4547,7 @@ class KernelAgent:
                     parent=None,
                     )
                 Path(validation.binary_path).unlink(missing_ok=True)
+                self._note_p1_stale_step(diagnosis, committed=False)
                 self._save_state(self.step_count + 1)
                 return
             if recomputes:
@@ -4526,6 +4564,7 @@ class KernelAgent:
         if can_commit:
             ctx.current_code = validation.code
             ctx.current_e2e = candidate_e2e
+            self._note_p1_stale_step(diagnosis, committed=True)
             commit_audit, relabeled_to = await self._commit_audit(
                 record, diagnosis, choice, speedup
                 )
@@ -4653,6 +4692,7 @@ class KernelAgent:
                 parent=base_node_id,
                 )
         else:
+            self._note_p1_stale_step(diagnosis, committed=False)
             if cold_rejected:
                 lesson = (
                     f"step {self.step_count} {choice.name}: rejected by the "

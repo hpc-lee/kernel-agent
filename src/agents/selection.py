@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 from ..config import config
-from . import artifacts, attribution, cheating_guard, mechanism
+from . import artifacts, attribution, cheating_guard, mechanism, selector
 from .adapters import compile_cu, lint_cu
 from .errors import (
     CompileError,
@@ -73,6 +73,7 @@ __all__ = [
     "commit_rule_text",
     "bare_launcher",
     "menu_entries",
+    "priority_menu_entries",
     "operator_type_hint",
     "repair_stop_text",
     "stopped_on_llm_fault",
@@ -380,6 +381,47 @@ def menu_entries(
         if _operator_type_applies(combination, operator_type)
         ]
     return techniques, combinations
+def priority_menu_entries(
+    kb: KnowledgeBase,
+    techniques,
+    combinations,
+    *,
+    bottleneck_name: str,
+    ncu_summary: str = "",
+    p1_stale_steps: int = 0,
+):
+    """Apply C2 priority rules to one bottleneck's menu entries."""
+    try:
+        diagnosis_class = kb.bottleneck(bottleneck_name).priority_class
+    except Exception:
+        diagnosis_class = "P2"
+    priority_map = selector.technique_priority_map(
+        kb,
+        selector.parse_p3_techniques(
+            getattr(config, "SEARCH_P3_TECHNIQUES", "")
+        ),
+    )
+    p3_default = selector.PRIORITY_P2
+
+    def priority_of(name: str) -> str:
+        return priority_map.get(name, p3_default)
+
+    saturation = attribution.binding_saturation(ncu_summary)
+    headroom = attribution.headroom(saturation)
+    return selector.filter_priority_menu(
+        techniques,
+        combinations,
+        priority_of=priority_of,
+        diagnosis_class=diagnosis_class,
+        p1_stale_steps=p1_stale_steps,
+        p1_stale_limit=getattr(config, "SEARCH_P1_STALE_LIMIT", 15),
+        headroom=headroom,
+        p3_headroom_gate=getattr(
+            config, "SEARCH_P3_HEADROOM_GATE", 1.15
+        ),
+    )
+
+
 _BEFORE_LAUNCH = ("cudaMalloc", "cudaFree", "cudaMemcpy", "cudaMemset")
 _AROUND_LAUNCH = (
     "cudaStream",
@@ -1371,6 +1413,7 @@ async def choose_technique(
     confidence: str = "",
     alternatives=(),
     exhausted_fallback: bool = False,
+    p1_stale_steps: int = 0,
     ) -> Optional[TechniqueChoice]:
     """Pick one technique or combination.
     None means no entry under this bottleneck survives the GPU filter.
@@ -1401,6 +1444,17 @@ async def choose_technique(
         )
     if not techniques and not combinations:
         return None
+    if getattr(config, "SEARCH_PRIORITY_CLASSES", False):
+        techniques, combinations = priority_menu_entries(
+            kb,
+            techniques,
+            combinations,
+            bottleneck_name=diagnosis.bottleneck,
+            ncu_summary=measurement.ncu_summary,
+            p1_stale_steps=p1_stale_steps,
+        )
+        if not techniques and not combinations:
+            return None
     not_offered = ""
     if exhausted:
         remaining = (
