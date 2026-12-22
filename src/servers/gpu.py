@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from pathlib import Path
 import uvicorn
 import json
+import re
 import shlex
 import tempfile
 import stat
@@ -20,6 +21,11 @@ from .utils import safe_kill_process
 env = None
 
 QUEUE = asyncio.Queue()
+
+# Process-wide mutex for profiler tasks (ncu/nsys). One uvicorn process
+# runs all gpu_worker tasks, so a module-level asyncio.Lock serializes
+# profilers across every worker; non-profiler executions skip it.
+PROFILER_LOCK = asyncio.Lock()
 
 logger = logging.getLogger("uvicorn")
 
@@ -299,6 +305,53 @@ async def exec_binary(
     return await exec_command(cmd, timeout, env_vars, n_runs)
 
 
+def is_profiler_prefix(prefix_command: Optional[str]) -> bool:
+    """Whether a prefix launches ncu/nsys as a command token."""
+    if not prefix_command:
+        return False
+    return bool(
+        re.search(r"(?:^|[\s;|&(])n(?:cu|sys)[ \t]", prefix_command)
+    )
+
+
+async def run_binary_request(
+    binary_path: str,
+    args: list[str] | str = (),
+    *,
+    timeout=3600,
+    env_vars: Optional[dict] = None,
+    prefix_command: Optional[str] = None,
+    n_runs: Optional[int] = 1,
+) -> tuple[list[str], list[str]] | tuple[str, str]:
+    """Run one binary request; profiler prefixes hold the global lock.
+
+    The lock covers only the execution interval (launch/wait/cleanup),
+    not request parsing or queueing. Non-profiler tasks never take it.
+    """
+    async def _run():
+        result = await exec_binary(
+            binary_path,
+            args,
+            timeout=timeout,
+            env_vars=env_vars,
+            prefix_command=prefix_command,
+            n_runs=n_runs,
+        )
+        cleanup_temp_file(binary_path)
+        return result
+
+    if not is_profiler_prefix(prefix_command):
+        return await _run()
+    logger.info(
+        f"Profiler task waiting for global profiler lock: prefix={prefix_command}"
+    )
+    async with PROFILER_LOCK:
+        logger.info(
+            f"Profiler task acquired global profiler lock: prefix={prefix_command}"
+        )
+        return await _run()
+
+
 def save_binary_to_temp(binary_data: bytes, filename: str = "gpu_executable") -> str:
     """Save binary data to a temporary file and make it executable"""
     temp_dir = get_temp_dir()
@@ -373,7 +426,7 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
                 f"[Worker {worker_id}]: Executing binary {binary_path} with args: {args}, env_vars: {eff_env_vars}, prefix: {prefix_command}, n_runs: {n_runs}, timeout: {timeout}"
             )
 
-            stdout_list, stderr_list = await exec_binary(
+            stdout_list, stderr_list = await run_binary_request(
                 binary_path,
                 args,
                 timeout=timeout,
@@ -384,8 +437,6 @@ async def gpu_worker(worker_id: int) -> GpuCommandResult:
             logger.info(
                 f"[Worker {worker_id}]: Successfully executed binary on CUDA_VISIBLE_DEVICES={gpu_visible}: {f'{prefix_command} ' if prefix_command else ''}{binary_path} with {n_runs} runs"
             )
-
-            cleanup_temp_file(binary_path)
 
             completion_future.set_result(
                 GpuCommandResult(success=True, stdout=stdout_list, stderr=stderr_list)
