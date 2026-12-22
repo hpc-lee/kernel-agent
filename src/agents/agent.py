@@ -1522,6 +1522,73 @@ class KernelAgent:
                     "rather than rewriting"
                     )
         return "\n".join(lines[:4])
+    def _exploration_tried_names(self) -> set[str]:
+        """Techniques already tried on the current exploration base node."""
+        base = getattr(self, "current_node_id", None)
+        best = getattr(self, "best_node_id", None)
+        if not base or not best or base == best:
+            return set()
+        names: set[str] = set()
+        live_tried = getattr(self, "tried_on_version", None)
+        if isinstance(live_tried, (list, tuple, set)):
+            names.update(str(name) for name in live_tried if name)
+        live_attempts = getattr(self, "version_attempts", None)
+        if isinstance(live_attempts, dict):
+            names.update(str(name) for name in live_attempts if name)
+        scopes = getattr(self, "node_scopes", None)
+        scope = scopes.get(base) if isinstance(scopes, dict) else None
+        if isinstance(scope, dict):
+            tried = scope.get("tried_on_version")
+            if isinstance(tried, (list, tuple, set)):
+                names.update(str(name) for name in tried if name)
+            attempts = scope.get("version_attempts")
+            if isinstance(attempts, dict):
+                names.update(str(name) for name in attempts if name)
+        return names
+
+    def _rotate_exhausted(self, diagnosis, exhausted: dict) -> dict:
+        """Merge the exploration base's tried techniques into exhausted."""
+        tried = self._exploration_tried_names()
+        if not tried:
+            return exhausted
+        operator_type = ""
+        if getattr(config, "OPERATOR_TYPE_FILTER", False):
+            operator_type = (
+                selection.operator_type_hint(self.test_code)
+                or diagnosis.operator_type
+                or ""
+            )
+        techniques, combinations = selection.menu_entries(
+            self.knowledge,
+            diagnosis.bottleneck,
+            self.gpu_sm,
+            operator_type=operator_type,
+        )
+        menu_names = {item.name for item in techniques} | {
+            item.name for item in combinations
+        }
+        if not menu_names:
+            return exhausted
+        added = sorted(name for name in tried if name in menu_names)
+        if not added:
+            return exhausted
+        merged = dict(exhausted)
+        for name in added:
+            merged.setdefault(name, 1)
+        if all(name in merged for name in menu_names):
+            self.agent_logger.warning(
+                f"Step {self.step_count}: exploration base "
+                f"{self.current_node_id} has tried every technique in the "
+                f"{diagnosis.bottleneck} menu; not rotating."
+            )
+            return exhausted
+        self.agent_logger.info(
+            f"Step {self.step_count}: exploration base "
+            f"{self.current_node_id} rotates away from tried techniques: "
+            f"{', '.join(added)}"
+        )
+        return merged
+
     def _exhausted_entries(self) -> dict:
         """Entries not worth offering on the CURRENT code version any more.
         Both limits are scoped to the version the streak was measured on.
@@ -3600,6 +3667,9 @@ class KernelAgent:
         only in which diagnosis they passed and whether the shortlist
         fields were filled; those differences are the parameters here.
         """
+        exhausted = self._exhausted_entries()
+        if getattr(config, "SEARCH_ROTATE_ON_EXPLORATION", False):
+            exhausted = self._rotate_exhausted(diagnosis, exhausted)
         return await selection.choose_technique(
             kb=self.knowledge,
             chat=self.chat,
@@ -3619,7 +3689,7 @@ class KernelAgent:
             verification_warning=self._verification_warning(),
             failure_notes=self._failure_notes(),
             reference_text=ctx.reference_line,
-            exhausted=self._exhausted_entries(),
+            exhausted=exhausted,
             diagnosis_reason=(
             diagnosis_reason
             or (diagnosis.reason if shortlist_enabled else "")
