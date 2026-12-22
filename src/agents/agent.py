@@ -4175,12 +4175,30 @@ class KernelAgent:
                 "version; moving to a different angle next step."
                 )
         speedup = decision_baseline / validation.e2e_ms
+        gate_baseline = decision_baseline
+        if getattr(config, "SEARCH_GATE_VS_BEST", False):
+            best_e2e = getattr(self, "best_e2e", None)
+            if best_e2e is not None and not isinstance(best_e2e, bool):
+                try:
+                    best_value = float(best_e2e)
+                except (TypeError, ValueError):
+                    best_value = None
+            else:
+                best_value = None
+            if best_value is not None and best_value < gate_baseline:
+                gate_baseline = best_value
+                self.agent_logger.info(
+                    f"Step {self.step_count}: gate vs best "
+                    f"(best={gate_baseline:.6f}ms, "
+                    f"base={decision_baseline:.6f}ms)"
+                )
+        gate_speedup = gate_baseline / validation.e2e_ms
         seed_speedup = self.initial_e2e / validation.e2e_ms
         candidate_e2e = validation.e2e_ms
         self._note_node_attempt(
             base_node_id, choice.name, self.step_count, speedup
             )
-        if speedup > self.commit_gate and getattr(
+        if gate_speedup > self.commit_gate and getattr(
             config, "RECOMPUTE_PROBE", False
             ):
             # The driver verifies with fresh tensors but times repeated
@@ -4233,7 +4251,7 @@ class KernelAgent:
                     f"Step {self.step_count}: recompute probe returned "
                     "no verdict; the commit is not confirmed by it."
                     )
-        if speedup > self.commit_gate:
+        if gate_speedup > self.commit_gate:
             ctx.current_code = validation.code
             ctx.current_e2e = candidate_e2e
             commit_audit, relabeled_to = await self._commit_audit(
@@ -4447,7 +4465,7 @@ class KernelAgent:
                     ctx=ctx,
                     speedup=speedup,
                     )
-        if speedup <= self.commit_gate:
+        if gate_speedup <= self.commit_gate:
             self._keep_backup(
                 choice, validation, ctx.current_code, ctx.current_e2e, record
                 )

@@ -156,6 +156,11 @@ class SystemConfig:
     SEARCH_UCB_EXPLORE_EVERY = int(
         os.getenv("SEARCH_UCB_EXPLORE_EVERY", "5")
         )
+    # Align with the global best in the commit gate: a candidate on an
+    # exploration base must beat min(base, global best). Off by default.
+    SEARCH_GATE_VS_BEST = os.getenv(
+        "SEARCH_GATE_VS_BEST", "false"
+        ).strip().lower() in ("true", "1", "yes", "on")
     # Before a candidate is committed, rebuild it against a driver that
     # poisons the output before every launch: a kernel that skips its work
     # on later calls is rejected instead of committed. Verified on the
