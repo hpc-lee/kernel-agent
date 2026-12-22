@@ -24,6 +24,8 @@ __all__ = [
     "applicable",
     "STRATEGY_SECTIONS",
     "COMBINATION_SECTIONS",
+    "PRIORITY_CLASSES",
+    "normalize_priority_class",
     ]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = REPO_ROOT / "knowledge_base"
@@ -105,6 +107,18 @@ class Route(str, Enum):
 class TechniqueRef:
     name: str
     description: str
+PRIORITY_CLASSES = ("P1", "P2", "P3")
+
+
+def normalize_priority_class(value) -> str:
+    """Return P1/P2/P3; missing or unknown values default to P2."""
+    if isinstance(value, str):
+        normalized = value.strip().upper()
+        if normalized in PRIORITY_CLASSES:
+            return normalized
+    return "P2"
+
+
 @dataclass(frozen=True)
 class Bottleneck:
     name: str
@@ -114,6 +128,7 @@ class Bottleneck:
     diagnosis_method: str
     techniques: tuple[TechniqueRef, ...]
     combinations: tuple[str, ...] = ()
+    priority_class: str = "P2"
 @dataclass(frozen=True)
 class StrategyDoc:
     name: str
@@ -411,6 +426,9 @@ class KnowledgeBase:
                 diagnosis_method=entry.get("diagnosis_method", "ncu"),
                 techniques=tuple(techniques),
                 combinations=tuple(entry.get("combinations", [])),
+                priority_class=normalize_priority_class(
+                    entry.get("priority_class", "P2")
+                ),
                 )
     def _load_strategy_docs(self):
         directory = self.root / "strategies"

@@ -33,6 +33,7 @@
       }
     ],
     "diagnosis_method": "code",
+    "priority_class": "P1",
     "route": "kernel",
     "combinations": [
       "dead_work_elimination"
@@ -100,6 +101,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P1",
     "route": "kernel",
     "combinations": [
       "contiguous_tensor_reduction"
@@ -183,6 +185,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "latency_hiding_upgrade_path",
@@ -212,6 +215,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "contiguous_tensor_reduction"
@@ -243,6 +247,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "shared_memory_tiled_swizzle",
@@ -275,6 +280,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "cache_blocking_prefetch"
@@ -346,6 +352,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P1",
     "route": "kernel",
     "combinations": [
       "ampere_3xtf32_gemm",
@@ -386,6 +393,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P3",
     "route": "kernel",
     "combinations": [
       "divergence_instruction_balance"
@@ -413,6 +421,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P3",
     "route": "kernel",
     "combinations": [
       "instruction_footprint_trim"
@@ -440,6 +449,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "divergence_instruction_balance"
@@ -479,6 +489,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "occupancy_codesign",
@@ -507,6 +518,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "spill_free_kernel"
@@ -542,6 +554,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "occupancy_codesign"
@@ -593,6 +606,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "two_stage_reduction",
@@ -629,6 +643,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "memory_compute_overlap_pipeline",
@@ -665,6 +680,7 @@
       }
     ],
     "diagnosis_method": "code",
+    "priority_class": "P2",
     "route": "launcher",
     "combinations": [
       "api_overhead_stack"
@@ -696,6 +712,7 @@
       }
     ],
     "diagnosis_method": "code",
+    "priority_class": "P2",
     "route": "launcher",
     "combinations": [
       "pcie_transfer_pipeline"
@@ -719,6 +736,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "wave_quantization_fix",
@@ -743,6 +761,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "async_sync_elimination"
@@ -766,6 +785,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "fence_light_sync"
@@ -789,6 +809,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P3",
     "route": "kernel",
     "combinations": [
       "latency_chain_break"
@@ -828,6 +849,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "shared_memory_tiled_swizzle"
@@ -871,6 +893,7 @@
       }
     ],
     "diagnosis_method": "ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "tma_multicast_swizzle"
@@ -898,6 +921,7 @@
       }
     ],
     "diagnosis_method": "code+ncu",
+    "priority_class": "P2",
     "route": "kernel",
     "combinations": [
       "splitk_reduction",
